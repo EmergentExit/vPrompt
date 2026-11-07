@@ -68,7 +68,11 @@ export interface PipelineOut {
   structured: string;
   template: string;
   refs: Ref[];
-  fallback: null | "bad_json" | "empty" | "ratio";
+  fallback: null | "bad_json" | "empty" | "ratio" | "fidelity";
+  /** Identifiers the structured version made up (fidelity check). */
+  additions: string[];
+  /** Identifiers the structured version lost (fidelity check). */
+  drops: string[];
 }
 
 export type PipelineEvent =

@@ -174,7 +174,7 @@ fn ref_prefix(s: RefSource, lang: Lang) -> &'static str {
 }
 
 /// Text that goes to the clipboard. The structured version gets a separate
-/// `上下文` / `Context` section listing the quoted context (with its source)
+/// `上下文` / `Referenced context` section listing the quoted context (with its source)
 /// when there are refs; the clean version never does.
 pub fn copy_text(o: &StructOut, v: Version, lang: Lang) -> String {
     match v {
@@ -185,7 +185,7 @@ pub fn copy_text(o: &StructOut, v: Version, lang: Lang) -> String {
             }
             let heading = match lang {
                 Lang::Zh => "## 上下文",
-                Lang::En => "## Context",
+                Lang::En => "## Referenced context",
             };
             let lines: Vec<String> =
                 o.refs.iter().map(|r| format!("- {}{}", ref_prefix(r.source, lang), r.text)).collect();
@@ -311,9 +311,13 @@ mod tests {
         );
         let en = copy_text(&o, Version::Structured, Lang::En);
         assert!(
-            en.ends_with("\n\n## Context\n- (from the agent's last reply) 方案 2：用 channel 代替 Mutex"),
+            en.ends_with("\n\n## Referenced context\n- (from the agent's last reply) 方案 2：用 channel 代替 Mutex"),
             "{en}"
         );
+        // The en template already has a "## Context" section; ours must not repeat it.
+        let o = StructOut { structured: "## Context\nbackground\n\n## Task\nfix it".into(), ..out(vec![agent_ref()]) };
+        let en = copy_text(&o, Version::Structured, Lang::En);
+        assert_eq!(en.matches("## Context").count(), 1, "{en}");
 
         let o = out(vec![
             agent_ref(),
@@ -369,6 +373,14 @@ mod tests {
         assert_eq!(p["out"]["template"], "task");
         assert_eq!(p["out"]["fallback"], serde_json::Value::Null);
         assert_eq!(p["out"]["refs"][0], serde_json::json!({"source": "agent", "text": "方案 2：用 channel 代替 Mutex"}));
+        let fid = StructOut {
+            fallback: Some(vtext_core::check::output::Fallback::Fidelity),
+            additions: vec!["auth.ts".into()],
+            ..out(vec![])
+        };
+        let p = UiEvent::Pipeline(PipelineEvent::Done(fid)).payload();
+        assert_eq!(p["out"]["fallback"], "fidelity");
+        assert_eq!(p["out"]["additions"], serde_json::json!(["auth.ts"]));
 
         let e = UiEvent::Session(SessionInfo {
             id: Some("s1".into()),

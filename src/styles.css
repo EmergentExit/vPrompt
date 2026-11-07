@@ -81,6 +81,9 @@ details { margin: 12px 0; }
   border-radius: 8px; padding: 6px 8px; cursor: pointer;
 }
 .ov-col:hover { border-color: #5b8def; }
+.ov-col.waiting { cursor: default; }
+.ov-col.waiting:hover { border-color: #343841; }
+.ov-col.waiting kbd { opacity: 0.4; }
 .ov-title { font-size: 11px; color: #9aa0a6; margin-bottom: 2px; flex: none; }
 kbd { font: inherit; font-size: 10px; border: 1px solid #4a505a; border-radius: 3px; padding: 0 4px; margin-left: 4px; }
 .ov-text {

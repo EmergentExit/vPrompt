@@ -11,6 +11,7 @@ const zh = {
   structuredTitle: "结构化",
   contextTitle: "上下文",
   fallbackNote: "结构化失败，仅显示清洗版",
+  fidelityNote: (ids: string) => `结构化版与原话不符（${ids}），已退回清洗版`,
   hints: "Enter 结构化 · Shift+Enter 清洗版 · Esc 放弃",
   copied: "已复制",
   src_agent: "Agent",
@@ -95,6 +96,8 @@ const en: typeof zh = {
   structuredTitle: "Structured",
   contextTitle: "Context",
   fallbackNote: "Structuring failed; showing the clean version only",
+  fidelityNote: (ids: string) =>
+    `The structured version did not match what you said (${ids}); showing the clean version`,
   hints: "Enter structured · Shift+Enter clean · Esc discard",
   copied: "Copied",
   src_agent: "Agent",

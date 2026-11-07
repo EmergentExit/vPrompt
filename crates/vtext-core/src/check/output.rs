@@ -216,6 +216,8 @@ pub enum Fallback {
     BadJson,
     Empty,
     Ratio,
+    /// The structured version added or lost identifiers (see `enforce_fidelity`).
+    Fidelity,
 }
 
 impl Fallback {
@@ -224,6 +226,7 @@ impl Fallback {
             Fallback::BadJson => "bad_json",
             Fallback::Empty => "empty",
             Fallback::Ratio => "ratio",
+            Fallback::Fidelity => "fidelity",
         }
     }
 }
@@ -302,6 +305,20 @@ pub fn postprocess_struct(text: &str, raw: &str, known: &[String], context: &Pro
         template = "other".to_string();
     }
     StructOut { clean, structured, template, refs, fallback: None, additions, drops }
+}
+
+/// The spec's fidelity rule on top of `postprocess_struct` (which, like the Python
+/// original, only reports): a structured version that added identifiers the speaker
+/// never said, or lost ones they did say, is replaced by the clean version.
+/// `additions` / `drops` are kept so the UI can say why.
+pub fn enforce_fidelity(mut out: StructOut) -> StructOut {
+    if out.fallback.is_none() && (!out.additions.is_empty() || !out.drops.is_empty()) {
+        out.structured = out.clean.clone();
+        out.template = "none".to_string();
+        out.refs.clear();
+        out.fallback = Some(Fallback::Fidelity);
+    }
+    out
 }
 
 // ---- streaming ----

@@ -25,6 +25,7 @@ export default function Overlay() {
   const [level, setLevel] = useState(0);
   const [session, setSession] = useState<SessionEvent | null>(null);
   const [clean, setClean] = useState("");
+  const [cleanDone, setCleanDone] = useState(false);
   const [structured, setStructured] = useState("");
   const [out, setOut] = useState<PipelineOut | null>(null);
   const [error, setError] = useState("");
@@ -38,6 +39,7 @@ export default function Overlay() {
 
   const reset = () => {
     setClean("");
+    setCleanDone(false);
     setStructured("");
     setOut(null);
     setError("");
@@ -61,8 +63,11 @@ export default function Overlay() {
   useEvent("pipeline", (ev) => {
     switch (ev.kind) {
       case "CleanPartial":
+        setClean(ev.text);
+        break;
       case "CleanDone":
         setClean(ev.text);
+        setCleanDone(true);
         break;
       case "StructuredPartial":
         setStructured(ev.text);
@@ -80,13 +85,15 @@ export default function Overlay() {
   useEvent("error", ({ message }) => setError(message));
   useEvent("copied", ({ version }) => setCopied(version));
 
-  const canCopy = !!out || clean !== "" || structured !== "";
+  // Never copy streaming text: structured only after Done, clean once its field closed.
+  const canStructured = !!out;
+  const canClean = !!out || cleanDone;
   const choose = useCallback(
     (v: "structured" | "clean") => {
-      if (!canCopy) return; // nothing streamed yet: avoid a "nothing to copy" error flash
+      if (v === "structured" ? !canStructured : !canClean) return;
       api.choose(v).catch((e) => setError(errText(e)));
     },
-    [canCopy],
+    [canStructured, canClean],
   );
   const cancel = useCallback(() => {
     api.cancel().catch((e) => setError(errText(e)));
@@ -121,6 +128,12 @@ export default function Overlay() {
   };
 
   const fallback = !!out?.fallback;
+  // Short inputs (template "none") and fallbacks only have the clean version.
+  const single = fallback || out?.template === "none";
+  const fallbackNote =
+    out?.fallback === "fidelity"
+      ? t.fidelityNote([...out.additions, ...out.drops].join(", "))
+      : t.fallbackNote;
   const agentIcon = session?.agent === "codex" ? "⌘" : session?.agent === "claude" ? "✺" : "○";
   const listening = phase === "listening";
 
@@ -156,9 +169,9 @@ export default function Overlay() {
           </div>
         </div>
       ) : (
-        <div className={"ov-body" + (fallback ? " single" : "")}>
-          {!fallback && (
-            <div className="ov-col" onClick={() => choose("structured")}>
+        <div className={"ov-body" + (single ? " single" : "")}>
+          {!single && (
+            <div className={"ov-col" + (canStructured ? "" : " waiting")} onClick={() => choose("structured")}>
               <div className="ov-title">
                 {t.structuredTitle} <kbd>Enter</kbd>
               </div>
@@ -177,12 +190,12 @@ export default function Overlay() {
               )}
             </div>
           )}
-          <div className="ov-col" onClick={() => choose("clean")}>
+          <div className={"ov-col" + (canClean ? "" : " waiting")} onClick={() => choose("clean")}>
             <div className="ov-title">
-              {t.cleanTitle} <kbd>Shift+Enter</kbd>
+              {t.cleanTitle} <kbd>{single ? "Enter" : "Shift+Enter"}</kbd>
             </div>
             <Stream text={clean} />
-            {fallback && <div className="ov-note">{t.fallbackNote}</div>}
+            {fallback && <div className="ov-note">{fallbackNote}</div>}
           </div>
         </div>
       )}

@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::PromptContext;
-use crate::check::output::{StructOut, partial_field, postprocess_struct};
+use crate::check::output::{StructOut, enforce_fidelity, partial_field, postprocess_struct};
 use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
 use crate::context::claude::{SessionContext, Turn};
@@ -185,6 +185,6 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
         }
     }
 
-    let out = postprocess_struct(&text, &raw, &hotwords, &pc);
+    let out = enforce_fidelity(postprocess_struct(&text, &raw, &hotwords, &pc));
     let _ = tx.send(PipelineEvent::Done(out)).await;
 }
