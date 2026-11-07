@@ -4089,6 +4089,7 @@ dependencies = [
  "pinyin",
  "regex",
  "serde_json",
+ "tempfile",
  "unicode-general-category",
  "unicode-normalization",
 ]
