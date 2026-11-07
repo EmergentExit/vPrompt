@@ -12,6 +12,18 @@ static ERROR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Traceback|Error|Exception|FAILED|error\[|panicked|报错").unwrap());
 static BACKTICK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([A-Za-z_][\w.\-/]*)`").unwrap());
 
+/// `code names` the assistant put in backticks in a reply, in order, without duplicates.
+pub fn backtick_names(reply: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in BACKTICK_RE.captures_iter(reply) {
+        let n = m[1].to_string();
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub role: String,

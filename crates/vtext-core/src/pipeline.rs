@@ -10,7 +10,7 @@ use crate::PromptContext;
 use crate::check::output::{StructOut, enforce_fidelity, partial_field, postprocess_struct};
 use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
-use crate::context::claude::{SessionContext, Turn};
+use crate::context::claude::{SessionContext, Turn, backtick_names};
 use crate::context::git::GitContext;
 use crate::context::vocab::{context_vocab, prompt_context};
 use crate::prompt::lang::Lang;
@@ -60,12 +60,19 @@ fn keep_clean(words: &[String]) -> Vec<String> {
 /// The context as it may leave the machine: every text redacted, every name list
 /// stripped of secret-like entries.
 pub fn redact_context(c: &CapturedContext) -> CapturedContext {
-    let session = c.session.as_ref().map(|s| SessionContext {
-        files_touched: keep_clean(&s.files_touched),
-        errors: s.errors.iter().map(|e| redact(e)).collect(),
-        last_reply: redact(&s.last_reply),
-        names: keep_clean(&s.names),
-        recent_turns: s.recent_turns.iter().map(|t| Turn { role: t.role.clone(), text: redact(&t.text) }).collect(),
+    let session = c.session.as_ref().map(|s| {
+        let last_reply = redact(&s.last_reply);
+        // Names were taken from the raw reply. Keep only those the redacted reply still has in
+        // backticks (a reply like "password: `x`" is masked and loses the name), then drop secret-looking ones.
+        let surviving = backtick_names(&last_reply);
+        let names: Vec<String> = s.names.iter().filter(|n| surviving.contains(n)).cloned().collect();
+        SessionContext {
+            files_touched: keep_clean(&s.files_touched),
+            errors: s.errors.iter().map(|e| redact(e)).collect(),
+            last_reply,
+            names: keep_clean(&names),
+            recent_turns: s.recent_turns.iter().map(|t| Turn { role: t.role.clone(), text: redact(&t.text) }).collect(),
+        }
     });
     let git = c.git.as_ref().map(|g| GitContext {
         changed_files: keep_clean(&g.changed_files),

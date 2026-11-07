@@ -307,3 +307,34 @@ async fn made_up_identifier_is_marked_suspect() {
         e => panic!("last event {e:?}"),
     }
 }
+
+#[tokio::test]
+async fn cloud_drops_names_the_redaction_masked_in_the_reply() {
+    use vtext_core::context::claude::Turn;
+    // The reply puts the secret alone in backticks after a `password:` label: the name list was
+    // extracted from the raw reply, but the redacted reply no longer has it.
+    let reply = "The database password: `s3cret_pw`, then call `load_settings`.";
+    let session = SessionContext {
+        last_reply: reply.into(),
+        names: vec!["s3cret_pw".into(), "load_settings".into()],
+        recent_turns: vec![Turn { role: "assistant".into(), text: reply.into() }],
+        ..Default::default()
+    };
+    let ctx = CapturedContext { session: Some(session), label: "t".into(), ..Default::default() };
+    let seen = Arc::new(Mutex::new(vec![]));
+    let asr = RecAsr { text: TRANSCRIPT.into(), seen: seen.clone() };
+    let llm = FakeLlm::chunks(&["{}"]);
+    let (tx, mut rx) = mpsc::channel(256);
+    timeout(Duration::from_secs(2), run(utt(Some(ctx.clone()), true), &asr, &llm, tx)).await.unwrap();
+    while rx.try_recv().is_ok() {}
+    let words = seen.lock().unwrap().clone();
+    assert!(!words.iter().any(|w| w.contains("s3cret_pw")), "hotwords leak the secret: {words:?}");
+    assert!(!joined(&llm).contains("s3cret_pw"), "LLM prompt leaks the secret");
+    assert!(words.iter().any(|w| w == "load_settings"), "{words:?}");
+    // Local runs keep every name.
+    let asr = RecAsr { text: TRANSCRIPT.into(), seen: seen.clone() };
+    let (tx, mut rx) = mpsc::channel(256);
+    timeout(Duration::from_secs(2), run(utt(Some(ctx), false), &asr, &FakeLlm::chunks(&["{}"]), tx)).await.unwrap();
+    while rx.try_recv().is_ok() {}
+    assert!(seen.lock().unwrap().iter().any(|w| w == "s3cret_pw"));
+}
