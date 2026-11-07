@@ -8,6 +8,7 @@ Layout: `crates/vtext-core` (pure logic), `crates/vtext-hook` (Claude Code hook 
 - Rust tests: `cargo test --workspace`
 - Frontend build: `npm run build`
 - Debug app build: `npm run tauri build -- --debug --no-bundle`
+- Claude Code hook sidecar: `npm run build:hook` (run automatically by `tauri dev` / `tauri build`; plain cargo builds get an empty placeholder in `src-tauri/binaries/`)
 
 ## Toolchain (Windows, Git Bash)
 
