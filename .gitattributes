@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Prompt texts are embedded with include_str! and pinned byte-for-byte by goldens.
+crates/vtext-core/src/prompt/s4/*.md text eol=lf
