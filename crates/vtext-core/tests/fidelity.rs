@@ -1,47 +1,162 @@
 use vtext_core::PromptContext;
-use vtext_core::check::output::{Fallback, enforce_fidelity, postprocess_struct};
+use vtext_core::check::output::{Fallback, StructOut, enforce_fidelity, postprocess_struct};
 
 const TEXT: &str = "登录页面有个问题，提交按钮点了没反应，你帮我看一下 LoginForm.vue";
 
-fn raw(structured: &str) -> String {
-    serde_json::json!({"clean": TEXT, "structured": structured, "template": "bug", "refs": []}).to_string()
+fn raw_for(clean: &str, structured: &str, refs: serde_json::Value) -> String {
+    serde_json::json!({"clean": clean, "structured": structured, "template": "bug", "refs": refs}).to_string()
+}
+
+fn check(transcript: &str, clean: &str, structured: &str, known: &[&str], ctx: &PromptContext) -> StructOut {
+    check_refs(transcript, clean, structured, known, ctx, serde_json::json!([]))
+}
+
+fn check_refs(
+    transcript: &str,
+    clean: &str,
+    structured: &str,
+    known: &[&str],
+    ctx: &PromptContext,
+    refs: serde_json::Value,
+) -> StructOut {
+    let known: Vec<String> = known.iter().map(|s| s.to_string()).collect();
+    let out = postprocess_struct(transcript, &raw_for(clean, structured, refs), &known, ctx);
+    enforce_fidelity(out, transcript, &known)
+}
+
+fn shipped(name: &str) -> String {
+    let p = format!("{}/src/prompt/s4/{name}.md", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(p).unwrap().trim().to_string()
 }
 
 #[test]
-fn additions_fall_back_to_clean() {
-    let known = vec!["LoginForm.vue".to_string()];
-    let out = postprocess_struct(TEXT, &raw("## 问题\n提交按钮没反应\n\n## 涉及文件\n- @LoginForm.vue\n- @api/auth.ts"), &known, &PromptContext::default());
-    assert!(!out.additions.is_empty());
-    let out = enforce_fidelity(out);
-    assert_eq!(out.fallback, Some(Fallback::Fidelity));
-    assert_eq!(out.structured, TEXT);
+fn shipped_english_example_has_no_additions() {
+    let (clean, en) = (shipped("ex1_clean"), shipped("ex1_en"));
+    let out = check(&clean, &clean, &en, &[], &PromptContext::default());
+    assert_eq!(out.fallback, None);
+    assert!(!out.suspect, "{out:?}");
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+    assert!(out.drops.is_empty(), "{:?}", out.drops);
+    assert_eq!(out.structured, en);
+}
+
+#[test]
+fn shipped_chinese_example_has_no_additions() {
+    let (clean, zh) = (shipped("ex1_clean"), shipped("ex1_zh"));
+    let out = check(&clean, &clean, &zh, &[], &PromptContext::default());
+    assert!(!out.suspect, "{out:?}");
+}
+
+#[test]
+fn plain_english_words_are_not_additions() {
+    let s = "## Task\nFix the login page, e.g. the submit button, i.e. nothing happens.\n\n- Run tests and/or update README\n@LoginForm.vue";
+    let out = check(TEXT, TEXT, s, &[], &PromptContext::default());
+    assert!(!out.suspect, "{out:?}");
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+}
+
+#[test]
+fn full_path_completion_passes() {
+    let s = "## 涉及文件\n- @src/views/LoginForm.vue\n- `src\\views\\LoginForm.vue`";
+    let out = check(TEXT, TEXT, s, &[], &PromptContext::default());
+    assert!(!out.suspect, "{out:?}");
+    assert_eq!(out.fallback, None);
+    assert_eq!(out.structured, s);
+}
+
+#[test]
+fn path_completion_by_stem_or_known_name_passes() {
+    // Said as a bare name, written as a path with another extension (stem match).
+    let said = "你帮我看一下 LoginForm 这个组件为什么提交没反应，另外别改样式";
+    let out = check(said, said, "## 任务\n看 @src/views/LoginForm.vue 提交没反应", &[], &PromptContext::default());
+    assert!(!out.suspect, "{out:?}");
+    // Said in words, the path's file name is a known context name.
+    let said = "登录表单的提交按钮点了没反应，你帮我看一下是怎么回事，别改样式";
+    let out = check(said, said, "## 任务\n看 @src/views/LoginForm.vue", &["LoginForm.vue"], &PromptContext::default());
+    assert!(!out.suspect, "{out:?}");
+    // A path to a file that is neither said nor known is an addition.
+    let out = check(said, said, "## 任务\n看 @src/views/Other.vue", &["LoginForm.vue"], &PromptContext::default());
+    assert_eq!(out.additions, vec!["src/views/Other.vue"]);
+}
+
+#[test]
+fn context_only_name_in_body_is_suspect_but_kept() {
+    let said = "提交按钮点了没反应，你帮我看一下为什么，别改样式，改完跑一下测试";
+    let body = "## 任务\n修复 `parseHeader` 里提交没反应的问题";
+    let out = check(said, said, body, &["parseHeader"], &PromptContext::default());
+    assert!(out.suspect);
+    assert_eq!(out.fallback, None);
+    assert_eq!(out.additions, vec!["parseHeader"]);
+    assert_eq!(out.structured, body);
+    assert_eq!(out.template, "bug");
+}
+
+#[test]
+fn same_name_in_refs_passes() {
+    let said = "提交按钮点了没反应，你帮我看一下为什么，别改样式，改完跑一下测试";
+    let ctx = PromptContext { agent_recent: "the bug is in parseHeader, it drops the cookie".into(), ..Default::default() };
+    let refs = serde_json::json!([{"source": "agent", "text": "the bug is in parseHeader, it drops the cookie"}]);
+    let out = check_refs(said, said, "## 任务\n修复提交没反应的问题", &["parseHeader"], &ctx, refs);
+    assert!(!out.suspect, "{out:?}");
+    assert_eq!(out.refs.len(), 1);
+}
+
+#[test]
+fn invented_names_are_suspect() {
+    let s = "## 问题\n提交按钮没反应\n\n## 涉及文件\n- @LoginForm.vue\n- @auth.ts\n- 调用 getUser()";
+    let out = check(TEXT, TEXT, s, &["LoginForm.vue"], &PromptContext::default());
+    assert!(out.suspect);
+    assert_eq!(out.fallback, None);
+    assert_eq!(out.additions, vec!["auth.ts", "getUser()"]);
+    assert_eq!(out.structured, s);
     assert_eq!(out.clean, TEXT);
-    assert_eq!(out.template, "none");
-    assert!(out.refs.is_empty());
-    // The identifiers stay so the overlay can say why.
-    assert_eq!(out.additions, vec!["api", "auth.ts"]);
-    assert_eq!(Fallback::Fidelity.as_str(), "fidelity");
 }
 
 #[test]
-fn drops_fall_back_to_clean() {
-    let out = enforce_fidelity(postprocess_struct(TEXT, &raw("## 问题\n看一下"), &[], &PromptContext::default()));
-    assert_eq!(out.fallback, Some(Fallback::Fidelity));
-    assert_eq!(out.structured, TEXT);
+fn invented_flag_and_snake_name_are_suspect() {
+    let s = "## 任务\n运行 `cargo test --no-fail-fast`，然后检查 load_settings";
+    let out = check(TEXT, TEXT, s, &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["--no-fail-fast", "load_settings"]);
+}
+
+#[test]
+fn said_names_pass_with_hotword_fixed_transcript() {
+    // The clean text lost the name, but the transcript (after hotword fixing) has it.
+    let transcript = "提交按钮点了没反应，你帮我看一下 LoginForm.vue 为什么，别改样式";
+    let clean = "提交按钮点了没反应，你帮我看一下登录表单为什么，别改样式";
+    let out = check(transcript, clean, "## 任务\n看 @LoginForm.vue", &[], &PromptContext::default());
+    assert!(!out.suspect, "{out:?}");
+}
+
+#[test]
+fn drops_are_suspect_but_kept() {
+    let out = check(TEXT, TEXT, "## 问题\n提交按钮点了没反应，帮忙看一下为什么这样", &[], &PromptContext::default());
+    assert!(out.suspect);
+    assert_eq!(out.fallback, None);
     assert_eq!(out.drops, vec!["LoginForm.vue"]);
+    assert_ne!(out.structured, TEXT);
+}
+
+#[test]
+fn made_up_number_is_suspect() {
+    let out = check(TEXT, TEXT, "## 问题\n提交按钮点了没反应，等待 8.0 秒，看一下 @LoginForm.vue", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["8.0"]);
+    assert!(out.suspect);
 }
 
 #[test]
 fn faithful_structured_is_kept() {
     let s = "## 问题\n提交按钮点了没反应\n\n## 涉及文件\n- @LoginForm.vue";
-    let out = enforce_fidelity(postprocess_struct(TEXT, &raw(s), &[], &PromptContext::default()));
+    let out = check(TEXT, TEXT, s, &[], &PromptContext::default());
     assert_eq!(out.fallback, None);
+    assert!(!out.suspect);
     assert_eq!(out.structured, s);
     assert_eq!(out.template, "bug");
 }
 
 #[test]
-fn other_fallbacks_are_untouched() {
-    let out = enforce_fidelity(postprocess_struct(TEXT, "not json", &[], &PromptContext::default()));
+fn hard_fallbacks_are_untouched() {
+    let out = enforce_fidelity(postprocess_struct(TEXT, "not json", &[], &PromptContext::default()), TEXT, &[]);
     assert_eq!(out.fallback, Some(Fallback::BadJson));
+    assert!(!out.suspect);
 }

@@ -394,11 +394,16 @@ impl Controller {
     /// Copy the chosen version, restore focus, report, hide after 600 ms.
     pub fn choose(self: &Arc<Self>, v: Version) -> Result<(), String> {
         let _op = lock(&self.ops);
-        let (seq, text, focus, lang) = {
+        let (seq, text, focus, lang, v) = {
             let st = lock(&self.st);
             if st.phase != Phase::Processing {
                 return Err("nothing to copy".into());
             }
+            // Enter: the structured version, unless the fidelity check marked it suspect.
+            let v = match &st.results.done {
+                Some(o) => v.resolve(o.suspect),
+                None => v,
+            };
             // Never copy text that is still streaming: the structured version only after
             // Done, the clean version once its field is closed.
             let text = match (&st.results.done, v) {
@@ -407,9 +412,9 @@ impl Controller {
                     Some(c) => c.clone(),
                     None => return Err("clean version not finished yet".into()),
                 },
-                (None, Version::Structured) => return Err("structured version not finished yet".into()),
+                (None, Version::Structured | Version::Preferred) => return Err("structured version not finished yet".into()),
             };
-            (st.seq, text, st.focus, st.lang)
+            (st.seq, text, st.focus, st.lang, v)
         };
         if let Err(e) = self.d.clipboard.set_text(&text) {
             eprintln!("vtext: {e}");
@@ -838,6 +843,23 @@ pub(crate) mod tests {
             let json = r###"{"clean":"把 foo 函数改成 bar 然后跑一下单元测试看看结果","structured":"## 任务\n把 `foo` 函数改成 `bar`，然后跑一下单元测试看看结果。","template":"task","refs":[]}"###;
             let parts: Vec<vtext_core::client::Result<String>> =
                 json.as_bytes().chunks(16).map(|c| Ok(String::from_utf8_lossy(c).into_owned())).collect();
+            Ok(futures::stream::iter(parts).boxed())
+        }
+    }
+
+    /// Streams one complete JSON reply and ends.
+    pub struct FixedChat(pub String);
+    #[async_trait]
+    impl ChatStream for FixedChat {
+        async fn stream(
+            &self,
+            _m: &[ChatMessage],
+            _s: &Value,
+            _n: usize,
+        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+            let chars: Vec<char> = self.0.chars().collect();
+            let parts: Vec<vtext_core::client::Result<String>> =
+                chars.chunks(12).map(|c| Ok(c.iter().collect::<String>())).collect();
             Ok(futures::stream::iter(parts).boxed())
         }
     }
@@ -1296,5 +1318,69 @@ pub(crate) mod tests {
             _ => None,
         });
         assert_eq!(copied, Some(Version::Clean));
+    }
+
+    fn fixed_reply(structured: &str) -> Arc<FixedChat> {
+        Arc::new(FixedChat(
+            serde_json::json!({"clean": FULL_CLEAN, "structured": structured, "template": "task", "refs": []}).to_string(),
+        ))
+    }
+
+    fn copied_version(r: &Rig) -> Option<Version> {
+        r.ui.events.lock().unwrap().iter().find_map(|e| match e {
+            UiEvent::Copied { version } => Some(*version),
+            _ => None,
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enter_on_suspect_result_copies_clean() {
+        // `auth.ts` was never said: the structured version is kept but marked suspect.
+        let llm = fixed_reply("## 任务
+把 foo 函数改成 bar，改在 @auth.ts，然后跑一下单元测试看看结果");
+        let r = rig_full(FakeCtx::new(vec![session("s1", "a")]), FakeAsr::new(FULL_CLEAN, false), llm);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let done = r.c.last_result().unwrap();
+        assert!(done.suspect, "{done:?}");
+        assert_eq!(done.fallback, None);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Preferred)).await.unwrap().unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some(FULL_CLEAN));
+        assert_eq!(copied_version(&r), Some(Version::Clean));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn click_on_suspect_structured_copies_structured() {
+        let llm = fixed_reply("## 任务
+把 foo 函数改成 bar，改在 @auth.ts，然后跑一下单元测试看看结果");
+        let r = rig_full(FakeCtx::new(vec![session("s1", "a")]), FakeAsr::new(FULL_CLEAN, false), llm);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let done = r.c.last_result().unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Structured)).await.unwrap().unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().clone().unwrap(), copy_text(&done, Version::Structured, Lang::Zh));
+        assert!(r.clip.text.lock().unwrap().clone().unwrap().contains("auth.ts"));
+        assert_eq!(copied_version(&r), Some(Version::Structured));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enter_on_faithful_result_copies_structured_and_waits_for_done() {
+        let llm = Arc::new(StallChat(vec![r###"{"clean":"把 foo 函数改成 bar 然后跑一下单元测试看看结果","structured":"## 任"###]));
+        let r = rig_full(FakeCtx::new(vec![session("s1", "a")]), FakeAsr::new(FULL_CLEAN, false), llm);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("StructuredPartial", 5, || has_pipeline(&r, "StructuredPartial")).await;
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.choose(Version::Preferred)).await.unwrap().is_err());
+        assert_eq!(*r.clip.text.lock().unwrap(), None);
+
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        assert!(!r.c.last_result().unwrap().suspect);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Preferred)).await.unwrap().unwrap();
+        assert_eq!(copied_version(&r), Some(Version::Structured));
     }
 }

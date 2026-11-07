@@ -16,6 +16,8 @@ const BOTTOM_MARGIN: f64 = 48.0;
 pub enum Version {
     Structured,
     Clean,
+    /// What Enter copies: the structured version, or the clean one when the result is `suspect`.
+    Preferred,
 }
 
 impl Version {
@@ -23,7 +25,17 @@ impl Version {
         match s {
             "structured" => Some(Version::Structured),
             "clean" => Some(Version::Clean),
+            "preferred" => Some(Version::Preferred),
             _ => None,
+        }
+    }
+
+    /// The concrete version Enter copies for a result: clean when it is suspect, else structured.
+    pub fn resolve(self, suspect: bool) -> Version {
+        match (self, suspect) {
+            (Version::Preferred, true) => Version::Clean,
+            (Version::Preferred, false) => Version::Structured,
+            (v, _) => v,
         }
     }
 }
@@ -115,6 +127,7 @@ pub fn struct_out_json(o: &StructOut) -> Value {
         "fallback": o.fallback.map(|f| f.as_str()),
         "additions": o.additions,
         "drops": o.drops,
+        "suspect": o.suspect,
     })
 }
 
@@ -177,9 +190,9 @@ fn ref_prefix(s: RefSource, lang: Lang) -> &'static str {
 /// `上下文` / `Referenced context` section listing the quoted context (with its source)
 /// when there are refs; the clean version never does.
 pub fn copy_text(o: &StructOut, v: Version, lang: Lang) -> String {
-    match v {
+    match v.resolve(o.suspect) {
         Version::Clean => o.clean.clone(),
-        Version::Structured => {
+        Version::Structured | Version::Preferred => {
             if o.refs.is_empty() {
                 return o.structured.clone();
             }
@@ -314,6 +327,7 @@ mod tests {
             fallback: None,
             additions: vec![],
             drops: vec![],
+            suspect: false,
         }
     }
 
@@ -371,7 +385,18 @@ mod tests {
     fn version_parse() {
         assert_eq!(Version::parse("structured"), Some(Version::Structured));
         assert_eq!(Version::parse("clean"), Some(Version::Clean));
+        assert_eq!(Version::parse("preferred"), Some(Version::Preferred));
         assert_eq!(Version::parse("other"), None);
+        assert_eq!(Version::Preferred.resolve(true), Version::Clean);
+        assert_eq!(Version::Preferred.resolve(false), Version::Structured);
+        assert_eq!(Version::Structured.resolve(true), Version::Structured);
+        // Enter on a suspect result copies the clean version.
+        let sus = StructOut { suspect: true, ..out(vec![]) };
+        assert_eq!(copy_text(&sus, Version::Preferred, Lang::Zh), "用方案 2 改一下锁");
+        assert_eq!(copy_text(&sus, Version::Structured, Lang::Zh), "## 任务
+用方案 2 改一下锁");
+        assert_eq!(copy_text(&out(vec![]), Version::Preferred, Lang::Zh), "## 任务
+用方案 2 改一下锁");
     }
 
     #[test]
@@ -395,12 +420,13 @@ mod tests {
         assert_eq!(p["out"]["fallback"], serde_json::Value::Null);
         assert_eq!(p["out"]["refs"][0], serde_json::json!({"source": "agent", "text": "方案 2：用 channel 代替 Mutex"}));
         let fid = StructOut {
-            fallback: Some(vtext_core::check::output::Fallback::Fidelity),
+            suspect: true,
             additions: vec!["auth.ts".into()],
             ..out(vec![])
         };
         let p = UiEvent::Pipeline(PipelineEvent::Done(fid)).payload();
-        assert_eq!(p["out"]["fallback"], "fidelity");
+        assert_eq!(p["out"]["fallback"], serde_json::Value::Null);
+        assert_eq!(p["out"]["suspect"], true);
         assert_eq!(p["out"]["additions"], serde_json::json!(["auth.ts"]));
 
         let e = UiEvent::Session(SessionInfo {

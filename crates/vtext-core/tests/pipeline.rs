@@ -291,16 +291,17 @@ async fn local_keeps_context_hotwords() {
 }
 
 #[tokio::test]
-async fn made_up_identifier_falls_back_to_clean() {
+async fn made_up_identifier_is_marked_suspect() {
     let structured = "## 任务\n把登录接口的超时时间改成三十秒（`auth/login.ts` 里的 `LOGIN_TIMEOUT`），然后补一个单元测试";
     let json = serde_json::json!({"clean": TRANSCRIPT, "structured": structured, "template": "feature", "refs": []});
     let llm = FakeLlm::chunks(&[&json.to_string()]);
     let ev = collect(utt(None, false), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
     match ev.last().unwrap() {
         PipelineEvent::Done(o) => {
-            assert_eq!(o.fallback, Some(Fallback::Fidelity), "{o:?}");
-            assert_eq!(o.structured, TRANSCRIPT);
-            assert_eq!(o.template, "none");
+            assert_eq!(o.fallback, None, "{o:?}");
+            assert!(o.suspect);
+            assert_eq!(o.structured, structured);
+            assert_eq!(o.template, "feature");
             assert!(o.additions.iter().any(|a| a.contains("LOGIN_TIMEOUT")), "{:?}", o.additions);
         }
         e => panic!("last event {e:?}"),

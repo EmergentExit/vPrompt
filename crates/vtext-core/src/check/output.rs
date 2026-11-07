@@ -216,8 +216,6 @@ pub enum Fallback {
     BadJson,
     Empty,
     Ratio,
-    /// The structured version added or lost identifiers (see `enforce_fidelity`).
-    Fidelity,
 }
 
 impl Fallback {
@@ -226,7 +224,6 @@ impl Fallback {
             Fallback::BadJson => "bad_json",
             Fallback::Empty => "empty",
             Fallback::Ratio => "ratio",
-            Fallback::Fidelity => "fidelity",
         }
     }
 }
@@ -240,6 +237,9 @@ pub struct StructOut {
     pub fallback: Option<Fallback>,
     pub additions: Vec<String>,
     pub drops: Vec<String>,
+    /// The structured version has code-like names the speaker never said, or lost ones they did say
+    /// (`additions` / `drops` list them). The structured text is kept; the UI warns and offers clean.
+    pub suspect: bool,
 }
 
 fn fallback_out(text: &str, why: Fallback) -> StructOut {
@@ -251,6 +251,7 @@ fn fallback_out(text: &str, why: Fallback) -> StructOut {
         fallback: Some(why),
         additions: Vec::new(),
         drops: Vec::new(),
+        suspect: false,
     }
 }
 
@@ -304,19 +305,204 @@ pub fn postprocess_struct(text: &str, raw: &str, known: &[String], context: &Pro
     if template.is_empty() {
         template = "other".to_string();
     }
-    StructOut { clean, structured, template, refs, fallback: None, additions, drops }
+    StructOut { clean, structured, template, refs, fallback: None, additions, drops, suspect: false }
 }
 
-/// The spec's fidelity rule on top of `postprocess_struct` (which, like the Python
-/// original, only reports): a structured version that added identifiers the speaker
-/// never said, or lost ones they did say, is replaced by the clean version.
-/// `additions` / `drops` are kept so the UI can say why.
-pub fn enforce_fidelity(mut out: StructOut) -> StructOut {
-    if out.fallback.is_none() && (!out.additions.is_empty() || !out.drops.is_empty()) {
-        out.structured = out.clean.clone();
-        out.template = "none".to_string();
-        out.refs.clear();
-        out.fallback = Some(Fallback::Fidelity);
+/// One run of name characters (`A-Za-z0-9_.-/\`) in free text.
+struct NameTok {
+    /// The token without trailing `.`/`-` punctuation and without a trailing `()`.
+    text: String,
+    call: bool,
+}
+
+fn name_tokens(text: &str) -> Vec<NameTok> {
+    let chars: Vec<char> = text.chars().collect();
+    let body = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | '\\');
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !body(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < chars.len() && body(chars[j]) {
+            j += 1;
+        }
+        let call = chars.get(j) == Some(&'(') && chars.get(j + 1) == Some(&')');
+        let mut tok: String = chars[i..j].iter().collect();
+        while tok.ends_with(['.', '-']) {
+            tok.pop();
+        }
+        if !tok.is_empty() {
+            out.push(NameTok { text: tok, call });
+        }
+        i = j + if call { 2 } else { 0 };
+    }
+    out
+}
+
+fn is_numeric(tok: &str) -> bool {
+    tok.chars().all(|c| c.is_ascii_digit() || c == '.') && tok.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Camel/Pascal humps in an alphanumeric word: "getUser" 2, "LoginForm" 2, "HTTPServer" 2, "Task" 1.
+fn humps(word: &str) -> usize {
+    let cs: Vec<char> = word.chars().collect();
+    let mut n = usize::from(!cs.is_empty());
+    for k in 1..cs.len() {
+        let boundary = cs[k].is_ascii_uppercase()
+            && (cs[k - 1].is_ascii_lowercase()
+                || cs[k - 1].is_ascii_digit()
+                || (cs[k - 1].is_ascii_uppercase() && cs.get(k + 1).is_some_and(|c| c.is_ascii_lowercase())));
+        if boundary {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The fidelity check only looks at code-like tokens; ordinary English words, headings and
+/// rephrasing are never additions or drops. A token (a run of `A-Za-z0-9_.-/\`) is code-like when it
+/// is not a plain number and any of these holds:
+/// - it has a `.` between word characters (`LoginForm.vue`, `a.b`; but not `e.g.` / `i.e.`);
+/// - it has an `_`;
+/// - it has a `/` or `\` (a path), unless it is a short prose pair such as `and/or` or `I/O`
+///   (every segment at most 3 characters);
+/// - it is camelCase or PascalCase with at least 2 humps (`getUser`, `LoginForm`);
+/// - it is followed by `()` (a call);
+/// - it starts with `-` or `--` and a letter (a CLI flag).
+///
+/// Numbers are checked separately, with the existing numbers rule.
+fn code_like(t: &NameTok) -> bool {
+    let s = t.text.as_str();
+    if is_numeric(s) {
+        return false;
+    }
+    if t.call || s.contains('_') {
+        return true;
+    }
+    let lower = s.to_lowercase();
+    if lower == "e.g" || lower == "i.e" {
+        return false;
+    }
+    if s.starts_with('-') {
+        let rest = s.trim_start_matches('-');
+        return s.len() - rest.len() <= 2 && rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    }
+    let cs: Vec<char> = s.chars().collect();
+    let dotted = (1..cs.len().saturating_sub(1))
+        .any(|k| cs[k] == '.' && cs[k - 1].is_ascii_alphanumeric() && cs[k + 1].is_ascii_alphanumeric());
+    if dotted {
+        return true;
+    }
+    if s.contains(['/', '\\']) {
+        return s.split(['/', '\\']).any(|seg| seg.chars().count() > 3);
+    }
+    s.chars().all(|c| c.is_ascii_alphanumeric()) && humps(s) >= 2
+}
+
+fn is_path(s: &str) -> bool {
+    s.contains(['/', '\\'])
+}
+
+/// Last path component, lowercased.
+fn final_part(s: &str) -> String {
+    s.rsplit(['/', '\\']).next().unwrap_or(s).to_lowercase()
+}
+
+/// File name without its last extension ("loginform.vue" -> "loginform").
+fn stem(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(k) if k > 0 => &name[..k],
+        _ => name,
+    }
+}
+
+/// Lowercased spellings under which a name can match: itself, its file name, and that name's stem.
+fn variants(s: &str) -> Vec<String> {
+    let full = s.to_lowercase();
+    let fin = final_part(s);
+    let st = stem(&fin).to_string();
+    let mut v = vec![full];
+    for x in [fin, st] {
+        if !x.is_empty() && !v.contains(&x) {
+            v.push(x);
+        }
+    }
+    v
+}
+
+fn said_set(texts: &[&str]) -> HashSet<String> {
+    texts.iter().flat_map(|t| name_tokens(t)).flat_map(|t| variants(&t.text)).collect()
+}
+
+fn known_set(known: &[String]) -> HashSet<String> {
+    known.iter().flat_map(|k| name_tokens(k)).flat_map(|t| variants(&t.text)).collect()
+}
+
+/// Code-like names (and numbers) in the structured body that the speaker did not say.
+/// A name passes when it, its file name or the file name's stem was said (in the clean text or the
+/// transcript); a path also passes when its file name or stem is a known context name (path completion).
+/// A context-only plain name is an addition: context names are only legitimate in the refs section,
+/// and refs are already checked verbatim against the context.
+fn fidelity_additions(clean: &str, transcript: &str, structured: &str, known: &[String]) -> Vec<String> {
+    let said = said_set(&[clean, transcript]);
+    let known_names = known_set(known);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for t in name_tokens(structured) {
+        if !code_like(&t) {
+            continue;
+        }
+        let v = variants(&t.text);
+        let ok = v.iter().any(|x| said.contains(x))
+            || (is_path(&t.text) && v.iter().skip(1).any(|x| known_names.contains(x)));
+        if !ok && seen.insert(v[0].clone()) {
+            out.push(if t.call { format!("{}()", t.text) } else { t.text });
+        }
+    }
+    let mut nums = numbers_said(clean);
+    nums.extend(numbers_said(transcript));
+    for v in known {
+        nums.extend(numbers_said(v));
+    }
+    for n in bare_numbers(structured) {
+        if !nums.contains(&norm_num(&n)) && seen.insert(n.clone()) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Code-like names the speaker said (in the clean text) that the structured body lost.
+fn fidelity_drops(clean: &str, structured: &str) -> Vec<String> {
+    let have = structured.to_lowercase();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for t in name_tokens(clean) {
+        if !code_like(&t) {
+            continue;
+        }
+        let v = variants(&t.text);
+        if !v.iter().any(|x| have.contains(x.as_str())) && seen.insert(v[0].clone()) {
+            out.push(t.text);
+        }
+    }
+    out
+}
+
+/// The fidelity rule on top of `postprocess_struct` (which, like the Python original, only reports with
+/// its own, much stricter word rules). The check is recomputed with the code-like-token rules above:
+/// when the structured body adds names the speaker never said, or drops ones they did say, the result is
+/// marked `suspect` with the names in `additions` / `drops`. The structured text is kept; the UI warns
+/// and copies the clean version by default. Hard fallbacks (bad json, empty, ratio) are untouched.
+/// `transcript` is the hotword-fixed transcript; `known` the context hotwords.
+pub fn enforce_fidelity(mut out: StructOut, transcript: &str, known: &[String]) -> StructOut {
+    if out.fallback.is_none() {
+        out.additions = fidelity_additions(&out.clean, transcript, &out.structured, known);
+        out.drops = fidelity_drops(&out.clean, &out.structured);
+        out.suspect = !out.additions.is_empty() || !out.drops.is_empty();
     }
     out
 }

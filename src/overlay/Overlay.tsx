@@ -96,8 +96,8 @@ export default function Overlay() {
   const canStructured = !!out;
   const canClean = !!out || cleanDone;
   const choose = useCallback(
-    (v: "structured" | "clean") => {
-      if (v === "structured" ? !canStructured : !canClean) return;
+    (v: "structured" | "clean" | "preferred") => {
+      if (v === "clean" ? !canClean : !canStructured) return;
       api.choose(v).catch((e) => setError(errText(e)));
     },
     [canStructured, canClean],
@@ -114,7 +114,8 @@ export default function Overlay() {
         else cancel();
       } else if (e.key === "Enter" && !menu) {
         e.preventDefault();
-        choose(e.shiftKey ? "clean" : "structured");
+        // Enter: structured, or clean when the fidelity check is suspicious (the backend decides).
+        choose(e.shiftKey ? "clean" : "preferred");
       }
     };
     window.addEventListener("keydown", onKey);
@@ -137,10 +138,7 @@ export default function Overlay() {
   const fallback = !!out?.fallback;
   // Short inputs (template "none") and fallbacks only have the clean version.
   const single = fallback || out?.template === "none";
-  const fallbackNote =
-    out?.fallback === "fidelity"
-      ? t.fidelityNote([...out.additions, ...out.drops].join(", "))
-      : t.fallbackNote;
+  const suspect = !!out?.suspect && !fallback;
   const agentIcon = session?.agent === "codex" ? "⌘" : session?.agent === "claude" ? "✺" : "○";
   const listening = phase === "listening";
 
@@ -180,9 +178,15 @@ export default function Overlay() {
           {!single && (
             <div className={"ov-col" + (canStructured ? "" : " waiting")} onClick={() => choose("structured")}>
               <div className="ov-title">
-                {t.structuredTitle} <kbd>Enter</kbd>
+                {t.structuredTitle} {!suspect && <kbd>Enter</kbd>}
               </div>
               <Stream text={structured} />
+              {suspect && out && out.additions.length > 0 && (
+                <div className="ov-note">{t.suspectAdded(out.additions.join(", "))}</div>
+              )}
+              {suspect && out && out.drops.length > 0 && (
+                <div className="ov-note">{t.suspectDropped(out.drops.join(", "))}</div>
+              )}
               {out && out.refs.length > 0 && (
                 <div className="ov-refs">
                   <div className="ov-title">{t.contextTitle}</div>
@@ -199,16 +203,16 @@ export default function Overlay() {
           )}
           <div className={"ov-col" + (canClean ? "" : " waiting")} onClick={() => choose("clean")}>
             <div className="ov-title">
-              {t.cleanTitle} <kbd>{single ? "Enter" : "Shift+Enter"}</kbd>
+              {t.cleanTitle} <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>
             </div>
             <Stream text={clean} />
-            {fallback && <div className="ov-note">{fallbackNote}</div>}
+            {fallback && <div className="ov-note">{t.fallbackNote}</div>}
           </div>
         </div>
       )}
 
       {error && <div className="ov-error">{error}</div>}
-      <div className="ov-foot">{t.hints}</div>
+      <div className="ov-foot">{suspect ? t.hintsSuspect : t.hints}</div>
     </div>
   );
 }

@@ -71,11 +71,13 @@ export interface PipelineOut {
   structured: string;
   template: string;
   refs: Ref[];
-  fallback: null | "bad_json" | "empty" | "ratio" | "fidelity";
-  /** Identifiers the structured version made up (fidelity check). */
+  fallback: null | "bad_json" | "empty" | "ratio";
+  /** Code-like names the structured version has but the speaker never said (fidelity check). */
   additions: string[];
-  /** Identifiers the structured version lost (fidelity check). */
+  /** Code-like names the speaker said that the structured version lost (fidelity check). */
   drops: string[];
+  /** Additions or drops found: the structured version is kept, but Enter copies the clean one. */
+  suspect: boolean;
 }
 
 export type PipelineEvent =
@@ -120,7 +122,7 @@ export const api = {
   hooksStatus: () => invoke<HooksStatus>("claude_hooks_status"),
   listSessions: () => invoke<SessionInfo[]>("list_sessions"),
   pickSession: (id: string) => invoke<null>("pick_session", { id }),
-  choose: (version: "structured" | "clean") => invoke<null>("choose", { version }),
+  choose: (version: "structured" | "clean" | "preferred") => invoke<null>("choose", { version }),
   cancel: () => invoke<null>("cancel"),
   localStatus: () => invoke<LocalStatus>("local_status"),
   startDownload: (acceptLicense: boolean) => invoke<null>("start_download", { acceptLicense }),

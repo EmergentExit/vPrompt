@@ -185,6 +185,6 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
         }
     }
 
-    let out = enforce_fidelity(postprocess_struct(&text, &raw, &hotwords, &pc));
+    let out = enforce_fidelity(postprocess_struct(&text, &raw, &hotwords, &pc), &text, &hotwords);
     let _ = tx.send(PipelineEvent::Done(out)).await;
 }
