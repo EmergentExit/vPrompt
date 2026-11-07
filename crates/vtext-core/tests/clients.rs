@@ -130,7 +130,7 @@ async fn openai_chat_body_shape() {
             "model": "gpt-5.4-mini",
             "reasoning_effort": "none",
             "stream": true,
-            "max_completion_tokens": 384,
+            "max_completion_tokens": 1026,
             "messages": [{"role": "user", "content": "hi"}],
             "response_format": {"type": "json_schema",
                 "json_schema": {"name": "voice_prompt", "strict": true, "schema": schema}}
@@ -150,7 +150,7 @@ async fn openai_chat_token_cap_scales() {
     let mut s = Server::new_async().await;
     let m = s
         .mock("POST", "/v1/chat/completions")
-        .match_body(Matcher::PartialJson(json!({"max_completion_tokens": 600})))
+        .match_body(Matcher::PartialJson(json!({"max_completion_tokens": 1026})))
         .with_body("data: [DONE]\n\n")
         .create_async()
         .await;
@@ -178,4 +178,25 @@ async fn http_error_is_err_with_status() {
     assert!(!text.contains("sk-secret-key"), "{text}");
     assert!(!format!("{chat:?}").contains("sk-secret-key"));
     assert!(!format!("{:?}", OpenAiAsr::new("u", "sk-secret-key", "m")).contains("sk-secret-key"));
+}
+
+#[test]
+fn token_cap_leaves_room_for_refs() {
+    use vtext_core::client::chat_stream::token_cap;
+    let big = vec![ChatMessage { role: "user".into(), content: "x".repeat(5000) }];
+    // Short utterance: floor of 1024 plus the capped context allowance.
+    assert_eq!(token_cap(80, &big), 1024 + 2000);
+    // Long utterance: 3 tokens per char dominates the floor.
+    assert_eq!(token_cap(1000, &msgs()), 3000 + 2);
+    assert!(token_cap(0, &[]) >= 1024);
+}
+
+#[test]
+fn parse_struct_keeps_literal_think_tag_inside_a_ref() {
+    use vtext_core::check::output::parse_struct;
+    let raw = r#"{"clean":"c","structured":"s","template":"t","refs":[{"source":"agent","text":"先去掉 `<think>`。"}]}"#;
+    let p = parse_struct(raw).expect("valid JSON must parse");
+    assert_eq!(p.refs.len(), 1);
+    // Still tolerates a leading think block.
+    assert!(parse_struct("<think>x</think>{\"clean\":\"c\",\"structured\":\"s\"}").is_ok());
 }

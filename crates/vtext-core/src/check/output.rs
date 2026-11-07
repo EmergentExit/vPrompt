@@ -118,8 +118,13 @@ fn parse_refs(data: &Value) -> Vec<Ref> {
 
 /// Raw JSON {clean, structured, template, refs?} -> parts (Err if malformed).
 pub fn parse_struct(raw: &str) -> Result<StructParts, ParseError> {
-    let data: Value =
-        serde_json::from_str(&clean_output(raw)).map_err(|e| ParseError(format!("bad struct JSON: {e}")))?;
+    // Plain JSON first: `clean_output` strips `<think>` spans, which would mangle a ref that quotes the
+    // literal text "<think>" from the agent's reply.
+    let data: Value = match serde_json::from_str(raw.trim()) {
+        Ok(v) => v,
+        Err(_) => serde_json::from_str(&clean_output(raw))
+            .map_err(|e| ParseError(format!("bad struct JSON: {e}")))?,
+    };
     let field = |k: &str| data.as_object().and_then(|o| o.get(k)).and_then(Value::as_str);
     let (Some(clean), Some(structured)) = (field("clean"), field("structured")) else {
         return Err(ParseError("bad struct JSON: clean/structured missing".into()));

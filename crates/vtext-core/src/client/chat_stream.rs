@@ -26,8 +26,12 @@ pub trait ChatStream: Send + Sync {
     ) -> Result<BoxStream<'static, Result<String>>>;
 }
 
-fn token_cap(text_chars: usize) -> usize {
-    384.max(3 * text_chars)
+/// Output token cap. The reply carries clean + structured + quoted `refs` (verbatim agent/terminal
+/// lines), so it needs room beyond the transcript length: a floor of 1024, 3 tokens per transcript
+/// char, plus up to 2000 for quoted context (the prompt size, capped, stands in for how much there is to quote).
+pub fn token_cap(text_chars: usize, messages: &[ChatMessage]) -> usize {
+    let ctx: usize = messages.iter().map(|m| m.content.chars().count()).sum();
+    1024.max(3 * text_chars) + ctx.min(2000)
 }
 
 fn messages_json(messages: &[ChatMessage]) -> Value {
@@ -82,7 +86,7 @@ impl ChatStream for OpenAiChat {
             "reasoning_effort": self.reasoning_effort,
             "response_format": {"type": "json_schema",
                 "json_schema": {"name": "voice_prompt", "strict": true, "schema": schema}},
-            "max_completion_tokens": token_cap(text_chars),
+            "max_completion_tokens": token_cap(text_chars, messages),
             "stream": true,
         });
         post_stream(&self.base_url, &self.api_key, &body).await
@@ -112,7 +116,7 @@ impl ChatStream for LlamaChat {
             "messages": messages_json(messages),
             "response_format": {"type": "json_object", "schema": schema},
             "temperature": 0,
-            "max_tokens": token_cap(text_chars),
+            "max_tokens": token_cap(text_chars, messages),
             "chat_template_kwargs": {"enable_thinking": false},
             "stream": true,
         });
@@ -158,6 +162,11 @@ async fn post_stream(base_url: &str, key: &str, body: &Value) -> Result<BoxStrea
                     return None;
                 }
                 let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+                if v["choices"][0]["finish_reason"].as_str() == Some("length") {
+                    // Output hit the token cap: surface it so callers can tell truncation from other failures.
+                    st.done = true;
+                    return Some((Err(ClientError("output truncated (finish_reason=length)".into())), st));
+                }
                 if let Some(d) = v["choices"][0]["delta"]["content"].as_str() {
                     if !d.is_empty() {
                         return Some((Ok(d.to_string()), st));

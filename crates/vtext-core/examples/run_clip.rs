@@ -1,7 +1,7 @@
 //! End-to-end check: run one WAV through `pipeline::run` with real clients.
 //!
 //! Usage: run_clip --wav <file.wav> --mode cloud|local [--session <jsonl>] [--repo <dir>]
-//!                 [--terminal <file>] [--names "a,b,c"] [--out <json>] [--asr-url U --llm-url U]
+//!                 [--terminal <file>] [--names "a,b,c"] [--out <json>] [--raw-out <json>] [--asr-url U --llm-url U]
 //! Cloud needs OPENAI_API_KEY in the environment (never printed). Local expects llama-server
 //! instances already running at --asr-url / --llm-url.
 //! WAV only (16 kHz mono PCM16); convert other formats beforehand.
@@ -9,7 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::{Value, json};
+use vtext_core::client::Result as ClientResult;
+use vtext_core::prompt::struct_prompt::ChatMessage;
 use tokio::sync::mpsc;
 use vtext_core::client::chat_stream::{ChatStream, LlamaChat, OpenAiChat};
 use vtext_core::client::llama_asr::LlamaAsr;
@@ -24,6 +30,40 @@ use vtext_core::prompt::lang::Lang;
 const CLOUD_ASR_MODEL: &str = "gpt-4o-transcribe";
 const CLOUD_LLM_MODEL: &str = "gpt-6-luna";
 const CLOUD_REASONING: &str = "none";
+
+/// Wraps a chat client and records the raw streamed output and any stream error (for fallback diagnosis).
+struct Recording {
+    inner: Box<dyn ChatStream>,
+    log: Arc<Mutex<(String, Vec<String>)>>,
+}
+
+#[async_trait::async_trait]
+impl ChatStream for Recording {
+    async fn stream(
+        &self,
+        messages: &[ChatMessage],
+        schema: &Value,
+        text_chars: usize,
+    ) -> ClientResult<BoxStream<'static, ClientResult<String>>> {
+        let log = self.log.clone();
+        let inner = self.inner.stream(messages, schema, text_chars).await;
+        match inner {
+            Err(e) => {
+                log.lock().unwrap().1.push(format!("start error: {e}"));
+                Err(e)
+            }
+            Ok(s) => Ok(s
+                .map(move |item| {
+                    match &item {
+                        Ok(c) => log.lock().unwrap().0.push_str(c),
+                        Err(e) => log.lock().unwrap().1.push(format!("stream error: {e}")),
+                    }
+                    item
+                })
+                .boxed()),
+        }
+    }
+}
 
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -75,6 +115,8 @@ async fn main() {
         (Box::new(LlamaAsr::new(a)), Box::new(LlamaChat::new(l)))
     };
 
+    let rec_log = Arc::new(Mutex::new((String::new(), Vec::new())));
+    let llm: Box<dyn ChatStream> = Box::new(Recording { inner: llm, log: rec_log.clone() });
     let u = Utterance { wav, context, lang: Lang::Zh, cloud };
     let (tx, mut rx) = mpsc::channel(256);
     let t0 = Instant::now(); // "release": the WAV is loaded, the pipeline starts now
@@ -132,6 +174,12 @@ async fn main() {
         "hits_transcript": hits(&names, &transcript),
         "hits_clean": hits(&names, &clean_shown),
     });
+    if let (Some(p), Some(f)) = (arg(&args, "--raw-out"), summary["fallback"].as_str()) {
+        // Fallback diagnosis: raw model output and stream errors (no request data, no key).
+        let (raw, errs) = rec_log.lock().unwrap().clone();
+        let d = json!({"fallback": f, "raw_len": raw.chars().count(), "raw": raw, "errors": errs});
+        std::fs::write(p, serde_json::to_string_pretty(&d).unwrap()).expect("write raw-out");
+    }
     let text = serde_json::to_string_pretty(&summary).unwrap();
     if let Some(out) = arg(&args, "--out") {
         std::fs::write(out, &text).expect("write out");
