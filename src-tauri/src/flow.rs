@@ -253,14 +253,16 @@ impl Controller {
             st.phase = Phase::Listening;
             st.pressed_at = self.d.clock.now();
             let fg = self.d.focus.foreground();
-            if self.d.ui.owns_window(fg) && st.focus != WindowHandle::default() {
+            let own = self.d.ui.owns_window(fg);
+            eprintln!("vtext: press (foreground {:?}, own window: {own}, return to {:?})", fg, if own { st.focus } else { fg });
+            if own && st.focus != WindowHandle::default() {
                 // Pressed again while our overlay (or settings) is in front: keep
                 // the window the user came from, and read that one's terminal.
                 st.focus_taken = true;
                 st.term_target = Some(st.focus);
             } else {
                 st.focus = fg;
-                st.focus_taken = self.d.ui.owns_window(fg);
+                st.focus_taken = own;
                 st.term_target = None;
             }
             st.results = Results::default();

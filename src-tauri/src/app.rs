@@ -21,7 +21,7 @@ use crate::hotkey::{self, HotkeyMsg};
 use crate::local::hardware::Tier;
 use crate::local::models::{models_for, record_acceptance};
 use crate::overlay::{self, DownloadProgress, SETTINGS_LABEL, UiEvent, Version};
-use crate::platform::Credentials;
+use crate::platform::{Credentials, WindowHandle};
 use crate::recorder::RecorderThread;
 use crate::settings::{Mode, Settings, default_settings_path};
 use crate::tray;
@@ -40,6 +40,14 @@ impl<R: Runtime> Ui for TauriUi<R> {
     }
     fn hide_overlay(&self) {
         overlay::hide_overlay(&self.app);
+    }
+    fn owns_window(&self, h: WindowHandle) -> bool {
+        h.0 != 0
+            && self
+                .app
+                .webview_windows()
+                .values()
+                .any(|w| w.hwnd().map(|x| x.0 as isize == h.0).unwrap_or(false))
     }
 }
 
