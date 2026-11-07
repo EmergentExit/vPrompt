@@ -338,3 +338,42 @@ async fn cloud_drops_names_the_redaction_masked_in_the_reply() {
     while rx.try_recv().is_ok() {}
     assert!(seen.lock().unwrap().iter().any(|w| w == "s3cret_pw"));
 }
+
+fn transcript_of(ev: &[PipelineEvent]) -> String {
+    ev.iter()
+        .find_map(|e| if let PipelineEvent::Transcript(t) = e { Some(t.clone()) } else { None })
+        .expect("transcript event")
+}
+
+#[tokio::test]
+async fn spoken_test_file_stem_is_joined_to_the_name() {
+    // Local ASR writes snake names with spaces or hyphens; the context only has the file name.
+    let ctx = CapturedContext {
+        session: Some(SessionContext { files_touched: vec!["tests/test_struct.py".into()], ..Default::default() }),
+        ..Default::default()
+    };
+    for heard in ["改完把test struct跑一下，看看有没有问题", "改完把test-struct跑一下，看看有没有问题"] {
+        let ev = collect(utt(Some(ctx.clone()), false), &FakeAsr(Ok(heard.into())), &FakeLlm::chunks(&["{}"])).await;
+        assert!(transcript_of(&ev).contains("test_struct跑"), "{heard} -> {}", transcript_of(&ev));
+    }
+}
+
+#[tokio::test]
+async fn slash_separated_words_join_to_a_snake_name() {
+    let ctx = CapturedContext { project_vocab: vec!["extract_project_vocab".into()], ..Default::default() };
+    let heard = "我改了extract/project/vocab的默认limit，从二百改成了一百";
+    let ev = collect(utt(Some(ctx), false), &FakeAsr(Ok(heard.into())), &FakeLlm::chunks(&["{}"])).await;
+    assert!(transcript_of(&ev).contains("extract_project_vocab的默认"), "{}", transcript_of(&ev));
+}
+
+#[tokio::test]
+async fn ascii_prefix_chinese_name_is_restored() {
+    let ctx = CapturedContext { terminal: String::new(), project_vocab: vec!["A_轮次".into()], ..Default::default() };
+    for heard in ["还是找不到a轮次这一列", "还是找不到A轮次这一列", "还是找不到 a 轮次这一列", "还是找不到A-轮次这一列"] {
+        let ev = collect(utt(Some(ctx.clone()), false), &FakeAsr(Ok(heard.into())), &FakeLlm::chunks(&["{}"])).await;
+        assert!(transcript_of(&ev).contains("A_轮次这一列"), "{heard} -> {}", transcript_of(&ev));
+    }
+    // Not inside a longer ASCII word.
+    let ev = collect(utt(Some(ctx), false), &FakeAsr(Ok("找不到data轮次这一列".into())), &FakeLlm::chunks(&["{}"])).await;
+    assert!(transcript_of(&ev).contains("data轮次"), "{}", transcript_of(&ev));
+}

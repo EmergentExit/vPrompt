@@ -152,7 +152,8 @@ fn words(chars: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Full match of `\s*(?:(?:[-_]|杠|横杠|下划线)\s*)*`.
+/// Full match of `\s*(?:(?:[-_/]|杠|横杠|下划线)\s*)*`. `/` is not in the Python original: local ASR
+/// writes spoken snake names as `extract/project/vocab`.
 fn is_gap(g: &[char]) -> bool {
     let mut i = 0;
     let skip_ws = |i: &mut usize| {
@@ -167,7 +168,7 @@ fn is_gap(g: &[char]) -> bool {
             let p: Vec<char> = p.chars().collect();
             rest.len() >= p.len() && rest[..p.len()] == p[..]
         };
-        if rest[0] == '-' || rest[0] == '_' || starts("杠") {
+        if rest[0] == '-' || rest[0] == '_' || rest[0] == '/' || starts("杠") {
             i += 1;
         } else if starts("横杠") {
             i += 2;
@@ -182,7 +183,7 @@ fn is_gap(g: &[char]) -> bool {
 }
 
 /// "extract-杠symbols" / "use effect" / "Cache Key" -> the vocab spelling, when 2-4 adjacent English
-/// words joined only by spaces, `-`, `_`, 杠 or 下划线 spell exactly a multi-part vocab name
+/// words joined only by spaces, `-`, `_`, `/`, 杠 or 下划线 spell exactly a multi-part vocab name
 /// (ignoring case and separators). Deterministic, so it runs before the fuzzy matcher.
 pub fn join_split_vocab(text: &str, vocab: &[String]) -> String {
     let mut targets: Vec<(String, &String)> = Vec::new();
@@ -229,5 +230,32 @@ pub fn join_split_vocab(text: &str, vocab: &[String]) -> String {
         }
     }
     out.extend(&chars[pos..]);
+    out
+}
+
+/// "a轮次" / "A 轮次" / "A-轮次" -> "A_轮次" for vocab names made of an ASCII prefix, `_` and Chinese
+/// (column names such as `A_轮次`). The sound-alike matcher never rewrites windows with Chinese in them,
+/// and ASR drops the underscore. The prefix must not continue an ASCII word ("data轮次" stays).
+pub fn join_mixed_vocab(text: &str, vocab: &[String]) -> String {
+    let shape = regex::Regex::new(r"^([A-Za-z0-9]+)_(\p{Han}+)$").expect("valid regex");
+    let mut out = text.to_string();
+    for v in vocab {
+        let Some(c) = shape.captures(v) else { continue };
+        let pat = format!(r"(?i){}\s*[-_]?\s*{}", regex::escape(&c[1]), regex::escape(&c[2]));
+        let re = regex::Regex::new(&pat).expect("valid regex");
+        let mut next = String::new();
+        let mut pos = 0;
+        for m in re.find_iter(&out) {
+            let joined = out[..m.start()].chars().next_back().is_some_and(|p| p.is_ascii_alphanumeric() || p == '_');
+            if joined {
+                continue;
+            }
+            next.push_str(&out[pos..m.start()]);
+            next.push_str(v);
+            pos = m.end();
+        }
+        next.push_str(&out[pos..]);
+        out = next;
+    }
     out
 }

@@ -12,12 +12,13 @@ use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
 use crate::context::claude::{SessionContext, Turn, backtick_names};
 use crate::context::git::GitContext;
-use crate::context::vocab::{context_vocab, prompt_context};
+use crate::context::vocab::{context_vocab, prompt_context, with_file_stems};
 use crate::prompt::lang::Lang;
 use crate::prompt::schema::struct_schema;
 use crate::prompt::struct_prompt::build_struct_messages;
 use crate::redact::{is_secret_like, redact};
 use crate::text::matcher::HotwordMatcher;
+use crate::text::phonetic::join_mixed_vocab;
 use crate::text::rules::spoken_fix;
 
 const LLM_DEADLINE: Duration = Duration::from_secs(60);
@@ -116,8 +117,8 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
     };
 
     let fixed = spoken_fix(&raw_text);
-    let m = HotwordMatcher::new(&hotwords, REPLACE_AT, SUGGEST_AT).apply(&fixed);
-    let text = m.text;
+    let m = HotwordMatcher::new(&with_file_stems(&hotwords), REPLACE_AT, SUGGEST_AT).apply(&fixed);
+    let text = join_mixed_vocab(&m.text, &hotwords);
     if tx.send(PipelineEvent::Transcript(text.clone())).await.is_err() {
         return;
     }

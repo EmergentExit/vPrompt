@@ -52,6 +52,24 @@ pub fn context_vocab(
     out
 }
 
+/// Hotwords for the transcript matcher: `words` plus the stems of multi-part file names that are not
+/// hotwords themselves (`tests/test_struct.py` -> `test_struct`), so a spoken "test struct" or an ASR
+/// "test-struct" is joined to the name people say for the file. Single-word stems (`config`) are skipped.
+pub fn with_file_stems(words: &[String]) -> Vec<String> {
+    let mut out = words.to_vec();
+    for w in words {
+        let name = file_name(w);
+        let Some(dot) = name.rfind('.').filter(|&k| k > 0) else { continue };
+        let stem = &name[..dot];
+        let multi = stem.contains(['_', '-'])
+            || stem.as_bytes().windows(2).any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase());
+        if multi && !stem.contains('.') && !out.iter().any(|o| o == stem) {
+            out.push(stem.to_string());
+        }
+    }
+    out
+}
+
 fn head_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
