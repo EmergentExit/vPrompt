@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::PromptContext;
-use crate::check::output::{StructOut, enforce_fidelity, partial_field, postprocess_struct};
+use crate::check::output::{Fallback, StructOut, enforce_fidelity, partial_field, postprocess_struct};
 use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
 use crate::context::claude::{SessionContext, Turn, backtick_names};
@@ -190,9 +190,46 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
                     }
                 }
             }
+            if looping(&raw) {
+                // Degenerate repetition (small local models at temperature 0): it would run to the
+                // token cap. Stop now and keep what is complete.
+                break;
+            }
         }
     }
 
-    let out = enforce_fidelity(postprocess_struct(&text, &raw, &hotwords, &pc), &text, &hotwords);
+    let mut out = postprocess_struct(&text, &raw, &hotwords, &pc);
+    if out.fallback == Some(Fallback::BadJson) {
+        if let Some(salvaged) = salvage(&raw) {
+            out = postprocess_struct(&text, &salvaged, &hotwords, &pc);
+        }
+    }
+    let out = enforce_fidelity(out, &text, &hotwords);
     let _ = tx.send(PipelineEvent::Done(out)).await;
+}
+
+/// Tail length checked for repetition, and the longest repeating unit looked for.
+const LOOP_TAIL: usize = 400;
+const LOOP_UNIT: usize = 80;
+
+/// True when the last `LOOP_TAIL` chars are one unit of at most `LOOP_UNIT` chars repeated
+/// (at least 5 times): the model is stuck in a loop.
+pub fn looping(raw: &str) -> bool {
+    let tail: Vec<char> = raw.chars().rev().take(LOOP_TAIL).collect();
+    if tail.len() < LOOP_TAIL {
+        return false;
+    }
+    (1..=LOOP_UNIT).any(|p| (0..LOOP_TAIL - p).all(|i| tail[i] == tail[i + p]))
+}
+
+/// Broken JSON whose `clean` and `structured` strings are both complete (the reply broke later, in
+/// `refs`): those two fields, the template if complete, and no refs. None otherwise.
+fn salvage(raw: &str) -> Option<String> {
+    let (clean, true) = partial_field(raw, "clean")? else { return None };
+    let (structured, true) = partial_field(raw, "structured")? else { return None };
+    let template = match partial_field(raw, "template") {
+        Some((t, true)) => t,
+        _ => String::new(),
+    };
+    Some(serde_json::json!({"clean": clean, "structured": structured, "template": template, "refs": []}).to_string())
 }

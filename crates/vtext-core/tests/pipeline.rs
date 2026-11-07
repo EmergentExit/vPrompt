@@ -28,6 +28,8 @@ enum Mode {
     Chunks(Vec<String>),
     Pending,
     ChunksThenErr(Vec<String>),
+    /// `prefix`, then `unit` forever (a degenerate repetition loop).
+    Repeat(String, String),
 }
 
 struct FakeLlm {
@@ -51,6 +53,14 @@ impl ChatStream for FakeLlm {
         Ok(match &self.mode {
             Mode::Chunks(c) => stream::iter(c.clone().into_iter().map(Ok)).boxed(),
             Mode::Pending => stream::pending().boxed(),
+            Mode::Repeat(prefix, unit) => {
+                // Yield per chunk like a real network stream, so timeouts can fire.
+                let units = stream::repeat(unit.clone()).then(|u| async move {
+                    tokio::task::yield_now().await;
+                    Ok(u)
+                });
+                stream::iter([Ok(prefix.clone())]).chain(units).boxed()
+            }
             Mode::ChunksThenErr(c) => {
                 stream::iter(c.clone().into_iter().map(Ok).chain([Err(ClientError("boom".into()))])).boxed()
             }
@@ -411,4 +421,55 @@ async fn hyphenated_file_slug_is_not_a_name() {
     let heard = "我刚才又跑了一遍ab report，还是找不到那一列";
     let ev = collect(utt(Some(ctx), false), &FakeAsr(Ok(heard.into())), &FakeLlm::chunks(&["{}"])).await;
     assert!(transcript_of(&ev).contains("ab report"), "{}", transcript_of(&ev));
+}
+
+const STRUCTURED: &str = "修改登录接口超时为三十秒，并补充单元测试。";
+
+#[tokio::test]
+async fn repetition_loop_in_refs_is_cut_and_the_result_kept() {
+    // Seen with Gemma 4 E2B: a quoted code line degenerates into "\t\t\t..." until the token cap.
+    let prefix = format!(
+        r#"{{"clean":"{TRANSCRIPT}","structured":"{STRUCTURED}","template":"feature","refs":[{{"source":"agent","text":"def f():"#
+    );
+    let llm = FakeLlm::new(Mode::Repeat(prefix, r"\t".into()));
+    let ev = collect(utt(None, false), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+    match ev.last().unwrap() {
+        PipelineEvent::Done(o) => {
+            assert_eq!(o.fallback, None, "{o:?}");
+            assert_eq!(o.clean, TRANSCRIPT);
+            assert_eq!(o.structured, STRUCTURED);
+            assert_eq!(o.template, "feature");
+            assert!(o.refs.is_empty());
+        }
+        e => panic!("last event {e:?}"),
+    }
+}
+
+#[tokio::test]
+async fn repetition_loop_in_structured_falls_back_quickly() {
+    let prefix = format!(r###"{{"clean":"{TRANSCRIPT}","structured":"## 待确认\n"###);
+    let llm = FakeLlm::new(Mode::Repeat(prefix, r"- 是否需要保留 `raw` 字段？\n".into()));
+    let ev = collect(utt(None, false), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+    match ev.last().unwrap() {
+        PipelineEvent::Done(o) => {
+            assert_eq!(o.fallback, Some(Fallback::BadJson));
+            assert_eq!(o.clean, TRANSCRIPT);
+        }
+        e => panic!("last event {e:?}"),
+    }
+}
+
+#[test]
+fn ordinary_long_output_is_not_a_loop() {
+    use vtext_core::pipeline::looping;
+    let dir = format!("{}/src/prompt/s4", env!("CARGO_MANIFEST_DIR"));
+    let text: String = ["ex1_zh.md", "ex2_zh.md", "ex3_zh.md", "ex1_en.md"]
+        .iter()
+        .map(|f| std::fs::read_to_string(format!("{dir}/{f}")).unwrap())
+        .collect();
+    assert!(text.chars().count() > 400);
+    assert!(!looping(&text));
+    assert!(looping(&format!("{text}{}", "- 是否需要保留 `raw` 字段？
+".repeat(30))));
+    assert!(!looping("short"));
 }
