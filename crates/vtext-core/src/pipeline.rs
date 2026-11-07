@@ -10,13 +10,13 @@ use crate::PromptContext;
 use crate::check::output::{StructOut, partial_field, postprocess_struct};
 use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
-use crate::context::claude::SessionContext;
+use crate::context::claude::{SessionContext, Turn};
 use crate::context::git::GitContext;
 use crate::context::vocab::{context_vocab, prompt_context};
 use crate::prompt::lang::Lang;
 use crate::prompt::schema::struct_schema;
 use crate::prompt::struct_prompt::build_struct_messages;
-use crate::redact::redact;
+use crate::redact::{is_secret_like, redact};
 use crate::text::matcher::HotwordMatcher;
 use crate::text::rules::spoken_fix;
 
@@ -53,17 +53,51 @@ pub enum PipelineEvent {
     Failed(String),
 }
 
+fn keep_clean(words: &[String]) -> Vec<String> {
+    words.iter().filter(|w| !is_secret_like(w)).cloned().collect()
+}
+
+/// The context as it may leave the machine: every text redacted, every name list
+/// stripped of secret-like entries.
+pub fn redact_context(c: &CapturedContext) -> CapturedContext {
+    let session = c.session.as_ref().map(|s| SessionContext {
+        files_touched: keep_clean(&s.files_touched),
+        errors: s.errors.iter().map(|e| redact(e)).collect(),
+        last_reply: redact(&s.last_reply),
+        names: keep_clean(&s.names),
+        recent_turns: s.recent_turns.iter().map(|t| Turn { role: t.role.clone(), text: redact(&t.text) }).collect(),
+    });
+    let git = c.git.as_ref().map(|g| GitContext {
+        changed_files: keep_clean(&g.changed_files),
+        functions: keep_clean(&g.functions),
+        diff: redact(&g.diff),
+    });
+    CapturedContext {
+        session,
+        git,
+        terminal: redact(&c.terminal),
+        project_vocab: keep_clean(&c.project_vocab),
+        label: c.label.clone(),
+    }
+}
+
 /// Runs one utterance. Always ends with `Done` or `Failed` unless the receiver was dropped,
 /// in which case it returns as soon as that is noticed.
-pub async fn run(u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc::Sender<PipelineEvent>) {
-    let hotwords = match &u.context {
+pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc::Sender<PipelineEvent>) {
+    if u.cloud {
+        // Mask the source text first, so names are extracted from masked text only.
+        u.context = u.context.as_ref().map(redact_context);
+    }
+    let mut hotwords = match &u.context {
         Some(c) => context_vocab(c.session.as_ref(), c.git.as_ref(), &c.terminal, &c.project_vocab),
         None => vec![],
     };
-    let asr_words: Vec<String> =
-        if u.cloud { hotwords.iter().map(|w| redact(w)).collect() } else { hotwords.clone() };
+    if u.cloud {
+        // Drop (never mask) anything that still looks like a secret on its own.
+        hotwords.retain(|w| !is_secret_like(w));
+    }
     let raw_text = tokio::select! {
-        r = asr.transcribe(&u.wav, &asr_words) => r,
+        r = asr.transcribe(&u.wav, &hotwords) => r,
         _ = tx.closed() => return,
     };
     let raw_text = match raw_text {
@@ -99,7 +133,7 @@ pub async fn run(u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc::Se
         }
     }
     if u.cloud {
-        vocab = vocab.iter().map(|w| redact(w)).collect();
+        vocab.retain(|w| !is_secret_like(w));
     }
     let has_ctx = u.context.is_some();
     let msgs = build_struct_messages(&text, &vocab, u.lang, has_ctx.then_some(&pc));

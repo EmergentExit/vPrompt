@@ -25,6 +25,14 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", "***"),
         // Slack tokens.
         (r"\bxox[abprs]-[A-Za-z0-9\-]{10,}", "***"),
+        // Stripe secret / restricted keys.
+        (r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}", "***"),
+        // Hugging Face tokens.
+        (r"\bhf_[A-Za-z0-9]{30,}", "***"),
+        // Google API keys.
+        (r"\bAIza[0-9A-Za-z_\-]{35}", "***"),
+        // npm access tokens.
+        (r"\bnpm_[A-Za-z0-9]{36}", "***"),
     ];
     rules
         .iter()
@@ -58,6 +66,20 @@ fn looks_like_secret(key: &str, value: &str) -> bool {
     // ALL-CAPS keys are env-style assignments (OPENAI_API_KEY=...).
     let env_style = !key.chars().any(|c| c.is_lowercase());
     has_letter && (has_other || env_style)
+}
+
+/// A run of 20+ letters and digits with at least 4 of each: a random token, not a code name.
+fn looks_like_token(word: &str) -> bool {
+    word.split(|c: char| !c.is_ascii_alphanumeric()).any(|seg| {
+        let digits = seg.chars().filter(char::is_ascii_digit).count();
+        seg.len() >= 20 && digits >= 4 && seg.len() - digits >= 4
+    })
+}
+
+/// True when a standalone word (a hotword) should not be sent to the cloud at all:
+/// it is already masked, `redact` would change it, or it looks like a random token.
+pub fn is_secret_like(word: &str) -> bool {
+    word.contains("***") || redact(word) != word || looks_like_token(word)
 }
 
 /// Replace secrets in `text` with `***`.

@@ -98,3 +98,43 @@ fn masks_suffixed_keys_and_diff_lines() {
     assert_eq!(out, "+OPENAI_API_KEY=***");
     assert_eq!(redact(&out), out);
 }
+
+#[test]
+fn masks_vendor_key_shapes() {
+    let stripe = format!("sk_live_{}", "51HxAbC9".repeat(4));
+    assert_eq!(redact(&format!("STRIPE_KEY={stripe}")), "STRIPE_KEY=***");
+    let test = format!("sk_test_{}", "4eC39HqL".repeat(3));
+    assert_eq!(redact(&format!("use {test} here")), "use *** here");
+    let rk = format!("rk_live_{}", "Zz09Yy18".repeat(3));
+    assert_eq!(redact(&format!("rk {rk}")), "rk ***");
+    let hf = format!("hf_{}", "AbCdEf12".repeat(4));
+    assert_eq!(redact(&format!("token {hf} ok")), "token *** ok");
+    let google = format!("AIza{}", "SyD-abc_DEF0123456789abcdefghijklm");
+    assert_eq!(google.len(), 4 + 34);
+    let google = format!("{google}n");
+    assert_eq!(redact(&format!("key {google} end")), "key *** end");
+    let npm = format!("npm_{}", "a1B2c3D4e5F6".repeat(3));
+    assert_eq!(redact(&format!("//registry/:_authToken {npm}")), "//registry/:_authToken ***");
+    // Code names with the same prefixes stay.
+    for code in ["hf_hub_download", "sk_live_mode", "npm_config_cache", "token_count", "AIzaWrapper"] {
+        assert_eq!(redact(code), code);
+    }
+}
+
+#[test]
+fn secret_like_hotwords() {
+    use vtext_core::redact::is_secret_like;
+    for w in [
+        format!("sk_live_{}", "51HxAbC9".repeat(4)),
+        format!("hf_{}", "AbCdEf12".repeat(4)),
+        "***".to_string(),
+        "SECRET_KEY=***".to_string(),
+        "django_insecure_9f8e7d6c5b4a3f2e1d0c9b8a".to_string(),
+        "abc_DEF0123456789abcdefghijklmn".to_string(),
+    ] {
+        assert!(is_secret_like(&w), "{w}");
+    }
+    for w in ["token_count", "STRIPE_KEY", "SECRET_KEY", "HF_TOKEN", "parse_header_v2", "Utf8ToUtf16Converter", "main.rs"] {
+        assert!(!is_secret_like(w), "{w}");
+    }
+}

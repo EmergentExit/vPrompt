@@ -198,3 +198,94 @@ async fn dropped_receiver_stops_promptly() {
     drop(rx);
     timeout(Duration::from_secs(2), h).await.expect("did not stop").unwrap();
 }
+
+/// Records the hotwords it was given.
+struct RecAsr {
+    text: String,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Asr for RecAsr {
+    async fn transcribe(&self, _wav: &[u8], hotwords: &[String]) -> Result<String> {
+        *self.seen.lock().unwrap() = hotwords.to_vec();
+        Ok(self.text.clone())
+    }
+}
+
+const STRIPE: &str = "sk_live_51HxAbC9dEfGhIjKlMnOpQrStUvWx";
+const DJANGO: &str = "django_insecure_9f8e7d6c5b4a3f2e1d0c9b8a";
+const HF: &str = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+const DB_PW: &str = "s3cret_pw";
+const GOOGLE: &str = "AIzaSyD-abc_DEF0123456789abcdefghijklmn";
+const NPM: &str = "npm_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6";
+const SESSION_PW: &str = "Pa55w0rd_hunter_2024";
+
+fn secret_ctx() -> CapturedContext {
+    use vtext_core::context::claude::Turn;
+    use vtext_core::context::git::GitContext;
+    let terminal = format!(
+        "$ cat .env\nSTRIPE_KEY={STRIPE}\nSECRET_KEY={DJANGO}\nHF_TOKEN={HF}\n\
+         DATABASE_URL=postgres://admin:{DB_PW}@db/app\n{GOOGLE}\nNPM_TOKEN={NPM}\n\
+         error: token_count overflow in parse_header"
+    );
+    let reply = format!("Set `{HF}` and `{STRIPE}` then call `load_settings`.");
+    let session = SessionContext {
+        files_touched: vec!["src/settings.py".into()],
+        errors: vec![format!("auth failed: password={SESSION_PW}")],
+        last_reply: reply.clone(),
+        names: vec![HF.into(), STRIPE.into(), "load_settings".into()],
+        recent_turns: vec![
+            Turn { role: "user".into(), text: format!("my key is {GOOGLE}") },
+            Turn { role: "assistant".into(), text: reply },
+        ],
+    };
+    let git = GitContext {
+        changed_files: vec!["src/app.py".into(), format!("keys/{NPM}.txt")],
+        functions: vec!["connect_db".into(), DJANGO.into()],
+        diff: String::new(),
+    };
+    CapturedContext {
+        session: Some(session),
+        git: Some(git),
+        terminal,
+        project_vocab: vec!["vtext_core".into(), HF.into()],
+        label: "t".into(),
+    }
+}
+
+#[tokio::test]
+async fn cloud_sends_no_secret_to_asr_or_llm() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let asr = RecAsr { text: TRANSCRIPT.into(), seen: seen.clone() };
+    let llm = FakeLlm::chunks(&["{}"]);
+    let (tx, mut rx) = mpsc::channel(256);
+    timeout(Duration::from_secs(2), run(utt(Some(secret_ctx()), true), &asr, &llm, tx)).await.unwrap();
+    while rx.try_recv().is_ok() {}
+    let words = seen.lock().unwrap().clone();
+    let sent = joined(&llm);
+    for secret in [STRIPE, DJANGO, HF, DB_PW, GOOGLE, NPM, SESSION_PW, "51HxAbC9", "9f8e7d6c5b4a", "abc_DEF0123"] {
+        assert!(!words.iter().any(|w| w.contains(secret)), "ASR hotwords leak {secret}: {words:?}");
+        assert!(!sent.contains(secret), "LLM prompt leaks {secret}");
+    }
+    assert!(!words.iter().any(|w| w.contains("***")), "masked hotword sent: {words:?}");
+    let mut dedup = words.clone();
+    dedup.dedup();
+    assert_eq!(words.len(), dedup.len());
+    // Ordinary code names survive.
+    for keep in ["token_count", "parse_header", "load_settings", "connect_db", "app.py", "vtext_core", "STRIPE_KEY"] {
+        assert!(words.iter().any(|w| w == keep), "lost {keep}: {words:?}");
+    }
+    assert!(sent.contains("token_count"));
+}
+
+#[tokio::test]
+async fn local_keeps_context_hotwords() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let asr = RecAsr { text: TRANSCRIPT.into(), seen: seen.clone() };
+    let llm = FakeLlm::chunks(&["{}"]);
+    let (tx, mut rx) = mpsc::channel(256);
+    timeout(Duration::from_secs(2), run(utt(Some(secret_ctx()), false), &asr, &llm, tx)).await.unwrap();
+    while rx.try_recv().is_ok() {}
+    assert!(seen.lock().unwrap().iter().any(|w| w == "load_settings"));
+}
