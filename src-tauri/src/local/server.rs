@@ -91,16 +91,62 @@ fn log_tail(p: &Path) -> String {
     String::from_utf8_lossy(&data[start..]).into_owned()
 }
 
+/// Server logs kept per app run: `%LOCALAPPDATA%\vText\logs`.
+pub fn server_log_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("vText")
+        .join("logs")
+}
+
+/// Server logs to keep (the newest; one start writes two).
+pub const KEEP_LOGS: usize = 10;
+
+/// `<dir>/llama-<name>-<unix nanos>.log` (names sort by start time).
+pub fn new_log_path(dir: &Path, name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!("llama-{name}-{nanos:020}.log"))
+}
+
+/// Deletes all but the newest `keep` `llama-*.log` files in `dir` (per server name, by file name).
+pub fn prune_logs(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut by_name: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
+    for e in rd.flatten() {
+        let f = e.file_name().to_string_lossy().into_owned();
+        let Some(rest) = f.strip_prefix("llama-").filter(|_| f.ends_with(".log")) else { continue };
+        let name = rest.split('-').next().unwrap_or("").to_string();
+        by_name.entry(name).or_default().push(e.path());
+    }
+    for (_, mut files) in by_name {
+        files.sort();
+        let n = files.len().saturating_sub(keep);
+        for p in &files[..n] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 impl LlamaServer {
-    /// Starts llama-server on `port` and waits up to 120 s for /health == 200.
-    pub fn start(exe: &Path, args: &[String], port: u16, tier: Tier) -> Result<Self, String> {
+    /// Starts llama-server on `port` and waits up to 120 s for /health == 200. stdout/stderr go to
+    /// a log in `server_log_dir()` that is kept after the server stops (the newest `KEEP_LOGS` per name).
+    pub fn start(exe: &Path, args: &[String], port: u16, tier: Tier, name: &str) -> Result<Self, String> {
         // CPU tier: hide the GPU from the CUDA build.
         let env: Vec<(String, String)> = if tier == Tier::Cpu {
             vec![(s("CUDA_VISIBLE_DEVICES"), String::new())]
         } else {
             vec![]
         };
-        Self::start_with(exe, args, &env, port, Duration::from_secs(120))
+        let dir = server_log_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let log = new_log_path(&dir, name);
+        let started = Self::start_with(exe, args, &env, port, Duration::from_secs(120), &log);
+        prune_logs(&dir, KEEP_LOGS);
+        started
     }
 
     pub fn start_with(
@@ -109,14 +155,10 @@ impl LlamaServer {
         env: &[(String, String)],
         port: u16,
         timeout: Duration,
+        log_path: &Path,
     ) -> Result<Self, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let log_path =
-            std::env::temp_dir().join(format!("vtext-llama-{port}-{}-{nanos}.log", std::process::id()));
-        let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+        let log_path = log_path.to_path_buf();
+        let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
         let log2 = log.try_clone().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
         cmd.args(args).stdin(Stdio::null()).stdout(log).stderr(log2);
@@ -159,6 +201,11 @@ impl LlamaServer {
         }
     }
 
+    /// The server's stdout/stderr log (kept after the server stops).
+    pub fn log_path(&self) -> &Path {
+        &self.log_path
+    }
+
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -167,7 +214,11 @@ impl LlamaServer {
     /// (exit status and log tail, or "not answering").
     pub fn dead_reason(&mut self) -> Option<String> {
         match self.child.try_wait() {
-            Ok(Some(st)) => Some(format!("llama-server exited ({st}):\n{}", log_tail(&self.log_path))),
+            Ok(Some(st)) => Some(format!(
+                "llama-server exited ({st}), log {}:\n{}",
+                self.log_path.display(),
+                log_tail(&self.log_path)
+            )),
             Err(e) => Some(format!("llama-server: {e}")),
             Ok(None) => {
                 let addr = ([127, 0, 0, 1], self.port).into();
@@ -191,7 +242,7 @@ impl Drop for LlamaServer {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.log_path);
+        // The log is kept (pruned to the newest KEEP_LOGS at the next start) for crash diagnosis.
     }
 }
 
@@ -207,7 +258,7 @@ mod smoke {
         let tier = crate::local::hardware::current_tier();
         let set = models_for(tier, None, None);
         let port = pick_free_port().unwrap();
-        let srv = LlamaServer::start(&set.server_exe(), &asr_args(&set, tier, port), port, tier).unwrap();
+        let srv = LlamaServer::start(&set.server_exe(), &asr_args(&set, tier, port), port, tier, "asr").unwrap();
         assert!(health_ok(port));
         drop(srv);
     }
@@ -294,14 +345,23 @@ pub(crate) mod tests {
         }
     }
 
-    /// A healthy fake llama-server (this test binary) on a free port.
+    /// Arguments and environment that make this test binary a healthy fake llama-server on `port`.
+    pub(crate) fn fake_health_args(port: u16) -> (Vec<String>, Vec<(String, String)>) {
+        let args: Vec<String> =
+            ["--exact", "local::server::tests::fake_health_entry", "--nocapture"].iter().map(|s| s.to_string()).collect();
+        (args, vec![("FAKE_HEALTH_PORT".to_string(), port.to_string())])
+    }
+
+    /// A healthy fake llama-server (this test binary) on a free port, logging to the temp dir.
     pub(crate) fn start_fake() -> Result<LlamaServer, String> {
         let port = pick_free_port().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().unwrap();
-        let args: Vec<String> =
-            ["--exact", "local::server::tests::fake_health_entry", "--nocapture"].iter().map(|s| s.to_string()).collect();
-        let env = vec![("FAKE_HEALTH_PORT".to_string(), port.to_string())];
-        LlamaServer::start_with(&exe, &args, &env, port, std::time::Duration::from_secs(30))
+        let (args, env) = fake_health_args(port);
+        let dir = std::env::temp_dir().join("vtext-test-logs");
+        let _ = std::fs::create_dir_all(&dir);
+        prune_logs(&dir, KEEP_LOGS);
+        let log = new_log_path(&dir, "fake");
+        LlamaServer::start_with(&exe, &args, &env, port, std::time::Duration::from_secs(30), &log)
     }
 
     #[test]
@@ -319,7 +379,7 @@ pub(crate) mod tests {
             .iter().map(|s| s.to_string()).collect();
         let env = vec![("FAKE_SERVER_PIDFILE".to_string(), pidfile.to_string_lossy().to_string())];
         let t = std::time::Instant::now();
-        let r = LlamaServer::start_with(&exe, &args, &env, 8, std::time::Duration::from_secs(1));
+        let r = LlamaServer::start_with(&exe, &args, &env, 8, std::time::Duration::from_secs(1), &d.path().join("l.log"));
         assert!(r.is_err());
         assert!(t.elapsed() < std::time::Duration::from_secs(10));
         let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
@@ -332,7 +392,8 @@ pub(crate) mod tests {
         let exe = std::env::current_exe().unwrap();
         // Unknown flag makes the test harness exit non-zero immediately.
         let args = vec!["--bogus-flag-xyz".to_string()];
-        let r = LlamaServer::start_with(&exe, &args, &[], 8, std::time::Duration::from_secs(20));
+        let d = tempfile::tempdir().unwrap();
+        let r = LlamaServer::start_with(&exe, &args, &[], 8, std::time::Duration::from_secs(20), &d.path().join("l.log"));
         let e = r.err().unwrap().to_string();
         assert!(e.contains("exited"), "{e}");
     }
@@ -342,5 +403,43 @@ pub(crate) mod tests {
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output().unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::tests::fake_health_args;
+    use super::*;
+
+    #[test]
+    fn server_log_is_kept_after_the_server_stops() {
+        let d = tempfile::tempdir().unwrap();
+        let log = new_log_path(d.path(), "llm");
+        assert!(log.starts_with(d.path()));
+        assert!(log.file_name().unwrap().to_string_lossy().starts_with("llama-llm-"));
+        let port = pick_free_port().unwrap();
+        let (args, env) = fake_health_args(port);
+        let srv = LlamaServer::start_with(&std::env::current_exe().unwrap(), &args, &env, port, Duration::from_secs(30), &log)
+            .unwrap();
+        assert_eq!(srv.log_path(), log.as_path());
+        drop(srv);
+        assert!(log.is_file(), "log removed on stop");
+    }
+
+    #[test]
+    fn old_server_logs_are_pruned() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..15 {
+            std::fs::write(d.path().join(format!("llama-asr-{:020}.log", i)), "x").unwrap();
+        }
+        std::fs::write(d.path().join("other.txt"), "keep").unwrap();
+        prune_logs(d.path(), 10);
+        let mut left: Vec<String> =
+            std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), 11, "{left:?}");
+        assert!(left.contains(&"other.txt".to_string()));
+        assert!(!left.contains(&format!("llama-asr-{:020}.log", 4)), "oldest pruned");
+        assert!(left.contains(&format!("llama-asr-{:020}.log", 5)));
     }
 }

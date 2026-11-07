@@ -260,8 +260,8 @@ fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) ->
     let exe = set.server_exe();
     let (pa, pl) = two_ports()?;
     let (asr, llm) = std::thread::scope(|s| {
-        let a = s.spawn(|| LlamaServer::start(&exe, &asr_args(&set, tier, pa), pa, tier));
-        let l = s.spawn(|| LlamaServer::start(&exe, &llm_args(&set, tier, pl), pl, tier));
+        let a = s.spawn(|| LlamaServer::start(&exe, &asr_args(&set, tier, pa), pa, tier, "asr"));
+        let l = s.spawn(|| LlamaServer::start(&exe, &llm_args(&set, tier, pl), pl, tier, "llm"));
         (
             a.join().unwrap_or_else(|_| Err("asr server thread panicked".into())),
             l.join().unwrap_or_else(|_| Err("llm server thread panicked".into())),
