@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const COMMON: [&str; 5] = ["--no-webui", "-np", "1", "--host", "127.0.0.1"];
+/// `--cache-ram 0`: no host-RAM prompt cache. Its default (8 GiB) grows with every request
+/// (an ASR entry holds ~100 MiB of audio state) until allocations fail ("bad allocation") on a PC
+/// whose commit limit is nearly used up. A single slot still reuses its own KV prefix without it.
+const COMMON: [&str; 7] = ["--no-webui", "-np", "1", "--host", "127.0.0.1", "--cache-ram", "0"];
 /// Context sizes: ASR prompts are short; the cleanup prompt (s4 rules, examples
 /// and context) overflowed 4096 in the e2e run.
 const ASR_CTX: &str = "4096";
@@ -255,6 +258,13 @@ pub(crate) mod tests {
         assert_eq!(small[small.iter().position(|a| a == "-ngl").unwrap() + 1], "99");
         let llm = llm_args(&set(), Tier::GpuSmall, 9);
         assert_eq!(llm[llm.iter().position(|a| a == "-ngl").unwrap() + 1], "99");
+        // No host-RAM prompt cache (default 8 GiB): it grows per request until allocations fail.
+        for tier in [Tier::Gpu, Tier::GpuSmall, Tier::Cpu] {
+            for a in [asr_args(&set(), tier, 1), llm_args(&set(), tier, 1)] {
+                let i = a.iter().position(|x| x == "--cache-ram").expect("--cache-ram");
+                assert_eq!(a[i + 1], "0");
+            }
+        }
     }
 
     /// Re-entry point: when the test binary is launched with FAKE_SERVER_PIDFILE it
