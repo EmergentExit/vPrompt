@@ -57,6 +57,17 @@ fn keeps_code_names() {
         "password_field token_count api_key_env def get_secret(): commit {sha}"
     );
     assert_eq!(redact(&text), text);
+    for code in [
+        "token: Option<String>",
+        "secret: String,",
+        "let password = get_password();",
+        r#"api_key = os.environ["OPENAI_API_KEY"]"#,
+        "password: Option<String>",
+        "self.token = self.load_token()",
+        "token_count: 100000",
+    ] {
+        assert_eq!(redact(code), code);
+    }
     assert_eq!(redact("short password=abc"), "short password=abc");
     assert_eq!(redact("plain prose with no secrets"), "plain prose with no secrets");
 }
@@ -71,4 +82,19 @@ fn is_idempotent() {
     assert_masked(&input, &proj);
     let once = redact(&input);
     assert_eq!(redact(&once), once);
+}
+
+#[test]
+fn masks_suffixed_keys_and_diff_lines() {
+    let v = "Zk9mQ2x7Rt";
+    for key in ["SECRET_KEY", "API_SECRET_KEY", "private_key"] {
+        let out = redact(&format!("{key}={v}"));
+        assert_eq!(out, format!("{key}=***"));
+    }
+    let out = redact(&format!(r#"client_secret_key: "{v}""#));
+    assert_eq!(out, r#"client_secret_key: "***""#);
+    let sk = format!("sk-{}", "a1B2".repeat(12));
+    let out = redact(&format!("+OPENAI_API_KEY={sk}"));
+    assert_eq!(out, "+OPENAI_API_KEY=***");
+    assert_eq!(redact(&out), out);
 }

@@ -25,11 +25,6 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", "***"),
         // Slack tokens.
         (r"\bxox[abprs]-[A-Za-z0-9\-]{10,}", "***"),
-        // key=value / "key": "value" where the key ends in a secret-like name.
-        (
-            r#"(?i)((?:password|passwd|secret|token|api_key|apikey)["']?\s*[=:]\s*["']?)[^\s"',;]{6,}"#,
-            "${1}***",
-        ),
     ];
     rules
         .iter()
@@ -37,11 +32,52 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// key=value / "key": "value" where the key contains a secret-like name
+/// (optionally followed by a letter/underscore suffix, e.g. `SECRET_KEY`).
+/// Group 1 is the key and separator, group 2 the value.
+static KV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)((?:password|passwd|secret|token|api_?key|private_key)[A-Za-z_]*["']?\s*[=:]\s*)("[^"\n]{6,}"|'[^'\n]{6,}'|[^\s"',;]{6,})"#,
+    )
+    .expect("valid redaction regex")
+});
+
+/// Decide whether a matched value looks like a literal secret rather than
+/// code (type, identifier, call, path). Quoted strings always count.
+fn looks_like_secret(key: &str, value: &str) -> bool {
+    if value.starts_with('"') || value.starts_with('\'') {
+        return true;
+    }
+    if value.chars().any(|c| "()<>[]{}:.".contains(c)) {
+        return false;
+    }
+    let has_letter = value.chars().any(|c| c.is_alphabetic());
+    let has_other = value
+        .chars()
+        .any(|c| c.is_ascii_digit() || "!@#$%^&*+/=~".contains(c));
+    // ALL-CAPS keys are env-style assignments (OPENAI_API_KEY=...).
+    let env_style = !key.chars().any(|c| c.is_lowercase());
+    has_letter && (has_other || env_style)
+}
+
 /// Replace secrets in `text` with `***`.
 pub fn redact(text: &str) -> String {
     let mut out = text.to_string();
     for (re, rep) in RULES.iter() {
         out = re.replace_all(&out, *rep).into_owned();
     }
-    out
+    KV.replace_all(&out, |c: &regex::Captures| {
+        let value = &c[2];
+        if looks_like_secret(&c[1], value) {
+            let quote = &value[..1];
+            if quote == "\"" || quote == "'" {
+                format!("{}{q}***{q}", &c[1], q = quote)
+            } else {
+                format!("{}***", &c[1])
+            }
+        } else {
+            c[0].to_string()
+        }
+    })
+    .into_owned()
 }
