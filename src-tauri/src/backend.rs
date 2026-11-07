@@ -290,6 +290,14 @@ impl LocalRuntime {
         }
     }
 
+    /// Simulates an LLM server crash (tests only).
+    #[cfg(test)]
+    pub(crate) fn kill_llm_for_test(&self) {
+        if let Some(s) = lock(&self.inner).servers.as_mut() {
+            s.llm.kill_for_test();
+        }
+    }
+
     /// Hardware tier (nvidia-smi, cached). Blocks up to 5 s on first call.
     pub fn tier(&self) -> Tier {
         *self.tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()))

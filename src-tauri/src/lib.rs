@@ -12,6 +12,8 @@ mod overlay;
 mod platform;
 mod recorder;
 mod settings;
+#[cfg(test)]
+mod soak;
 mod tray;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
