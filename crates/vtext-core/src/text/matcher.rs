@@ -115,11 +115,15 @@ impl HotwordMatcher {
         // Exact (separator/case-insensitive) matches first.
         let text = join_split_vocab(text, &self.hotwords);
         let mut all = self.hits(&text);
-        // Stable sort: score desc, then span length desc.
+        // Stable sort: score desc, then a hit that only re-spells the source (no rewrite), then span
+        // length desc. Homophones tie on score ('test' and 'dist' both key to TST); rewriting a word
+        // that already spells some hotword ('test' -> 'test_') to a different homophone changes the
+        // meaning for nothing.
         all.sort_by(|a, b| {
             b.0.score
                 .partial_cmp(&a.0.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| scored_same(&b.0.source, &b.0.hotword).cmp(&scored_same(&a.0.source, &a.0.hotword)))
                 .then((b.0.end - b.0.start).cmp(&(a.0.end - a.0.start)))
         });
         let mut chosen: Vec<(Hit, bool)> = Vec::new();
@@ -150,5 +154,32 @@ impl HotwordMatcher {
             }
         }
         MatchResult { text: out, replaced, candidates }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vocab(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 'test' and 'dist' share the metaphone key TST. The spoken word already spells the hotword
+    /// `test_` (normalizes to 'test'), so rewriting it to `dist` is a meaning-changing no-op.
+    #[test]
+    fn word_that_already_spells_a_hotword_is_not_rewritten_to_a_homophone() {
+        let m = HotwordMatcher::new(&vocab(&["dist", "test_", "tests"]), 0.85, 0.6);
+        let r = m.apply("全部test开头的函数");
+        assert_eq!(r.text, "全部test开头的函数");
+        assert!(r.replaced.is_empty(), "{:?}", r.replaced);
+    }
+
+    /// A real mishearing still gets corrected (a split word is a rewrite, not a re-spelling).
+    #[test]
+    fn rewrite_still_happens_when_the_source_is_a_mishearing() {
+        let m = HotwordMatcher::new(&vocab(&["pipeline"]), 0.85, 0.6);
+        let r = m.apply("pipe line 的输出");
+        assert_eq!(r.text, "pipeline 的输出");
     }
 }
