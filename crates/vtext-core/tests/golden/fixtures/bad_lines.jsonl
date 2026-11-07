@@ -1,0 +1,7 @@
+not json
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "id": "t", "input": {"file_path": "C:\\work\\app\\ok.py"}}, {"type": "text", "text": "OK `ok_name`"}]}}
+{
+
+   
+{"type": "user", "message": {"content": []}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "中文 `名字` 和 `real_name`"}]}}

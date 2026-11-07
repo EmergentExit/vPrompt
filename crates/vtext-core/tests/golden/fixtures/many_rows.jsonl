@@ -1,0 +1,234 @@
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "start"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "id": "e", "input": {"file_path": "C:\\work\\app\\early.py"}}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 0"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 1 `name1`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 2"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 3 `name3`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 4"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 5 `name5`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 6"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 7 `name7`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 8"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 9 `name9`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 10"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 11 `name11`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 12"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 13 `name13`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 14"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 15 `name15`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 16"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 17 `name17`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 18"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 19 `name19`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 20"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 21 `name21`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 22"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 23 `name23`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 24"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 25 `name25`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 26"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 27 `name27`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 28"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 29 `name29`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 30"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 31 `name31`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 32"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 33 `name33`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 34"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 35 `name35`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 36"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 37 `name37`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 38"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 39 `name39`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 40"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 41 `name41`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 42"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 43 `name43`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 44"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 45 `name45`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 46"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 47 `name47`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 48"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 49 `name49`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 50"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 51 `name51`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 52"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 53 `name53`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 54"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 55 `name55`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 56"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 57 `name57`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 58"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 59 `name59`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 60"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 61 `name61`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 62"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 63 `name63`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 64"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 65 `name65`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 66"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 67 `name67`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 68"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 69 `name69`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 70"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 71 `name71`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 72"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 73 `name73`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 74"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 75 `name75`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 76"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 77 `name77`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 78"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 79 `name79`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 80"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 81 `name81`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 82"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 83 `name83`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 84"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 85 `name85`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 86"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 87 `name87`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 88"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 89 `name89`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 90"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 91 `name91`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 92"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 93 `name93`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 94"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 95 `name95`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 96"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 97 `name97`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 98"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 99 `name99`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 100"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "id": "m", "input": {"file_path": "C:\\work\\app\\mid.py"}}]}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 101 `name101`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 102"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 103 `name103`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 104"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 105 `name105`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 106"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 107 `name107`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 108"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 109 `name109`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 110"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 111 `name111`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 112"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 113 `name113`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 114"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 115 `name115`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 116"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 117 `name117`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 118"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 119 `name119`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 120"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 121 `name121`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 122"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 123 `name123`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 124"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 125 `name125`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 126"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 127 `name127`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 128"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 129 `name129`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 130"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 131 `name131`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 132"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 133 `name133`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 134"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 135 `name135`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 136"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 137 `name137`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 138"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 139 `name139`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 140"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 141 `name141`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 142"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 143 `name143`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 144"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 145 `name145`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 146"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 147 `name147`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 148"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 149 `name149`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 150"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 151 `name151`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 152"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 153 `name153`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 154"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 155 `name155`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 156"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 157 `name157`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 158"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 159 `name159`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 160"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 161 `name161`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 162"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 163 `name163`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 164"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 165 `name165`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 166"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 167 `name167`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 168"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 169 `name169`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 170"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 171 `name171`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 172"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 173 `name173`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 174"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 175 `name175`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 176"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 177 `name177`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 178"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 179 `name179`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 180"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 181 `name181`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 182"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 183 `name183`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 184"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 185 `name185`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 186"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 187 `name187`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 188"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 189 `name189`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 190"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 191 `name191`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 192"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 193 `name193`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 194"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 195 `name195`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 196"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 197 `name197`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 198"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 199 `name199`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 200"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 201 `name201`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 202"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 203 `name203`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 204"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 205 `name205`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 206"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 207 `name207`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 208"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 209 `name209`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 210"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 211 `name211`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 212"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 213 `name213`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 214"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 215 `name215`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 216"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 217 `name217`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 218"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 219 `name219`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 220"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 221 `name221`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 222"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 223 `name223`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 224"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 225 `name225`"}]}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "id": "l", "input": {"file_path": "C:\\work\\app\\late.py"}}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 226"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 227 `name227`"}]}}
+{"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "msg 228"}}
+{"type": "assistant", "cwd": "C:\\work\\app", "message": {"role": "assistant", "content": [{"type": "text", "text": "filler 229 `name229`"}]}}

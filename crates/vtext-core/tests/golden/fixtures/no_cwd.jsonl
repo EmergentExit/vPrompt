@@ -1,0 +1,5 @@
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_use", "name": "Edit", "id": "t", "input": {"file_path": "C:\\x\\y\\z.py"}}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "id": "t", "input": {"file_path": "/unix/style/path.py"}}, {"type": "text", "text": "无 cwd"}]}}
+{"type": "summary", "summary": "ignored"}
+{"type": "assistant"}
+{"type": "assistant", "message": {}}

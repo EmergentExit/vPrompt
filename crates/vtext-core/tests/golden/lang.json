@@ -1,0 +1,317 @@
+[
+ {
+  "expected": "en",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 1033
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 2052
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 2057
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 1041
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 9
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 4105
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 3076
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "auto",
+   "ui_langid": 0
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "auto",
+   "ui_langid": null
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 1033
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 2052
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 2057
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 1041
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 9
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 4105
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 3076
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": 0
+  }
+ },
+ {
+  "expected": "zh",
+  "input": {
+   "setting": "zh",
+   "ui_langid": null
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 1033
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 2052
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 2057
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 1041
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 9
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 4105
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 3076
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": 0
+  }
+ },
+ {
+  "expected": "en",
+  "input": {
+   "setting": "en",
+   "ui_langid": null
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 1033
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 2052
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 2057
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 1041
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 9
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 4105
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 3076
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": 0
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "fr",
+   "ui_langid": null
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 1033
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 2052
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 2057
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 1041
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 9
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 4105
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 3076
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": 0
+  }
+ },
+ {
+  "error": true,
+  "input": {
+   "setting": "",
+   "ui_langid": null
+  }
+ }
+]

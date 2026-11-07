@@ -1,0 +1,807 @@
+[
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "ok.py"
+   ],
+   "last_reply": "中文 `名字` 和 `real_name`",
+   "names": [
+    "real_name"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/bad_lines.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "ok.py"
+   ],
+   "last_reply": "中文 `名字` 和 `real_name`",
+   "names": [
+    "real_name"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/bad_lines.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "中文 `名字` 和 `real_name`",
+   "names": [
+    "real_name"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/bad_lines.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "ok.py"
+   ],
+   "last_reply": "中文 `名字` 和 `real_name`",
+   "names": [
+    "real_name"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/bad_lines.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [
+    "FAILED tests/test_cli.py::test_x - UnicodeDecodeError: 'gbk' codec"
+   ],
+   "files_touched": [
+    "asrbench/report.py"
+   ],
+   "last_reply": "有两个方案：1. 改 `write_csv` 加 BOM；2. 新增 `export_csv`。",
+   "names": [
+    "write_csv",
+    "export_csv"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/basic.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [
+    "FAILED tests/test_cli.py::test_x - UnicodeDecodeError: 'gbk' codec"
+   ],
+   "files_touched": [],
+   "last_reply": "有两个方案：1. 改 `write_csv` 加 BOM；2. 新增 `export_csv`。",
+   "names": [
+    "write_csv",
+    "export_csv"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/basic.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "有两个方案：1. 改 `write_csv` 加 BOM；2. 新增 `export_csv`。",
+   "names": [
+    "write_csv",
+    "export_csv"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/basic.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [
+    "FAILED tests/test_cli.py::test_x - UnicodeDecodeError: 'gbk' codec"
+   ],
+   "files_touched": [
+    "asrbench/report.py"
+   ],
+   "last_reply": "有两个方案：1. 改 `write_csv` 加 BOM；2. 新增 `export_csv`。",
+   "names": [
+    "write_csv",
+    "export_csv"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/basic.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "src/a.ts",
+    "src/b.ts",
+    "nb/x.ipynb",
+    "D:/other/place/c.py",
+    "Mixed/Case.rs",
+    "../application/sibling.rs"
+   ],
+   "last_reply": "最后一句提到 `Alpha.beta` 和 `src/a.ts` 以及 `-bad` 与 `Alpha.beta`",
+   "names": [
+    "Alpha.beta",
+    "src/a.ts"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/edits_dedupe.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "src/a.ts",
+    "src/b.ts",
+    "nb/x.ipynb",
+    "D:/other/place/c.py",
+    "Mixed/Case.rs",
+    "../application/sibling.rs"
+   ],
+   "last_reply": "最后一句提到 `Alpha.beta` 和 `src/a.ts` 以及 `-bad` 与 `Alpha.beta`",
+   "names": [
+    "Alpha.beta",
+    "src/a.ts"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/edits_dedupe.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "最后一句提到 `Alpha.beta` 和 `src/a.ts` 以及 `-bad` 与 `Alpha.beta`",
+   "names": [
+    "Alpha.beta",
+    "src/a.ts"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/edits_dedupe.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "src/a.ts",
+    "src/b.ts",
+    "nb/x.ipynb",
+    "D:/other/place/c.py",
+    "Mixed/Case.rs",
+    "../application/sibling.rs"
+   ],
+   "last_reply": "最后一句提到 `Alpha.beta` 和 `src/a.ts` 以及 `-bad` 与 `Alpha.beta`",
+   "names": [
+    "Alpha.beta",
+    "src/a.ts"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/edits_dedupe.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/empty.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/empty.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/empty.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/empty.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [
+    "thread 'x' panicked at src/main.rs:1",
+    "Traceback (most recent call last):\n  File x\n纯字符串\n嵌套 Error",
+    "完全没有关键字但是 is_error",
+    "有报错两个字",
+    "error[E0308]: mismatched types",
+    "lower-case error here",
+    "中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中",
+    ""
+   ],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/errors.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/errors.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/errors.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [
+    "thread 'x' panicked at src/main.rs:1",
+    "Traceback (most recent call last):\n  File x\n纯字符串\n嵌套 Error",
+    "完全没有关键字但是 is_error",
+    "有报错两个字",
+    "error[E0308]: mismatched types",
+    "lower-case error here",
+    "中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中",
+    ""
+   ],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/errors.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "mid.py",
+    "late.py"
+   ],
+   "last_reply": "filler 229 `name229`",
+   "names": [
+    "name229"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/many_rows.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "filler 229 `name229`",
+   "names": [
+    "name229"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/many_rows.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "filler 229 `name229`",
+   "names": [
+    "name229"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/many_rows.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "early.py",
+    "mid.py",
+    "late.py"
+   ],
+   "last_reply": "filler 229 `name229`",
+   "names": [
+    "name229"
+   ]
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/many_rows.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "C:/x/y/z.py",
+    "/unix/style/path.py"
+   ],
+   "last_reply": "无 cwd",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 200,
+   "path": "fixtures/no_cwd.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "/unix/style/path.py"
+   ],
+   "last_reply": "无 cwd",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 3,
+   "path": "fixtures/no_cwd.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [],
+   "last_reply": "",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1,
+   "path": "fixtures/no_cwd.jsonl"
+  }
+ },
+ {
+  "expected": {
+   "errors": [],
+   "files_touched": [
+    "C:/x/y/z.py",
+    "/unix/style/path.py"
+   ],
+   "last_reply": "无 cwd",
+   "names": []
+  },
+  "fn": "read_claude_session",
+  "input": {
+   "last_n": 1000,
+   "path": "fixtures/no_cwd.jsonl"
+  }
+ },
+ {
+  "expected": [
+   "log.csv",
+   "A_轮次",
+   "UnicodeDecodeError",
+   "ideal.py",
+   "load_ideals"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "PS E:\\proj> .venv\\Scripts\\python -m asrbench ab report ab\\manual\\log.csv\n错误：无法读取 ab\\manual\\log.csv：'A_轮次'\nE   UnicodeDecodeError: 'gbk' codec can't decode byte 0xa7\nasrbench\\ideal.py:42: in load_ideals\n"
+  }
+ },
+ {
+  "expected": [
+   "test_dot_rule",
+   "test_cli_main"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "PS> python -m asrbench vocab --repo .\ntest_dot_rule\ntest_cli_main\n"
+  }
+ },
+ {
+  "expected": [],
+  "fn": "terminal_names",
+  "input": {
+   "log": ""
+  }
+ },
+ {
+  "expected": [],
+  "fn": "terminal_names",
+  "input": {
+   "log": "   \n"
+  }
+ },
+ {
+  "expected": [
+   "xy.rs",
+   "TypeError",
+   "MyException",
+   "AB_CD",
+   "foo_bar",
+   "foo_bar.py"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "ab\nxy.rs\nfoo.bar\nTypeError\nMyException\nAB_CD\n_x_y\nfoo_bar.py\nfoo_bar.py\n"
+  }
+ },
+ {
+  "expected": [
+   "file40.py",
+   "err_40",
+   "file41.py",
+   "err_41",
+   "file42.py",
+   "err_42",
+   "file43.py",
+   "err_43",
+   "file44.py",
+   "err_44",
+   "file45.py",
+   "err_45",
+   "file46.py",
+   "err_46",
+   "file47.py",
+   "err_47",
+   "file48.py",
+   "err_48",
+   "file49.py",
+   "err_49",
+   "file50.py",
+   "err_50",
+   "file51.py",
+   "err_51",
+   "file52.py",
+   "err_52",
+   "file53.py",
+   "err_53",
+   "file54.py",
+   "err_54",
+   "file55.py",
+   "err_55",
+   "file56.py",
+   "err_56",
+   "file57.py",
+   "err_57",
+   "file58.py",
+   "err_58",
+   "file59.py",
+   "err_59"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "line0 file0.py err_0\nline1 file1.py err_1\nline2 file2.py err_2\nline3 file3.py err_3\nline4 file4.py err_4\nline5 file5.py err_5\nline6 file6.py err_6\nline7 file7.py err_7\nline8 file8.py err_8\nline9 file9.py err_9\nline10 file10.py err_10\nline11 file11.py err_11\nline12 file12.py err_12\nline13 file13.py err_13\nline14 file14.py err_14\nline15 file15.py err_15\nline16 file16.py err_16\nline17 file17.py err_17\nline18 file18.py err_18\nline19 file19.py err_19\nline20 file20.py err_20\nline21 file21.py err_21\nline22 file22.py err_22\nline23 file23.py err_23\nline24 file24.py err_24\nline25 file25.py err_25\nline26 file26.py err_26\nline27 file27.py err_27\nline28 file28.py err_28\nline29 file29.py err_29\nline30 file30.py err_30\nline31 file31.py err_31\nline32 file32.py err_32\nline33 file33.py err_33\nline34 file34.py err_34\nline35 file35.py err_35\nline36 file36.py err_36\nline37 file37.py err_37\nline38 file38.py err_38\nline39 file39.py err_39\nline40 file40.py err_40\nline41 file41.py err_41\nline42 file42.py err_42\nline43 file43.py err_43\nline44 file44.py err_44\nline45 file45.py err_45\nline46 file46.py err_46\nline47 file47.py err_47\nline48 file48.py err_48\nline49 file49.py err_49\nline50 file50.py err_50\nline51 file51.py err_51\nline52 file52.py err_52\nline53 file53.py err_53\nline54 file54.py err_54\nline55 file55.py err_55\nline56 file56.py err_56\nline57 file57.py err_57\nline58 file58.py err_58\nline59 file59.py err_59\nline60 file60.py err_60\nline61 file61.py err_61\nline62 file62.py err_62\nline63 file63.py err_63\nline64 file64.py err_64\nline65 file65.py err_65\nline66 file66.py err_66\nline67 file67.py err_67\nline68 file68.py err_68\nline69 file69.py err_69\nline70 file70.py err_70\nline71 file71.py err_71\nline72 file72.py err_72\nline73 file73.py err_73\nline74 file74.py err_74\nline75 file75.py err_75\nline76 file76.py err_76\nline77 file77.py err_77\nline78 file78.py err_78\nline79 file79.py err_79\nline80 file80.py err_80\nline81 file81.py err_81\nline82 file82.py err_82\nline83 file83.py err_83\nline84 file84.py err_84\nline85 file85.py err_85\nline86 file86.py err_86\nline87 file87.py err_87\nline88 file88.py err_88\nline89 file89.py err_89\nline90 file90.py err_90\nline91 file91.py err_91\nline92 file92.py err_92\nline93 file93.py err_93\nline94 file94.py err_94\nline95 file95.py err_95\nline96 file96.py err_96\nline97 file97.py err_97\nline98 file98.py err_98\nline99 file99.py err_99"
+  }
+ },
+ {
+  "expected": [
+   "main.rs",
+   "my_var",
+   "lib.rs",
+   "IOError",
+   "ValueError",
+   "hidden.py"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "main.rs:10:5 error[E0382]: borrow of moved value `my_var`\n  --> src/lib.rs:3\nIOError ValueError.\n.hidden.py\n"
+  }
+ },
+ {
+  "expected": [
+   "a_b",
+   "x_y",
+   "文件.py",
+   "日志.log",
+   "config.toml",
+   "node.js",
+   "x.ts",
+   "y.tsx",
+   "z.yaml",
+   "w.yml",
+   "q.csv",
+   "r.md",
+   "s.txt"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "a_b\n中文_名字 x_y 文件.py 日志.log\nCONFIG.TOML config.toml data.JSON\nnode.js x.ts y.tsx z.yaml w.yml q.csv r.md s.txt\n"
+  }
+ },
+ {
+  "expected": [
+   "foo.py",
+   "file.rs"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "foo.py.bak bar.pyc baz.pyx\nfile.py2 file.rs-x\n"
+  }
+ },
+ {
+  "expected": [],
+  "fn": "terminal_names",
+  "input": {
+   "log": "嗯那个，云端那条路现在清洗版是让 LLM 一起出的，但是测下来 LLM 反而把 openai 的结果改差了，从百分之七点二变成八点几。你加一个新的模式叫 struct only，就是清洗版直接用 ASR 加规则加读音匹配的结果，LLM 只负责输出结构化版，提示词里也把 clean 那部分去掉，然后在 asrbench correct 的 modes 里能选它。改完跑一下 pytest。"
+  }
+ },
+ {
+  "expected": [
+   "run_coexist"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "coexist 那个测试有个问题，就是上次 R2T2 Q8 加 Qwen3.5 4B 那组测出来要九秒多，明显是显卡被别的程序占了。你在 run_coexist 开始之前，用 nvidia-smi 查一下有没有别的进程在用显存，有的话就在报告里写一句警告，呃，不是直接报错退出，就是警告，结论那一栏标成\"数字不可信\"。"
+  }
+ },
+ {
+  "expected": [],
+  "fn": "terminal_names",
+  "input": {
+   "log": "那个 is login error 现在还是合不成 isLoginError，因为它不在词汇表里，读音匹配管不到。你看一下能不能在 rules 点 py 里加一条规则，就是\"is 加两个以上英文单词，后面紧跟着'一直是 true'或者'一直是 false'\"这种情况，合成驼峰。先写测试，然后看看会不会误伤别的句子，比如 this is a test 这种不能合。"
+  }
+ },
+ {
+  "expected": [
+   "llamacpp_asr",
+   "strip_asr_prefix",
+   "asr_text"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "工具文件夹里那个 llamacpp_asr 点 py 没有任何测试，你给 strip_asr_prefix 写几个单元测试，就是 language Chinese 加 asr_text 标签那种、没有标签只有 language English 那种，还有完全没有前缀的情况。测试文件放在工具目录下面新建一个 tests 文件夹，用 pytest 跑。"
+  }
+ },
+ {
+  "expected": [],
+  "fn": "terminal_names",
+  "input": {
+   "log": "transcribe 点 py 的 device 参数现在可以传 igpu，但是只有 r2t2 gguf 那几个引擎真的支持，其他的 torch 引擎传 igpu 会悄悄在 CPU 上跑，这样不对。你改成如果引擎不支持 igpu 就直接报错退出，错误信息用中文，告诉用户哪些模型支持核显。"
+  }
+ },
+ {
+  "expected": [
+   "out_tokens",
+   "test_struct"
+  ],
+  "fn": "terminal_names",
+  "input": {
+   "log": "structured 点 md 那张表里加一列输出 token 的 p50，因为结构化版比纠错长很多，我想看看延迟主要是不是花在输出上。数据在 meta 里面已经有 out_tokens 了，你从那里取，然后 test_struct 点 py 里对应的测试也改一下。"
+  }
+ },
+ {
+  "expected": [
+   "ab.py",
+   "report.py",
+   "sign_test_p",
+   "write_csv"
+  ],
+  "fn": "context_vocab",
+  "input": {
+   "git": {
+    "changed_files": [
+     "asrbench/ab.py",
+     "asrbench/report.py"
+    ],
+    "diff": "",
+    "functions": [
+     "sign_test_p"
+    ]
+   },
+   "session": {
+    "errors": [],
+    "files_touched": [
+     "asrbench/report.py"
+    ],
+    "last_reply": "",
+    "names": [
+     "write_csv"
+    ]
+   },
+   "terminal_log": ""
+  }
+ },
+ {
+  "expected": [],
+  "fn": "context_vocab",
+  "input": {
+   "git": null,
+   "session": null,
+   "terminal_log": ""
+  }
+ },
+ {
+  "expected": [
+   "log.csv",
+   "A_轮次",
+   "UnicodeDecodeError",
+   "ideal.py",
+   "load_ideals"
+  ],
+  "fn": "context_vocab",
+  "input": {
+   "git": null,
+   "session": null,
+   "terminal_log": "PS E:\\proj> .venv\\Scripts\\python -m asrbench ab report ab\\manual\\log.csv\n错误：无法读取 ab\\manual\\log.csv：'A_轮次'\nE   UnicodeDecodeError: 'gbk' codec can't decode byte 0xa7\nasrbench\\ideal.py:42: in load_ideals\n"
+  }
+ },
+ {
+  "expected": [
+   "b.py",
+   "d.py",
+   "e.py",
+   "x",
+   "test_dot_rule",
+   "test_cli_main"
+  ],
+  "fn": "context_vocab",
+  "input": {
+   "git": null,
+   "session": {
+    "errors": [],
+    "files_touched": [
+     "a/b.py",
+     "c\\d.py",
+     "e.py",
+     ""
+    ],
+    "last_reply": "",
+    "names": [
+     "x",
+     "x",
+     "e.py"
+    ]
+   },
+   "terminal_log": "PS> python -m asrbench vocab --repo .\ntest_dot_rule\ntest_cli_main\n"
+  }
+ },
+ {
+  "expected": [
+   "y.py",
+   "sub",
+   "f",
+   "xy.rs",
+   "TypeError",
+   "MyException",
+   "AB_CD",
+   "foo_bar",
+   "foo_bar.py"
+  ],
+  "fn": "context_vocab",
+  "input": {
+   "git": {
+    "changed_files": [
+     "z/y.py",
+     "y.py",
+     "",
+     "dir/sub/"
+    ],
+    "diff": "d",
+    "functions": [
+     "f",
+     "f",
+     ""
+    ]
+   },
+   "session": null,
+   "terminal_log": "ab\nxy.rs\nfoo.bar\nTypeError\nMyException\nAB_CD\n_x_y\nfoo_bar.py\nfoo_bar.py\n"
+  }
+ },
+ {
+  "expected": [],
+  "fn": "context_vocab",
+  "input": {
+   "git": {
+    "changed_files": [],
+    "diff": "",
+    "functions": []
+   },
+   "session": {
+    "errors": [],
+    "files_touched": [],
+    "last_reply": "",
+    "names": []
+   },
+   "terminal_log": ""
+  }
+ }
+]

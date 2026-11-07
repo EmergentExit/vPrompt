@@ -1,0 +1,69 @@
+[
+ {
+  "expected": [
+   "修",
+   "复",
+   "useeffect",
+   "的",
+   "bug",
+   "3",
+   "秒"
+  ],
+  "input": "修复 useeffect 的 bug 3 秒"
+ },
+ {
+  "expected": [
+   "跑",
+   "test"
+  ],
+  "input": "跑test"
+ },
+ {
+  "expected": [
+   "a.b_c-d/e"
+  ],
+  "input": "a.b_c-d/e"
+ },
+ {
+  "expected": [
+   "中",
+   "a1",
+   "文"
+  ],
+  "input": "中a1文"
+ },
+ {
+  "expected": [],
+  "input": ""
+ },
+ {
+  "expected": [],
+  "input": "  "
+ },
+ {
+  "expected": [],
+  "input": "ＡＢＣ"
+ },
+ {
+  "expected": [
+   "x--y"
+  ],
+  "input": "x--y"
+ },
+ {
+  "expected": [
+   "-.-"
+  ],
+  "input": "-.-"
+ },
+ {
+  "expected": [],
+  "input": "A B"
+ },
+ {
+  "expected": [
+   "3.14"
+  ],
+  "input": "3.14"
+ }
+]
