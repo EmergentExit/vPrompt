@@ -1,1 +1,156 @@
-//! Utterance to PipelineEvent stream (placeholder).
+//! Utterance to PipelineEvent stream.
+
+use std::time::Duration;
+
+use futures::StreamExt;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use crate::PromptContext;
+use crate::check::output::{StructOut, partial_field, postprocess_struct};
+use crate::client::chat_stream::ChatStream;
+use crate::client::openai_asr::Asr;
+use crate::context::claude::SessionContext;
+use crate::context::git::GitContext;
+use crate::context::vocab::{context_vocab, prompt_context};
+use crate::prompt::lang::Lang;
+use crate::prompt::schema::struct_schema;
+use crate::prompt::struct_prompt::build_struct_messages;
+use crate::redact::redact;
+use crate::text::matcher::HotwordMatcher;
+use crate::text::rules::spoken_fix;
+
+const LLM_DEADLINE: Duration = Duration::from_secs(60);
+const REPLACE_AT: f64 = 0.85;
+const SUGGEST_AT: f64 = 0.6;
+const PROMPT_VOCAB: usize = 40;
+
+#[derive(Debug, Clone, Default)]
+pub struct CapturedContext {
+    pub session: Option<SessionContext>,
+    pub git: Option<GitContext>,
+    pub terminal: String,
+    pub project_vocab: Vec<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Utterance {
+    pub wav: Vec<u8>,
+    pub context: Option<CapturedContext>,
+    pub lang: Lang,
+    /// True when text leaves the machine: context strings are redacted first.
+    pub cloud: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum PipelineEvent {
+    Transcript(String),
+    CleanPartial(String),
+    CleanDone(String),
+    StructuredPartial(String),
+    Done(StructOut),
+    Failed(String),
+}
+
+/// Runs one utterance. Always ends with `Done` or `Failed` unless the receiver was dropped,
+/// in which case it returns as soon as that is noticed.
+pub async fn run(u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc::Sender<PipelineEvent>) {
+    let hotwords = match &u.context {
+        Some(c) => context_vocab(c.session.as_ref(), c.git.as_ref(), &c.terminal, &c.project_vocab),
+        None => vec![],
+    };
+    let asr_words: Vec<String> =
+        if u.cloud { hotwords.iter().map(|w| redact(w)).collect() } else { hotwords.clone() };
+    let raw_text = tokio::select! {
+        r = asr.transcribe(&u.wav, &asr_words) => r,
+        _ = tx.closed() => return,
+    };
+    let raw_text = match raw_text {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = tx.send(PipelineEvent::Failed(e.to_string())).await;
+            return;
+        }
+    };
+
+    let fixed = spoken_fix(&raw_text);
+    let m = HotwordMatcher::new(&hotwords, REPLACE_AT, SUGGEST_AT).apply(&fixed);
+    let text = m.text;
+    if tx.send(PipelineEvent::Transcript(text.clone())).await.is_err() {
+        return;
+    }
+
+    let mut pc = match &u.context {
+        Some(c) => prompt_context(c.session.as_ref(), c.git.as_ref(), &c.terminal),
+        None => PromptContext::default(),
+    };
+    if u.cloud {
+        pc = PromptContext {
+            agent_recent: redact(&pc.agent_recent),
+            terminal_tail: redact(&pc.terminal_tail),
+            git_summary: redact(&pc.git_summary),
+        };
+    }
+    let mut vocab = m.candidates;
+    for h in hotwords.iter().take(PROMPT_VOCAB) {
+        if !vocab.contains(h) {
+            vocab.push(h.clone());
+        }
+    }
+    if u.cloud {
+        vocab = vocab.iter().map(|w| redact(w)).collect();
+    }
+    let has_ctx = u.context.is_some();
+    let msgs = build_struct_messages(&text, &vocab, u.lang, has_ctx.then_some(&pc));
+
+    let deadline = Instant::now() + LLM_DEADLINE;
+    let mut raw = String::new();
+    let (mut last_clean, mut clean_done, mut last_struct) = (String::new(), false, String::new());
+    let schema = struct_schema(true);
+    let started = tokio::select! {
+        r = tokio::time::timeout_at(deadline, llm.stream(&msgs, &schema, text.chars().count())) => r,
+        _ = tx.closed() => return,
+    };
+    if let Ok(Ok(mut stream)) = started {
+        loop {
+            let item = tokio::select! {
+                i = tokio::time::timeout_at(deadline, stream.next()) => i,
+                _ = tx.closed() => return,
+            };
+            let chunk = match item {
+                Ok(Some(Ok(c))) => c,
+                // Stream error, end of stream or deadline: use what we have.
+                _ => break,
+            };
+            raw.push_str(&chunk);
+            if !clean_done {
+                if let Some((c, closed)) = partial_field(&raw, "clean") {
+                    if c != last_clean {
+                        last_clean = c.clone();
+                        if tx.send(PipelineEvent::CleanPartial(c)).await.is_err() {
+                            return;
+                        }
+                    }
+                    if closed {
+                        clean_done = true;
+                        if tx.send(PipelineEvent::CleanDone(last_clean.clone())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            if let Some((s, _)) = partial_field(&raw, "structured") {
+                if s != last_struct {
+                    last_struct = s.clone();
+                    if tx.send(PipelineEvent::StructuredPartial(s)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    let out = postprocess_struct(&text, &raw, &hotwords, &pc);
+    let _ = tx.send(PipelineEvent::Done(out)).await;
+}
