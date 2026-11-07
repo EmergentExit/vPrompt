@@ -224,6 +224,13 @@ pub fn local_starting(lang: Lang) -> &'static str {
     }
 }
 
+pub fn local_died(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "本地模型服务意外退出，正在重启",
+        Lang::En => "A local model server stopped unexpectedly; restarting",
+    }
+}
+
 // ---- window placement ----
 
 /// Top-left corner that puts a `win` (w, h) window at the bottom center of

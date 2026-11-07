@@ -185,6 +185,14 @@ impl Servers {
     fn urls(&self) -> LocalUrls {
         LocalUrls { asr: self.asr.base_url(), llm: self.llm.base_url() }
     }
+
+    /// None while both servers are up; otherwise which one died and why.
+    fn dead_reason(&mut self) -> Option<String> {
+        if let Some(why) = self.asr.dead_reason() {
+            return Some(format!("asr server: {why}"));
+        }
+        self.llm.dead_reason().map(|why| format!("llm server: {why}"))
+    }
 }
 
 type StartRx = watch::Receiver<Option<Result<LocalUrls, String>>>;
@@ -203,7 +211,11 @@ pub struct LocalRuntime {
     inner: Arc<Mutex<LocalInner>>,
     tier: Arc<OnceLock<Tier>>,
     models_dir: PathBuf,
+    starter: Arc<Starter>,
 }
+
+/// Starts both servers (replaced by fakes in tests).
+type Starter = dyn Fn(Tier, &ModelUrls, &Path) -> Result<Servers, String> + Send + Sync;
 
 fn two_ports() -> Result<(u16, u16), String> {
     for _ in 0..5 {
@@ -233,7 +245,22 @@ fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<Serv
 
 impl LocalRuntime {
     pub fn new(models_dir: PathBuf) -> Self {
-        Self { inner: Arc::default(), tier: Arc::default(), models_dir }
+        Self { inner: Arc::default(), tier: Arc::default(), models_dir, starter: Arc::new(start_servers) }
+    }
+
+    #[cfg(test)]
+    fn with_starter(tier: Tier, starter: Arc<Starter>) -> Self {
+        let rt = Self { inner: Arc::default(), tier: Arc::default(), models_dir: PathBuf::new(), starter };
+        let _ = rt.tier.set(tier);
+        rt
+    }
+
+    /// Simulates an ASR server crash (tests only).
+    #[cfg(test)]
+    fn kill_asr_for_test(&self) {
+        if let Some(s) = lock(&self.inner).servers.as_mut() {
+            s.asr.kill_for_test();
+        }
     }
 
     /// Hardware tier (nvidia-smi, cached). Blocks up to 5 s on first call.
@@ -245,8 +272,10 @@ impl LocalRuntime {
         &self.models_dir
     }
 
+    /// True while both servers are up (a crashed one is noticed here, and restarted
+    /// by the next `begin`).
     pub fn running(&self) -> bool {
-        lock(&self.inner).servers.is_some()
+        lock(&self.inner).servers.as_mut().is_some_and(|s| s.dead_reason().is_none())
     }
 
     pub fn starting(&self) -> bool {
@@ -268,8 +297,13 @@ impl LocalRuntime {
     /// The start survives the caller being cancelled.
     pub fn begin(&self, urls: ModelUrls, ui: Arc<dyn Ui>, lang: Lang) -> StartRx {
         let mut g = lock(&self.inner);
-        if let Some(s) = &g.servers {
-            return watch::channel(Some(Ok(s.urls()))).1;
+        let mut died = None;
+        if let Some(s) = g.servers.as_mut() {
+            match s.dead_reason() {
+                None => return watch::channel(Some(Ok(s.urls()))).1,
+                // A server crashed since the last utterance: drop the pair and start again.
+                Some(why) => died = Some((why, g.servers.take())),
+            }
         }
         if let Some(rx) = &g.starting {
             return rx.clone();
@@ -278,16 +312,23 @@ impl LocalRuntime {
         g.starting = Some(rx.clone());
         let epoch = g.epoch;
         drop(g);
+        if let Some((why, dead)) = died {
+            drop(dead); // kills the survivor
+            eprintln!("vtext: local server died: {why}");
+            let message = format!("{}: {why}", overlay::local_died(lang));
+            ui.emit(UiEvent::Status { key: "local_failed".into(), message });
+        }
         ui.emit(UiEvent::Status { key: "local_starting".into(), message: overlay::local_starting(lang).into() });
         let inner = self.inner.clone();
         let tier = self.tier.clone();
         let models_dir = self.models_dir.clone();
+        let starter = self.starter.clone();
         std::thread::Builder::new()
             .name("vtext-local-start".into())
             .spawn(move || {
                 let tier = *tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()));
                 let t = Instant::now();
-                let started = start_servers(tier, &urls, &models_dir);
+                let started = starter(tier, &urls, &models_dir);
                 let mut g = lock(&inner);
                 let current = g.epoch == epoch;
                 let out = match started {
@@ -389,6 +430,52 @@ mod tests {
     use super::*;
     use crate::local::hardware::Tier;
     use crate::local::models::{ModelUrls, record_acceptance};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn statuses(ui: &crate::flow::tests::FakeUi) -> Vec<(String, String)> {
+        ui.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::Status { key, message } => Some((key.clone(), message.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dead_server_is_restarted_on_next_use() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let n = starts.clone();
+        let rt = LocalRuntime::with_starter(
+            Tier::Cpu,
+            Arc::new(move |_, _, _| {
+                n.fetch_add(1, Ordering::SeqCst);
+                use crate::local::server::tests::start_fake;
+                Ok(Servers { asr: start_fake()?, llm: start_fake()? })
+            }),
+        );
+        let ui = Arc::new(crate::flow::tests::FakeUi::default());
+        let first = rt.ensure(ModelUrls::default(), ui.clone(), Lang::En).await.unwrap();
+        assert!(rt.running());
+        // Same servers while they live.
+        assert_eq!(rt.ensure(ModelUrls::default(), ui.clone(), Lang::En).await.unwrap(), first);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+        rt.kill_asr_for_test();
+        assert!(!rt.running(), "a dead server must not look ready");
+        let second = rt.ensure(ModelUrls::default(), ui.clone(), Lang::En).await.unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_ne!(second.asr, first.asr);
+        assert!(rt.running());
+        let keys: Vec<String> = statuses(&ui).into_iter().map(|s| s.0).collect();
+        assert_eq!(keys, ["local_starting", "local_ready", "local_failed", "local_starting", "local_ready"]);
+        let (_, why) = statuses(&ui).into_iter().find(|s| s.0 == "local_failed").unwrap();
+        assert!(why.contains("stopped unexpectedly") && why.contains("exited"), "{why}");
+        rt.stop();
+        assert!(!rt.running());
+    }
 
     fn urls(dir: &std::path::Path) -> ModelUrls {
         ModelUrls {

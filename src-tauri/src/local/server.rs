@@ -159,6 +159,29 @@ impl LlamaServer {
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
+
+    /// None while the process runs and accepts connections; otherwise what happened
+    /// (exit status and log tail, or "not answering").
+    pub fn dead_reason(&mut self) -> Option<String> {
+        match self.child.try_wait() {
+            Ok(Some(st)) => Some(format!("llama-server exited ({st}):\n{}", log_tail(&self.log_path))),
+            Err(e) => Some(format!("llama-server: {e}")),
+            Ok(None) => {
+                let addr = ([127, 0, 0, 1], self.port).into();
+                match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                    Ok(_) => None,
+                    Err(e) => Some(format!("llama-server not answering on port {}: {e}", self.port)),
+                }
+            }
+        }
+    }
+
+    /// Simulates a crash (tests only).
+    #[cfg(test)]
+    pub fn kill_for_test(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl Drop for LlamaServer {

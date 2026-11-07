@@ -31,6 +31,7 @@ export default function Overlay() {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
   const [menu, setMenu] = useState<SessionInfo[] | null>(null);
+  const [note, setNote] = useState("");
   const t = tr(lang);
 
   useEffect(() => {
@@ -84,6 +85,12 @@ export default function Overlay() {
   });
   useEvent("error", ({ message }) => setError(message));
   useEvent("copied", ({ version }) => setCopied(version));
+  // Local servers: show why "processing" takes long (starting) or what went wrong.
+  useEvent("status", ({ key, message }) => {
+    if (key === "local_starting") setNote(message);
+    else if (key === "local_failed") setNote(message.split("\n")[0]);
+    else setNote("");
+  });
 
   // Never copy streaming text: structured only after Done, clean once its field closed.
   const canStructured = !!out;
@@ -146,7 +153,7 @@ export default function Overlay() {
           ▾
         </button>
         <span className="ov-state">
-          {listening ? t.listening : phase === "processing" && !out && !error ? t.processing : ""}
+          {listening ? t.listening : phase === "processing" && !out && !error ? note || t.processing : ""}
           {copied && " " + t.copied}
         </span>
       </div>
