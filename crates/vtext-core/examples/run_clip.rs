@@ -35,6 +35,8 @@ const CLOUD_REASONING: &str = "none";
 struct Recording {
     inner: Box<dyn ChatStream>,
     log: Arc<Mutex<(String, Vec<String>)>>,
+    /// Where to write the request messages and schema (prompt experiments), if anywhere.
+    prompt_out: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -46,6 +48,11 @@ impl ChatStream for Recording {
         text_chars: usize,
     ) -> ClientResult<BoxStream<'static, ClientResult<String>>> {
         let log = self.log.clone();
+        if let Some(p) = &self.prompt_out {
+            let msgs: Vec<Value> = messages.iter().map(|m| json!({"role": m.role, "content": m.content})).collect();
+            let d = json!({"messages": msgs, "schema": schema, "text_chars": text_chars});
+            std::fs::write(p, serde_json::to_string_pretty(&d).unwrap()).expect("write prompt-out");
+        }
         let inner = self.inner.stream(messages, schema, text_chars).await;
         match inner {
             Err(e) => {
@@ -62,6 +69,25 @@ impl ChatStream for Recording {
                 })
                 .boxed()),
         }
+    }
+}
+
+/// Wraps an ASR client and records the hotwords it was given and the raw transcript (before rules/matcher).
+struct RecordingAsr {
+    inner: Box<dyn Asr>,
+    log: Arc<Mutex<(Vec<String>, String)>>,
+}
+
+#[async_trait::async_trait]
+impl Asr for RecordingAsr {
+    async fn transcribe(&self, wav: &[u8], hotwords: &[String]) -> ClientResult<String> {
+        let r = self.inner.transcribe(wav, hotwords).await;
+        let mut g = self.log.lock().unwrap();
+        g.0 = hotwords.to_vec();
+        if let Ok(t) = &r {
+            g.1 = t.clone();
+        }
+        r
     }
 }
 
@@ -115,8 +141,10 @@ async fn main() {
         (Box::new(LlamaAsr::new(a)), Box::new(LlamaChat::new(l)))
     };
 
+    let asr_log = Arc::new(Mutex::new((Vec::new(), String::new())));
+    let asr: Box<dyn Asr> = Box::new(RecordingAsr { inner: asr, log: asr_log.clone() });
     let rec_log = Arc::new(Mutex::new((String::new(), Vec::new())));
-    let llm: Box<dyn ChatStream> = Box::new(Recording { inner: llm, log: rec_log.clone() });
+    let llm: Box<dyn ChatStream> = Box::new(Recording { inner: llm, log: rec_log.clone(), prompt_out: arg(&args, "--prompt-out") });
     let u = Utterance { wav, context, lang: Lang::Zh, cloud };
     let (tx, mut rx) = mpsc::channel(256);
     let t0 = Instant::now(); // "release": the WAV is loaded, the pipeline starts now
@@ -158,8 +186,14 @@ async fn main() {
     };
     // The clean text the user sees is the Done one (post-checked); CleanDone is the streamed one.
     let clean_shown = if final_clean.is_empty() { clean.clone() } else { final_clean };
+    let (hotwords_sent, raw_asr) = asr_log.lock().unwrap().clone();
     let summary = json!({
         "mode": mode,
+        "raw_asr": raw_asr,
+        "hotwords": hotwords_sent,
+        "hits_raw_asr": hits(&names, &raw_asr),
+        "llm_raw": rec_log.lock().unwrap().0.clone(),
+        "llm_errors": rec_log.lock().unwrap().1.clone(),
         "transcript": transcript,
         "clean_streamed": clean,
         "clean": clean_shown,
