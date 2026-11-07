@@ -17,12 +17,17 @@ impl ModelSet {
     }
 }
 
-/// Sources (URL, `file://` URL or plain path) for each model file.
-#[derive(Debug, Clone)]
+/// Sources (URL, `file://` URL or plain path) for each model file. The cleanup
+/// LLM is tier-specific: Gemma 4 E4B on the GPU tier, Qwen3.5-2B on the CPU tier.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ModelUrls {
     pub asr_gguf: String,
     pub asr_mmproj: String,
-    pub llm_gguf: String,
+    pub llm_gguf_gpu: String,
+    pub llm_gguf_cpu: String,
+    /// Directory holding `llama-server(.exe)` and its DLLs (not downloaded yet).
+    pub server_dir: String,
 }
 
 /// Dev defaults: the locally validated model files.
@@ -31,7 +36,19 @@ impl Default for ModelUrls {
         Self {
             asr_gguf: r"E:\项目\工具\models\r2t2-gguf\r2t2-Q4_K_M.gguf".into(),
             asr_mmproj: r"E:\项目\工具\models\r2t2-gguf\mmproj-r2t2-f16.gguf".into(),
-            llm_gguf: r"E:\项目\工具\models\unsloth__Qwen3.5-2B-GGUF\Qwen3.5-2B-Q4_K_M.gguf".into(),
+            llm_gguf_gpu: DEV_GEMMA.into(),
+            llm_gguf_cpu: r"E:\项目\工具\models\unsloth__Qwen3.5-2B-GGUF\Qwen3.5-2B-Q4_K_M.gguf".into(),
+            server_dir: DEV_SERVER_DIR.into(),
+        }
+    }
+}
+
+impl ModelUrls {
+    /// Source of the cleanup LLM for `tier`.
+    pub fn llm_for(&self, tier: Tier) -> &str {
+        match tier {
+            Tier::Gpu => &self.llm_gguf_gpu,
+            Tier::Cpu => &self.llm_gguf_cpu,
         }
     }
 }
@@ -56,12 +73,9 @@ pub fn models_for(tier: Tier, models_dir: Option<&Path>, server_dir: Option<&Pat
         None => {
             let u = ModelUrls::default();
             ModelSet {
-                asr_gguf: u.asr_gguf.into(),
-                asr_mmproj: u.asr_mmproj.into(),
-                llm_gguf: match tier {
-                    Tier::Gpu => DEV_GEMMA.into(),
-                    Tier::Cpu => u.llm_gguf.into(),
-                },
+                asr_gguf: PathBuf::from(&u.asr_gguf),
+                asr_mmproj: PathBuf::from(&u.asr_mmproj),
+                llm_gguf: PathBuf::from(u.llm_for(tier)),
                 server_dir,
             }
         }
@@ -106,6 +120,8 @@ mod tests {
         assert!(g.llm_gguf.to_string_lossy().contains("gemma"));
         let c = models_for(Tier::Cpu, Some(Path::new("m")), None);
         assert!(c.llm_gguf.to_string_lossy().contains("Qwen"));
+        let c = models_for(Tier::Cpu, None, None);
+        assert!(c.llm_gguf.to_string_lossy().contains("Qwen3.5-2B"));
     }
 
     #[test]

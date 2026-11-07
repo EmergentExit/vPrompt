@@ -1,0 +1,492 @@
+//! Real backend: cloud (OpenAI) and local (llama-server) clients, API key check,
+//! local runtime (lazy, resident servers) and model downloads.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use tokio::sync::watch;
+use vtext_core::client::chat_stream::{LlamaChat, OpenAiChat};
+use vtext_core::client::llama_asr::LlamaAsr;
+use vtext_core::client::openai_asr::OpenAiAsr;
+use vtext_core::prompt::lang::{Lang, resolve_output_lang};
+
+use crate::flow::{Backend, Clients, Ui};
+use crate::local::download::download;
+use crate::local::hardware::{Tier, detect_tier, query_nvidia_smi};
+use crate::local::models::{LicenseAcceptance, ModelSet, ModelUrls, license_accepted, models_for};
+use crate::local::server::{LlamaServer, asr_args, llm_args, pick_free_port};
+use crate::overlay::{self, DownloadProgress, UiEvent};
+use crate::platform::{Credentials, ui_langid};
+use crate::settings::{Mode, Settings};
+
+pub const OPENAI_BASE: &str = "https://api.openai.com";
+pub const CLOUD_ASR_MODEL: &str = "gpt-4o-transcribe";
+pub const CLOUD_LLM_MODEL: &str = "gpt-6-luna";
+pub const CLOUD_REASONING: &str = "none";
+
+/// Shown in full before the R2T2 download; its SHA-256 is what gets recorded.
+pub const R2T2_LICENSE_TEXT: &str = concat!(
+    include_str!("../licenses/R2T2_NOTICE.txt"),
+    include_str!("../licenses/R2T2_MODEL_LICENSE_zh.txt"),
+    "\n\n================================================================\n\n",
+    include_str!("../licenses/R2T2_MODEL_LICENSE.txt"),
+);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- API key ----
+
+/// `GET {base}/v1/models` with the key. Errors: "invalid_key", "http_<code>",
+/// "network: ...". The key never appears in an error.
+pub async fn validate_key(base: &str, key: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("network: {}", e.without_url()))?;
+    let resp = client
+        .get(format!("{}/v1/models", base.trim_end_matches('/')))
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| format!("network: {}", e.without_url()).replace(key, "***"))?;
+    match resp.status().as_u16() {
+        200..=299 => Ok(()),
+        401 | 403 => Err("invalid_key".into()),
+        c => Err(format!("http_{c}")),
+    }
+}
+
+// ---- local models ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedDownload {
+    /// "asr_gguf" | "asr_mmproj" | "llm_gguf".
+    pub key: &'static str,
+    pub url: String,
+    pub dest: PathBuf,
+    pub r2t2: bool,
+}
+
+/// The files still missing under `models_dir` for `tier`. Refuses (with
+/// "license_not_accepted") when an R2T2 file is needed and the current license
+/// text has not been accepted.
+pub fn download_plan(
+    tier: Tier,
+    urls: &ModelUrls,
+    models_dir: &Path,
+    license: &Option<LicenseAcceptance>,
+) -> Result<Vec<PlannedDownload>, String> {
+    let set = models_for(tier, Some(models_dir), None);
+    let all = [
+        ("asr_gguf", urls.asr_gguf.clone(), set.asr_gguf, true),
+        ("asr_mmproj", urls.asr_mmproj.clone(), set.asr_mmproj, true),
+        ("llm_gguf", urls.llm_for(tier).to_string(), set.llm_gguf, false),
+    ];
+    let plan: Vec<PlannedDownload> = all
+        .into_iter()
+        .filter(|(_, _, dest, _)| !dest.is_file())
+        .map(|(key, url, dest, r2t2)| PlannedDownload { key, url, dest, r2t2 })
+        .collect();
+    if plan.iter().any(|p| p.r2t2) && !license_accepted(license, R2T2_LICENSE_TEXT) {
+        return Err("license_not_accepted".into());
+    }
+    Ok(plan)
+}
+
+/// Local path of a `file://` URL or plain path; None for http(s).
+fn source_path(url: &str) -> Option<PathBuf> {
+    if url.starts_with("http://") || url.starts_with("https://") || url.is_empty() {
+        return None;
+    }
+    let p = url.strip_prefix("file:///").or_else(|| url.strip_prefix("file://")).unwrap_or(url);
+    Some(PathBuf::from(p))
+}
+
+/// Files to run with: the downloaded copy under `models_dir`, else the source
+/// itself when it is a local file (dev setup). Err lists what is missing.
+pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<ModelSet, String> {
+    let dl = models_for(tier, Some(models_dir), Some(Path::new(&urls.server_dir)));
+    let mut missing = Vec::new();
+    let mut pick = |key: &str, downloaded: PathBuf, url: &str| -> PathBuf {
+        if downloaded.is_file() {
+            return downloaded;
+        }
+        match source_path(url).filter(|p| p.is_file()) {
+            Some(p) => p,
+            None => {
+                missing.push(key.to_string());
+                downloaded
+            }
+        }
+    };
+    let set = ModelSet {
+        asr_gguf: pick("asr_gguf", dl.asr_gguf.clone(), &urls.asr_gguf),
+        asr_mmproj: pick("asr_mmproj", dl.asr_mmproj.clone(), &urls.asr_mmproj),
+        llm_gguf: pick("llm_gguf", dl.llm_gguf.clone(), urls.llm_for(tier)),
+        server_dir: dl.server_dir.clone(),
+    };
+    if !set.server_exe().is_file() {
+        missing.push("llama_server".into());
+    }
+    if missing.is_empty() { Ok(set) } else { Err(format!("missing local model files: {}", missing.join(", "))) }
+}
+
+/// `%LOCALAPPDATA%\vText\models`.
+pub fn default_models_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("vText")
+        .join("models")
+}
+
+/// Runs the planned downloads in order, emitting `download` progress (throttled).
+pub async fn run_downloads(plan: Vec<PlannedDownload>, ui: Arc<dyn Ui>) -> Result<(), String> {
+    for p in plan {
+        let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+        let ui2 = ui.clone();
+        let key = p.key;
+        let progress = move |done: u64, total: u64| {
+            let mut l = lock(&last);
+            if l.elapsed() >= Duration::from_millis(200) || (total > 0 && done >= total) {
+                *l = Instant::now();
+                ui2.emit(UiEvent::Download(DownloadProgress {
+                    state: "progress",
+                    file: key.into(),
+                    done,
+                    total,
+                    message: String::new(),
+                }));
+            }
+        };
+        download(&p.url, &p.dest, None, progress).await.map_err(|e| format!("{key}: {e}"))?;
+    }
+    Ok(())
+}
+
+// ---- local runtime ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalUrls {
+    pub asr: String,
+    pub llm: String,
+}
+
+struct Servers {
+    asr: LlamaServer,
+    llm: LlamaServer,
+}
+
+impl Servers {
+    fn urls(&self) -> LocalUrls {
+        LocalUrls { asr: self.asr.base_url(), llm: self.llm.base_url() }
+    }
+}
+
+type StartRx = watch::Receiver<Option<Result<LocalUrls, String>>>;
+
+#[derive(Default)]
+struct LocalInner {
+    servers: Option<Servers>,
+    starting: Option<StartRx>,
+    /// Bumped by `stop`: a start that finishes after it is discarded.
+    epoch: u64,
+}
+
+/// Two llama-servers (ASR, LLM), started lazily and kept until `stop` (mode
+/// switch or quit). Dropping them kills the processes.
+pub struct LocalRuntime {
+    inner: Arc<Mutex<LocalInner>>,
+    tier: Arc<OnceLock<Tier>>,
+    models_dir: PathBuf,
+}
+
+fn two_ports() -> Result<(u16, u16), String> {
+    for _ in 0..5 {
+        let a = pick_free_port().map_err(|e| e.to_string())?;
+        let b = pick_free_port().map_err(|e| e.to_string())?;
+        if a != b {
+            return Ok((a, b));
+        }
+    }
+    Err("no free ports".into())
+}
+
+fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<Servers, String> {
+    let set = resolve_model_set(tier, urls, models_dir)?;
+    let exe = set.server_exe();
+    let (pa, pl) = two_ports()?;
+    let (asr, llm) = std::thread::scope(|s| {
+        let a = s.spawn(|| LlamaServer::start(&exe, &asr_args(&set, tier, pa), pa, tier));
+        let l = s.spawn(|| LlamaServer::start(&exe, &llm_args(&set, tier, pl), pl, tier));
+        (
+            a.join().unwrap_or_else(|_| Err("asr server thread panicked".into())),
+            l.join().unwrap_or_else(|_| Err("llm server thread panicked".into())),
+        )
+    });
+    Ok(Servers { asr: asr.map_err(|e| format!("asr server: {e}"))?, llm: llm.map_err(|e| format!("llm server: {e}"))? })
+}
+
+impl LocalRuntime {
+    pub fn new(models_dir: PathBuf) -> Self {
+        Self { inner: Arc::default(), tier: Arc::default(), models_dir }
+    }
+
+    /// Hardware tier (nvidia-smi, cached). Blocks up to 5 s on first call.
+    pub fn tier(&self) -> Tier {
+        *self.tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()))
+    }
+
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    pub fn running(&self) -> bool {
+        lock(&self.inner).servers.is_some()
+    }
+
+    pub fn starting(&self) -> bool {
+        lock(&self.inner).starting.is_some()
+    }
+
+    /// Stops (kills) the servers; an in-flight start is discarded when it ends.
+    pub fn stop(&self) {
+        let old = {
+            let mut g = lock(&self.inner);
+            g.epoch += 1;
+            g.starting = None;
+            g.servers.take()
+        };
+        drop(old);
+    }
+
+    /// Starts the servers in the background unless running or starting.
+    /// The start survives the caller being cancelled.
+    pub fn begin(&self, urls: ModelUrls, ui: Arc<dyn Ui>, lang: Lang) -> StartRx {
+        let mut g = lock(&self.inner);
+        if let Some(s) = &g.servers {
+            return watch::channel(Some(Ok(s.urls()))).1;
+        }
+        if let Some(rx) = &g.starting {
+            return rx.clone();
+        }
+        let (tx, rx) = watch::channel(None);
+        g.starting = Some(rx.clone());
+        let epoch = g.epoch;
+        drop(g);
+        ui.emit(UiEvent::Status { key: "local_starting".into(), message: overlay::local_starting(lang).into() });
+        let inner = self.inner.clone();
+        let tier = self.tier.clone();
+        let models_dir = self.models_dir.clone();
+        std::thread::Builder::new()
+            .name("vtext-local-start".into())
+            .spawn(move || {
+                let tier = *tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()));
+                let t = Instant::now();
+                let started = start_servers(tier, &urls, &models_dir);
+                let mut g = lock(&inner);
+                let current = g.epoch == epoch;
+                let out = match started {
+                    Ok(s) if current => {
+                        let u = s.urls();
+                        g.servers = Some(s);
+                        Ok(u)
+                    }
+                    Ok(_) => Err("local models were stopped".to_string()),
+                    Err(e) => Err(e),
+                };
+                if current {
+                    g.starting = None;
+                }
+                drop(g);
+                match &out {
+                    Ok(_) => {
+                        eprintln!("vtext: local servers ready in {:.1}s ({tier:?})", t.elapsed().as_secs_f32());
+                        ui.emit(UiEvent::Status { key: "local_ready".into(), message: String::new() });
+                    }
+                    Err(e) => {
+                        eprintln!("vtext: local servers failed: {e}");
+                        ui.emit(UiEvent::Status { key: "local_failed".into(), message: e.clone() });
+                    }
+                }
+                let _ = tx.send(Some(out));
+            })
+            .expect("spawn local start thread");
+        rx
+    }
+
+    /// Server URLs, starting the servers first if needed (up to ~120 s).
+    pub async fn ensure(&self, urls: ModelUrls, ui: Arc<dyn Ui>, lang: Lang) -> Result<LocalUrls, String> {
+        let mut rx = self.begin(urls, ui, lang);
+        let v = rx.wait_for(|v| v.is_some()).await.map_err(|_| "local start aborted".to_string())?;
+        v.clone().unwrap_or_else(|| Err("local start aborted".into()))
+    }
+}
+
+// ---- backend ----
+
+pub struct AppBackend {
+    pub settings: Arc<RwLock<Settings>>,
+    pub creds: Arc<dyn Credentials + Send + Sync>,
+    pub local: Arc<LocalRuntime>,
+    pub openai_base: String,
+}
+
+impl AppBackend {
+    fn snapshot(&self) -> (Mode, ModelUrls) {
+        let s = self.settings.read().unwrap_or_else(|e| e.into_inner());
+        (s.mode, s.model_urls.clone())
+    }
+}
+
+#[async_trait]
+impl Backend for AppBackend {
+    fn lang(&self) -> Lang {
+        let s = self.settings.read().unwrap_or_else(|e| e.into_inner());
+        resolve_output_lang(&s.output_lang, ui_langid())
+    }
+
+    async fn clients(&self, ui: Arc<dyn Ui>) -> Result<Clients, String> {
+        let (mode, urls) = self.snapshot();
+        let lang = self.lang();
+        match mode {
+            Mode::Cloud => {
+                let creds = self.creds.clone();
+                let key = tokio::task::spawn_blocking(move || creds.get())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let Some(key) = key.filter(|k| !k.trim().is_empty()) else {
+                    return Err(overlay::no_api_key(lang).into());
+                };
+                Ok(Clients {
+                    asr: Arc::new(OpenAiAsr::new(&self.openai_base, key.clone(), CLOUD_ASR_MODEL)),
+                    llm: Arc::new(OpenAiChat::new(&self.openai_base, key, CLOUD_LLM_MODEL, CLOUD_REASONING)),
+                    cloud: true,
+                })
+            }
+            Mode::Local => {
+                let u = self.local.ensure(urls, ui, lang).await?;
+                Ok(Clients { asr: Arc::new(LlamaAsr::new(u.asr)), llm: Arc::new(LlamaChat::new(u.llm)), cloud: false })
+            }
+        }
+    }
+
+    fn warm_up(&self, ui: Arc<dyn Ui>) {
+        let (mode, urls) = self.snapshot();
+        if mode == Mode::Local {
+            let _ = self.local.begin(urls, ui, self.lang());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::hardware::Tier;
+    use crate::local::models::{ModelUrls, record_acceptance};
+
+    fn urls(dir: &std::path::Path) -> ModelUrls {
+        ModelUrls {
+            asr_gguf: dir.join("src-asr.gguf").to_string_lossy().into(),
+            asr_mmproj: dir.join("src-mm.gguf").to_string_lossy().into(),
+            llm_gguf_gpu: dir.join("src-gemma.gguf").to_string_lossy().into(),
+            llm_gguf_cpu: dir.join("src-qwen.gguf").to_string_lossy().into(),
+            server_dir: dir.join("bin").to_string_lossy().into(),
+        }
+    }
+
+    #[test]
+    fn download_requires_r2t2_license() {
+        let d = tempfile::tempdir().unwrap();
+        let models = d.path().join("models");
+        let u = urls(d.path());
+        let mut lic = None;
+        let e = download_plan(Tier::Gpu, &u, &models, &lic).unwrap_err();
+        assert_eq!(e, "license_not_accepted");
+        record_acceptance(&mut lic, "an old license text", 1);
+        assert_eq!(download_plan(Tier::Gpu, &u, &models, &lic).unwrap_err(), "license_not_accepted");
+        record_acceptance(&mut lic, R2T2_LICENSE_TEXT, 1);
+        let plan = download_plan(Tier::Gpu, &u, &models, &lic).unwrap();
+        let keys: Vec<&str> = plan.iter().map(|p| p.key).collect();
+        assert_eq!(keys, vec!["asr_gguf", "asr_mmproj", "llm_gguf"]);
+        // GPU tier fetches Gemma, CPU tier Qwen.
+        assert!(plan[2].url.contains("gemma"));
+        assert!(plan[2].dest.to_string_lossy().contains("gemma-4-E4B"));
+        let cpu = download_plan(Tier::Cpu, &u, &models, &lic).unwrap();
+        assert!(cpu[2].url.contains("qwen"));
+        assert!(cpu[2].dest.to_string_lossy().contains("Qwen3.5-2B"));
+    }
+
+    #[test]
+    fn download_plan_skips_present_files_and_needs_no_license_without_r2t2() {
+        let d = tempfile::tempdir().unwrap();
+        let models = d.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("r2t2-Q4_K_M.gguf"), b"x").unwrap();
+        std::fs::write(models.join("mmproj-r2t2-f16.gguf"), b"x").unwrap();
+        let plan = download_plan(Tier::Cpu, &urls(d.path()), &models, &None).unwrap();
+        let keys: Vec<&str> = plan.iter().map(|p| p.key).collect();
+        assert_eq!(keys, vec!["llm_gguf"]);
+    }
+
+    #[test]
+    fn model_set_prefers_downloads_then_local_sources() {
+        let d = tempfile::tempdir().unwrap();
+        let models = d.path().join("models");
+        let u = urls(d.path());
+        assert!(resolve_model_set(Tier::Gpu, &u, &models).is_err());
+        for f in ["src-asr.gguf", "src-mm.gguf", "src-gemma.gguf"] {
+            std::fs::write(d.path().join(f), b"x").unwrap();
+        }
+        std::fs::create_dir_all(d.path().join("bin")).unwrap();
+        std::fs::write(d.path().join("bin").join("llama-server.exe"), b"x").unwrap();
+        let set = resolve_model_set(Tier::Gpu, &u, &models).unwrap();
+        assert!(set.llm_gguf.ends_with("src-gemma.gguf"));
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("gemma-4-E4B-it-Q4_K_M.gguf"), b"x").unwrap();
+        let set = resolve_model_set(Tier::Gpu, &u, &models).unwrap();
+        assert_eq!(set.llm_gguf, models.join("gemma-4-E4B-it-Q4_K_M.gguf"));
+        // CPU tier needs Qwen, which is missing.
+        let e = resolve_model_set(Tier::Cpu, &u, &models).unwrap_err();
+        assert!(e.contains("llm_gguf"), "{e}");
+    }
+
+    #[test]
+    fn cloud_defaults() {
+        assert_eq!(CLOUD_ASR_MODEL, "gpt-4o-transcribe");
+        assert_eq!(CLOUD_LLM_MODEL, "gpt-6-luna");
+        assert_eq!(CLOUD_REASONING, "none");
+    }
+
+    #[tokio::test]
+    async fn validate_key_checks_models_endpoint() {
+        let mut srv = mockito::Server::new_async().await;
+        let ok = srv
+            .mock("GET", "/v1/models")
+            .match_header("authorization", "Bearer sk-good")
+            .with_status(200)
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+        let bad = srv
+            .mock("GET", "/v1/models")
+            .match_header("authorization", "Bearer sk-bad")
+            .with_status(401)
+            .with_body(r#"{"error":"bad key sk-bad"}"#)
+            .create_async()
+            .await;
+        assert_eq!(validate_key(&srv.url(), "sk-good").await, Ok(()));
+        let e = validate_key(&srv.url(), "sk-bad").await.unwrap_err();
+        assert_eq!(e, "invalid_key");
+        ok.assert_async().await;
+        bad.assert_async().await;
+        let e = validate_key("http://127.0.0.1:9", "sk-secret-123").await.unwrap_err();
+        assert!(e.starts_with("network"), "{e}");
+        assert!(!e.contains("sk-secret-123"), "{e}");
+    }
+}

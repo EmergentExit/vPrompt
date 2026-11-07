@@ -1,1 +1,404 @@
-//! overlay module (placeholder).
+//! Overlay IPC: event payloads sent to the UI, the copied text, window placement.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use vtext_core::check::output::{RefSource, StructOut};
+use vtext_core::pipeline::PipelineEvent;
+use vtext_core::prompt::lang::Lang;
+
+pub const OVERLAY_LABEL: &str = "overlay";
+pub const SETTINGS_LABEL: &str = "settings";
+/// Gap between the overlay and the bottom of the work area (logical px).
+const BOTTOM_MARGIN: f64 = 48.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Version {
+    Structured,
+    Clean,
+}
+
+impl Version {
+    pub fn parse(s: &str) -> Option<Version> {
+        match s {
+            "structured" => Some(Version::Structured),
+            "clean" => Some(Version::Clean),
+            _ => None,
+        }
+    }
+}
+
+/// Overlay state as seen by the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// Hidden / nothing in progress.
+    Idle,
+    /// Hotkey held, recording.
+    Listening,
+    /// Released: transcribing / cleaning up / showing results.
+    Processing,
+}
+
+impl Phase {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Idle => "idle",
+            Phase::Listening => "listening",
+            Phase::Processing => "processing",
+        }
+    }
+}
+
+/// The session the utterance is attached to (`id` None: no session found).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionInfo {
+    pub id: Option<String>,
+    /// "claude" | "codex".
+    pub agent: Option<String>,
+    pub label: String,
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DownloadProgress {
+    /// "progress" | "done" | "failed".
+    pub state: &'static str,
+    /// "asr_gguf" | "asr_mmproj" | "llm_gguf" ("" for the overall done/failed event).
+    pub file: String,
+    pub done: u64,
+    pub total: u64,
+    pub message: String,
+}
+
+/// Everything the backend tells the UI. `name()` is the Tauri event name.
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+    Phase(Phase),
+    Listening { level: f32 },
+    Session(SessionInfo),
+    Pipeline(PipelineEvent),
+    /// Long-running backend state, e.g. local models starting.
+    Status { key: String, message: String },
+    Copied { version: Version },
+    Error { message: String },
+    Download(DownloadProgress),
+    Hooks { installed: bool, message: String },
+}
+
+pub fn pipeline_kind(e: &PipelineEvent) -> &'static str {
+    match e {
+        PipelineEvent::Transcript(_) => "Transcript",
+        PipelineEvent::CleanPartial(_) => "CleanPartial",
+        PipelineEvent::CleanDone(_) => "CleanDone",
+        PipelineEvent::StructuredPartial(_) => "StructuredPartial",
+        PipelineEvent::Done(_) => "Done",
+        PipelineEvent::Failed(_) => "Failed",
+    }
+}
+
+fn source_str(s: RefSource) -> &'static str {
+    match s {
+        RefSource::Agent => "agent",
+        RefSource::Terminal => "terminal",
+        RefSource::Git => "git",
+    }
+}
+
+pub fn struct_out_json(o: &StructOut) -> Value {
+    json!({
+        "clean": o.clean,
+        "structured": o.structured,
+        "template": o.template,
+        "refs": o.refs.iter().map(|r| json!({"source": source_str(r.source), "text": r.text})).collect::<Vec<_>>(),
+        "fallback": o.fallback.map(|f| f.as_str()),
+        "additions": o.additions,
+        "drops": o.drops,
+    })
+}
+
+fn pipeline_json(e: &PipelineEvent) -> Value {
+    let kind = pipeline_kind(e);
+    match e {
+        PipelineEvent::Transcript(t)
+        | PipelineEvent::CleanPartial(t)
+        | PipelineEvent::CleanDone(t)
+        | PipelineEvent::StructuredPartial(t) => json!({"kind": kind, "text": t}),
+        PipelineEvent::Done(o) => json!({"kind": kind, "out": struct_out_json(o)}),
+        PipelineEvent::Failed(m) => json!({"kind": kind, "message": m}),
+    }
+}
+
+impl UiEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            UiEvent::Phase(_) => "phase",
+            UiEvent::Listening { .. } => "listening",
+            UiEvent::Session(_) => "session",
+            UiEvent::Pipeline(_) => "pipeline",
+            UiEvent::Status { .. } => "status",
+            UiEvent::Copied { .. } => "copied",
+            UiEvent::Error { .. } => "error",
+            UiEvent::Download(_) => "download",
+            UiEvent::Hooks { .. } => "hooks",
+        }
+    }
+
+    pub fn payload(&self) -> Value {
+        match self {
+            UiEvent::Phase(p) => json!({"phase": p}),
+            UiEvent::Listening { level } => json!({"level": level}),
+            UiEvent::Session(s) => json!(s),
+            UiEvent::Pipeline(e) => pipeline_json(e),
+            UiEvent::Status { key, message } => json!({"key": key, "message": message}),
+            UiEvent::Copied { version } => json!({"version": version}),
+            UiEvent::Error { message } => json!({"message": message}),
+            UiEvent::Download(d) => json!(d),
+            UiEvent::Hooks { installed, message } => json!({"installed": installed, "message": message}),
+        }
+    }
+}
+
+// ---- copied text ----
+
+fn ref_prefix(s: RefSource, lang: Lang) -> &'static str {
+    match (lang, s) {
+        (Lang::Zh, RefSource::Agent) => "（来自 Agent 上一轮回复）",
+        (Lang::Zh, RefSource::Terminal) => "（来自终端）",
+        (Lang::Zh, RefSource::Git) => "（来自 git 改动）",
+        (Lang::En, RefSource::Agent) => "(from the agent's last reply) ",
+        (Lang::En, RefSource::Terminal) => "(from the terminal) ",
+        (Lang::En, RefSource::Git) => "(from git changes) ",
+    }
+}
+
+/// Text that goes to the clipboard. The structured version gets a separate
+/// `上下文` / `Context` section listing the quoted context (with its source)
+/// when there are refs; the clean version never does.
+pub fn copy_text(o: &StructOut, v: Version, lang: Lang) -> String {
+    match v {
+        Version::Clean => o.clean.clone(),
+        Version::Structured => {
+            if o.refs.is_empty() {
+                return o.structured.clone();
+            }
+            let heading = match lang {
+                Lang::Zh => "## 上下文",
+                Lang::En => "## Context",
+            };
+            let lines: Vec<String> =
+                o.refs.iter().map(|r| format!("- {}{}", ref_prefix(r.source, lang), r.text)).collect();
+            format!("{}\n\n{heading}\n{}", o.structured.trim_end(), lines.join("\n"))
+        }
+    }
+}
+
+// ---- user-facing messages (zh / en) ----
+
+pub fn copy_failed(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "复制失败",
+        Lang::En => "Copy failed",
+    }
+}
+
+pub fn mic_unavailable(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "麦克风不可用",
+        Lang::En => "Microphone unavailable",
+    }
+}
+
+pub fn no_api_key(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "还没有设置 OpenAI API Key",
+        Lang::En => "No OpenAI API key set",
+    }
+}
+
+pub fn local_starting(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "正在启动本地模型…",
+        Lang::En => "Starting local models…",
+    }
+}
+
+// ---- window placement ----
+
+/// Top-left corner that puts a `win` (w, h) window at the bottom center of
+/// `area` (x, y, w, h), `margin` above its bottom edge. All physical px.
+pub fn bottom_center(area: (i32, i32, u32, u32), win: (u32, u32), margin: i32) -> (i32, i32) {
+    let (ax, ay, aw, ah) = area;
+    let x = ax + (aw as i32 - win.0 as i32) / 2;
+    let y = ay + ah as i32 - win.1 as i32 - margin;
+    (x, y)
+}
+
+/// Shows the overlay at the bottom center of the monitor under the cursor.
+/// `focus = false` keeps the current foreground window focused (listening:
+/// the terminal is still being read); `true` takes focus so Enter/Esc work.
+pub fn show_overlay<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: bool) {
+    use tauri::Manager;
+    let Some(w) = app.get_webview_window(OVERLAY_LABEL) else { return };
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    if let (Some(m), Ok(size)) = (monitor, w.outer_size()) {
+        let a = m.work_area();
+        let margin = (BOTTOM_MARGIN * m.scale_factor()) as i32;
+        let (x, y) = bottom_center((a.position.x, a.position.y, a.size.width, a.size.height), (size.width, size.height), margin);
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    let _ = w.set_focusable(focus);
+    let _ = w.set_always_on_top(true);
+    let _ = w.show();
+    if focus {
+        let _ = w.set_focus();
+    }
+}
+
+pub fn hide_overlay<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window(OVERLAY_LABEL) {
+        let _ = w.hide();
+    }
+}
+
+/// Shows and focuses the settings / onboarding window.
+pub fn show_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vtext_core::check::output::{Ref, RefSource, StructOut};
+    use vtext_core::pipeline::PipelineEvent;
+    use vtext_core::prompt::lang::Lang;
+
+    fn out(refs: Vec<Ref>) -> StructOut {
+        StructOut {
+            clean: "用方案 2 改一下锁".into(),
+            structured: "## 任务\n用方案 2 改一下锁".into(),
+            template: "task".into(),
+            refs,
+            fallback: None,
+            additions: vec![],
+            drops: vec![],
+        }
+    }
+
+    fn agent_ref() -> Ref {
+        Ref { source: RefSource::Agent, text: "方案 2：用 channel 代替 Mutex".into() }
+    }
+
+    #[test]
+    fn structured_copy_appends_context_section() {
+        let o = out(vec![agent_ref()]);
+        let zh = copy_text(&o, Version::Structured, Lang::Zh);
+        assert!(zh.starts_with("## 任务\n用方案 2 改一下锁"), "{zh}");
+        assert!(
+            zh.ends_with("\n\n## 上下文\n- （来自 Agent 上一轮回复）方案 2：用 channel 代替 Mutex"),
+            "{zh}"
+        );
+        let en = copy_text(&o, Version::Structured, Lang::En);
+        assert!(
+            en.ends_with("\n\n## Context\n- (from the agent's last reply) 方案 2：用 channel 代替 Mutex"),
+            "{en}"
+        );
+
+        let o = out(vec![
+            agent_ref(),
+            Ref { source: RefSource::Terminal, text: "KeyError: 'A_轮次'".into() },
+            Ref { source: RefSource::Git, text: "changed files: src/lib.rs".into() },
+        ]);
+        let zh = copy_text(&o, Version::Structured, Lang::Zh);
+        assert!(
+            zh.ends_with(
+                "## 上下文\n- （来自 Agent 上一轮回复）方案 2：用 channel 代替 Mutex\n- （来自终端）KeyError: 'A_轮次'\n- （来自 git 改动）changed files: src/lib.rs"
+            ),
+            "{zh}"
+        );
+        let en = copy_text(&o, Version::Structured, Lang::En);
+        assert!(en.contains("\n- (from the terminal) KeyError: 'A_轮次'\n- (from git changes) changed files: src/lib.rs"), "{en}");
+
+        // No refs: structured text unchanged.
+        let o = out(vec![]);
+        assert_eq!(copy_text(&o, Version::Structured, Lang::Zh), "## 任务\n用方案 2 改一下锁");
+    }
+
+    #[test]
+    fn clean_copy_has_no_context() {
+        let o = out(vec![agent_ref()]);
+        assert_eq!(copy_text(&o, Version::Clean, Lang::Zh), "用方案 2 改一下锁");
+        assert_eq!(copy_text(&o, Version::Clean, Lang::En), "用方案 2 改一下锁");
+    }
+
+    #[test]
+    fn version_parse() {
+        assert_eq!(Version::parse("structured"), Some(Version::Structured));
+        assert_eq!(Version::parse("clean"), Some(Version::Clean));
+        assert_eq!(Version::parse("other"), None);
+    }
+
+    #[test]
+    fn event_names_and_payloads() {
+        let e = UiEvent::Listening { level: 0.5 };
+        assert_eq!(e.name(), "listening");
+        assert_eq!(e.payload(), serde_json::json!({"level": 0.5}));
+
+        let e = UiEvent::Pipeline(PipelineEvent::CleanPartial("ab".into()));
+        assert_eq!(e.name(), "pipeline");
+        assert_eq!(e.payload(), serde_json::json!({"kind": "CleanPartial", "text": "ab"}));
+
+        let e = UiEvent::Pipeline(PipelineEvent::Failed("boom".into()));
+        assert_eq!(e.payload(), serde_json::json!({"kind": "Failed", "message": "boom"}));
+
+        let e = UiEvent::Pipeline(PipelineEvent::Done(out(vec![agent_ref()])));
+        let p = e.payload();
+        assert_eq!(p["kind"], "Done");
+        assert_eq!(p["out"]["clean"], "用方案 2 改一下锁");
+        assert_eq!(p["out"]["template"], "task");
+        assert_eq!(p["out"]["fallback"], serde_json::Value::Null);
+        assert_eq!(p["out"]["refs"][0], serde_json::json!({"source": "agent", "text": "方案 2：用 channel 代替 Mutex"}));
+
+        let e = UiEvent::Session(SessionInfo {
+            id: Some("s1".into()),
+            agent: Some("claude".into()),
+            label: "vtext 修复".into(),
+            cwd: Some(r"E:\p".into()),
+        });
+        assert_eq!(e.name(), "session");
+        assert_eq!(e.payload()["label"], "vtext 修复");
+        assert_eq!(e.payload()["agent"], "claude");
+
+        assert_eq!(UiEvent::Phase(Phase::Processing).payload(), serde_json::json!({"phase": "processing"}));
+        assert_eq!(UiEvent::Copied { version: Version::Clean }.payload(), serde_json::json!({"version": "clean"}));
+        assert_eq!(UiEvent::Copied { version: Version::Clean }.name(), "copied");
+        assert_eq!(UiEvent::Error { message: "复制失败".into() }.payload(), serde_json::json!({"message": "复制失败"}));
+    }
+
+    #[test]
+    fn ui_messages_follow_lang() {
+        assert_eq!(copy_failed(Lang::Zh), "复制失败");
+        assert_eq!(copy_failed(Lang::En), "Copy failed");
+    }
+
+    #[test]
+    fn overlay_bottom_center() {
+        // Work area 1920x1040 at (0,0); window 640x300; margin 48.
+        let (x, y) = bottom_center((0, 0, 1920, 1040), (640, 300), 48);
+        assert_eq!((x, y), (640, 1040 - 300 - 48));
+        // Second monitor to the left at negative x.
+        let (x, _) = bottom_center((-1280, 0, 1280, 1024), (640, 300), 48);
+        assert_eq!(x, -1280 + 320);
+    }
+}

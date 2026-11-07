@@ -1,0 +1,1060 @@
+//! Hold-to-talk controller: press/release/choose/cancel state machine with injected
+//! recorder, context source, backend, UI and clock (so it runs without hardware).
+//!
+//! Every utterance gets a sequence number (`seq`). A new press bumps it and aborts the
+//! running utterance task; anything still running for an older sequence number is
+//! ignored (its UI events are dropped).
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use async_trait::async_trait;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use vtext_core::check::output::StructOut;
+use vtext_core::client::chat_stream::ChatStream;
+use vtext_core::client::openai_asr::Asr;
+use vtext_core::context::current::{SessionRef, pick_current};
+use vtext_core::pipeline::{self, CapturedContext, PipelineEvent, Utterance};
+use vtext_core::prompt::lang::Lang;
+
+use crate::audio_proc::{TARGET_RATE, encode_wav, to_mono_16k, too_short, trim_silence};
+use crate::overlay::{self, Phase, SessionInfo, UiEvent, Version, copy_text};
+use crate::platform::{Captured, Clipboard, Focus, WindowHandle};
+
+/// Presses shorter than this are ignored (no API call).
+pub const MIN_HOLD: Duration = Duration::from_millis(300);
+/// Holding longer than this stops the recording as if released (caps memory).
+pub const MAX_HOLD: Duration = Duration::from_secs(180);
+/// After release, wait at most this long for the context capture.
+pub const CONTEXT_GRACE: Duration = Duration::from_millis(300);
+/// A manual session pick waits longer for its context (the user asked for it).
+pub const PICK_CONTEXT_WAIT: Duration = Duration::from_secs(5);
+/// The overlay stays up this long after "copied".
+pub const HIDE_AFTER_COPY: Duration = Duration::from_millis(600);
+
+// ---- injected dependencies ----
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+    fn wall(&self) -> SystemTime;
+}
+
+pub struct SystemClock;
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// Recorder seen from the controller (Send + Sync; the real one proxies to a
+/// dedicated thread that owns the non-Send cpal stream).
+pub trait AudioSource: Send + Sync {
+    fn start(&self) -> Result<(), String>;
+    fn stop(&self) -> Result<Captured, String>;
+    fn level(&self) -> f32;
+}
+
+/// Blocking context readers; called on a blocking thread while the user speaks.
+pub trait ContextSource: Send + Sync {
+    /// Foreground terminal text ("" when none). Read first, while it is still in front.
+    fn terminal_text(&self) -> String;
+    fn sessions(&self, now: SystemTime) -> Vec<SessionRef>;
+    /// Session transcript, git, project vocab. None when there is nothing at all.
+    fn read(&self, session: Option<&SessionRef>, terminal: &str) -> Option<CapturedContext>;
+}
+
+pub struct Clients {
+    pub asr: Arc<dyn Asr>,
+    pub llm: Arc<dyn ChatStream>,
+    /// True when audio and text leave the machine (context gets redacted).
+    pub cloud: bool,
+}
+
+#[async_trait]
+pub trait Backend: Send + Sync {
+    /// Output language for the next utterance.
+    fn lang(&self) -> Lang;
+    /// Clients for the current mode. May start local servers (reports status on `ui`).
+    async fn clients(&self, ui: Arc<dyn Ui>) -> Result<Clients, String>;
+    /// Called on press: lets a backend start slow resources early. Must not block.
+    fn warm_up(&self, _ui: Arc<dyn Ui>) {}
+}
+
+pub trait Ui: Send + Sync {
+    fn emit(&self, ev: UiEvent);
+    fn show_overlay(&self, focus: bool);
+    fn hide_overlay(&self);
+}
+
+pub struct Deps {
+    pub recorder: Arc<dyn AudioSource>,
+    pub context: Arc<dyn ContextSource>,
+    pub backend: Arc<dyn Backend>,
+    pub ui: Arc<dyn Ui>,
+    pub clock: Arc<dyn Clock>,
+    pub clipboard: Arc<dyn Clipboard + Send + Sync>,
+    pub focus: Arc<dyn Focus + Send + Sync>,
+}
+
+// ---- state ----
+
+struct Capture {
+    context: Option<CapturedContext>,
+}
+
+type CaptureRx = watch::Receiver<Option<Arc<Capture>>>;
+
+#[derive(Default)]
+struct Results {
+    transcript: String,
+    clean: String,
+    done: Option<StructOut>,
+}
+
+struct State {
+    seq: u64,
+    phase: Phase,
+    pressed_at: Instant,
+    /// Foreground window at press; focus goes back there after copy / cancel.
+    focus: WindowHandle,
+    /// True once the overlay has taken focus.
+    focus_taken: bool,
+    capture: Option<CaptureRx>,
+    task: Option<JoinHandle<()>>,
+    /// Last utterance audio (re-run on a session pick).
+    audio: Option<Arc<Vec<u8>>>,
+    lang: Lang,
+    results: Results,
+    manual: Option<(String, SystemTime)>,
+}
+
+pub struct Controller {
+    d: Deps,
+    rt: tokio::runtime::Handle,
+    /// Serializes press / release / choose / cancel / pick.
+    ops: Mutex<()>,
+    st: Mutex<State>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn session_info(s: Option<&SessionRef>) -> SessionInfo {
+    match s {
+        Some(s) => SessionInfo {
+            id: Some(s.session_id.clone()),
+            agent: Some(s.agent.clone()),
+            label: s.label.clone(),
+            cwd: Some(s.cwd.clone()),
+        },
+        None => SessionInfo { id: None, agent: None, label: String::new(), cwd: None },
+    }
+}
+
+/// Captured audio -> 16 kHz mono WAV with silence trimmed; None when too short.
+fn prepare(c: &Captured) -> Option<Vec<u8>> {
+    let mono = to_mono_16k(c);
+    if too_short(&mono, TARGET_RATE) {
+        return None;
+    }
+    Some(encode_wav(trim_silence(&mono, TARGET_RATE), TARGET_RATE))
+}
+
+impl Controller {
+    pub fn new(d: Deps, rt: tokio::runtime::Handle) -> Arc<Self> {
+        let now = d.clock.now();
+        Arc::new(Self {
+            d,
+            rt,
+            ops: Mutex::new(()),
+            st: Mutex::new(State {
+                seq: 0,
+                phase: Phase::Idle,
+                pressed_at: now,
+                focus: WindowHandle::default(),
+                focus_taken: false,
+                capture: None,
+                task: None,
+                audio: None,
+                lang: Lang::Zh,
+                results: Results::default(),
+                manual: None,
+            }),
+        })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn phase(&self) -> Phase {
+        lock(&self.st).phase
+    }
+
+    /// Final result of the current utterance, if it finished.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn last_result(&self) -> Option<StructOut> {
+        lock(&self.st).results.done.clone()
+    }
+
+    /// Recent sessions and the id of the current one (manual pick honoured).
+    pub fn sessions(&self) -> (Vec<SessionRef>, Option<String>) {
+        let now = self.d.clock.wall();
+        let list = self.d.context.sessions(now);
+        let manual = lock(&self.st).manual.clone();
+        let current = pick_current(&list, manual, now).map(|s| s.session_id);
+        (list, current)
+    }
+
+    fn emit_if(&self, seq: u64, ev: UiEvent) {
+        let st = lock(&self.st);
+        if st.seq == seq {
+            self.d.ui.emit(ev);
+        }
+    }
+
+    /// Back to idle (overlay hidden) if `seq` is still current.
+    fn to_idle(&self, seq: u64) {
+        let mut st = lock(&self.st);
+        if st.seq != seq || st.phase == Phase::Idle {
+            return;
+        }
+        st.phase = Phase::Idle;
+        if let Some(t) = st.task.take() {
+            t.abort();
+        }
+        self.d.ui.emit(UiEvent::Phase(Phase::Idle));
+        self.d.ui.hide_overlay();
+    }
+
+    /// Hotkey down.
+    pub fn press(self: &Arc<Self>) {
+        let _op = lock(&self.ops);
+        let (seq, manual) = {
+            let mut st = lock(&self.st);
+            if st.phase == Phase::Listening {
+                return; // key repeat
+            }
+            if let Some(t) = st.task.take() {
+                t.abort(); // cancel the running utterance
+            }
+            st.seq += 1;
+            st.phase = Phase::Listening;
+            st.pressed_at = self.d.clock.now();
+            st.focus = self.d.focus.foreground();
+            st.focus_taken = false;
+            st.results = Results::default();
+            st.audio = None;
+            st.capture = None;
+            (st.seq, st.manual.clone())
+        };
+        self.d.ui.emit(UiEvent::Phase(Phase::Listening));
+        // Capture first: it reads the terminal while it is still the foreground window.
+        let rx = self.spawn_capture(seq, manual);
+        lock(&self.st).capture = Some(rx);
+        if let Err(e) = self.d.recorder.start() {
+            eprintln!("vtext: recorder start failed: {e}");
+            let lang = self.d.backend.lang();
+            self.d.ui.emit(UiEvent::Error { message: overlay::mic_unavailable(lang).into() });
+            self.to_idle(seq);
+            return;
+        }
+        self.d.backend.warm_up(self.d.ui.clone());
+        self.d.ui.show_overlay(false);
+    }
+
+    /// Hotkey up (also called by `tick` after MAX_HOLD).
+    pub fn release(self: &Arc<Self>) {
+        let _op = lock(&self.ops);
+        let (seq, held) = {
+            let mut st = lock(&self.st);
+            if st.phase != Phase::Listening {
+                return;
+            }
+            st.phase = Phase::Processing;
+            (st.seq, self.d.clock.now().saturating_duration_since(st.pressed_at))
+        };
+        let released = tokio::time::Instant::now();
+        let wav = match self.d.recorder.stop() {
+            Ok(c) if held >= MIN_HOLD => prepare(&c),
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!("vtext: recorder stop failed: {e}");
+                None
+            }
+        };
+        let Some(wav) = wav else {
+            self.to_idle(seq);
+            return;
+        };
+        let lang = self.d.backend.lang();
+        let wav = Arc::new(wav);
+        let capture = {
+            let mut st = lock(&self.st);
+            st.audio = Some(wav.clone());
+            st.lang = lang;
+            st.focus_taken = true;
+            st.capture.clone()
+        };
+        self.d.ui.emit(UiEvent::Phase(Phase::Processing));
+        self.d.ui.show_overlay(true);
+        self.start_utterance(seq, wav, lang, capture, released + CONTEXT_GRACE);
+    }
+
+    /// Called every ~50 ms: level meter while listening, auto-stop after MAX_HOLD.
+    pub fn tick(self: &Arc<Self>) {
+        let (seq, held) = {
+            let st = lock(&self.st);
+            if st.phase != Phase::Listening {
+                return;
+            }
+            (st.seq, self.d.clock.now().saturating_duration_since(st.pressed_at))
+        };
+        if held >= MAX_HOLD {
+            self.release();
+            return;
+        }
+        self.emit_if(seq, UiEvent::Listening { level: self.d.recorder.level() });
+    }
+
+    /// Copy the chosen version, restore focus, report, hide after 600 ms.
+    pub fn choose(self: &Arc<Self>, v: Version) -> Result<(), String> {
+        let _op = lock(&self.ops);
+        let (seq, text, focus, lang) = {
+            let st = lock(&self.st);
+            if st.phase != Phase::Processing {
+                return Err("nothing to copy".into());
+            }
+            let text = match &st.results.done {
+                Some(o) => copy_text(o, v, st.lang),
+                // Not finished yet: the clean text so far (or the transcript).
+                None if !st.results.clean.is_empty() => st.results.clean.clone(),
+                None if !st.results.transcript.is_empty() => st.results.transcript.clone(),
+                None => return Err("nothing to copy yet".into()),
+            };
+            (st.seq, text, st.focus, st.lang)
+        };
+        if let Err(e) = self.d.clipboard.set_text(&text) {
+            eprintln!("vtext: {e}");
+            let msg = overlay::copy_failed(lang);
+            self.d.ui.emit(UiEvent::Error { message: msg.into() });
+            return Err(msg.into());
+        }
+        if let Some(t) = lock(&self.st).task.take() {
+            t.abort();
+        }
+        self.d.focus.restore(focus);
+        self.d.ui.emit(UiEvent::Copied { version: v });
+        let me = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(HIDE_AFTER_COPY).await;
+            me.to_idle(seq);
+        });
+        Ok(())
+    }
+
+    /// Esc / give up: stop everything, hide, give focus back.
+    pub fn cancel(self: &Arc<Self>) {
+        let _op = lock(&self.ops);
+        let (seq, phase, focus, taken) = {
+            let st = lock(&self.st);
+            (st.seq, st.phase, st.focus, st.focus_taken)
+        };
+        match phase {
+            Phase::Idle => return,
+            Phase::Listening => {
+                let _ = self.d.recorder.stop();
+            }
+            Phase::Processing => {}
+        }
+        self.to_idle(seq);
+        if taken {
+            self.d.focus.restore(focus);
+        }
+    }
+
+    /// Manual session pick (wins for 10 minutes). If an utterance is on screen,
+    /// re-run it on the same audio with that session's context.
+    pub fn pick_session(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let _op = lock(&self.ops);
+        let now = self.d.clock.wall();
+        if !self.d.context.sessions(now).iter().any(|s| s.session_id == id) {
+            return Err(format!("unknown session {id}"));
+        }
+        let manual = Some((id.to_string(), now));
+        let mut st = lock(&self.st);
+        st.manual = manual.clone();
+        let phase = st.phase;
+        match phase {
+            Phase::Idle => Ok(()),
+            Phase::Listening => {
+                let seq = st.seq;
+                drop(st);
+                let rx = self.spawn_capture(seq, manual);
+                lock(&self.st).capture = Some(rx);
+                Ok(())
+            }
+            Phase::Processing => {
+                let Some(wav) = st.audio.clone() else { return Ok(()) };
+                if let Some(t) = st.task.take() {
+                    t.abort();
+                }
+                st.seq += 1;
+                st.results = Results::default();
+                let (seq, lang) = (st.seq, st.lang);
+                // Tells the UI to clear the shown result.
+                self.d.ui.emit(UiEvent::Phase(Phase::Processing));
+                drop(st);
+                let rx = self.spawn_capture(seq, manual);
+                lock(&self.st).capture = Some(rx.clone());
+                let deadline = tokio::time::Instant::now() + PICK_CONTEXT_WAIT;
+                self.start_utterance(seq, wav, lang, Some(rx), deadline);
+                Ok(())
+            }
+        }
+    }
+
+    fn spawn_capture(self: &Arc<Self>, seq: u64, manual: Option<(String, SystemTime)>) -> CaptureRx {
+        let (tx, rx) = watch::channel(None);
+        let me = self.clone();
+        self.rt.spawn_blocking(move || {
+            let terminal = me.d.context.terminal_text();
+            let now = me.d.clock.wall();
+            let sessions = me.d.context.sessions(now);
+            let current = pick_current(&sessions, manual, now);
+            me.emit_if(seq, UiEvent::Session(session_info(current.as_ref())));
+            let context = me.d.context.read(current.as_ref(), &terminal);
+            let _ = tx.send(Some(Arc::new(Capture { context })));
+        });
+        rx
+    }
+
+    fn start_utterance(
+        self: &Arc<Self>,
+        seq: u64,
+        wav: Arc<Vec<u8>>,
+        lang: Lang,
+        capture: Option<CaptureRx>,
+        ctx_deadline: tokio::time::Instant,
+    ) {
+        let me = self.clone();
+        let h = self.rt.spawn(async move { me.run_utterance(seq, wav, lang, capture, ctx_deadline).await });
+        let mut st = lock(&self.st);
+        if st.seq == seq {
+            st.task = Some(h);
+        } else {
+            h.abort();
+        }
+    }
+
+    async fn run_utterance(
+        self: Arc<Self>,
+        seq: u64,
+        wav: Arc<Vec<u8>>,
+        lang: Lang,
+        capture: Option<CaptureRx>,
+        ctx_deadline: tokio::time::Instant,
+    ) {
+        let context = match capture {
+            Some(mut rx) => {
+                let ready = tokio::time::timeout_at(ctx_deadline, rx.wait_for(|c| c.is_some()))
+                    .await
+                    .map(|r| r.is_ok())
+                    .unwrap_or(false);
+                if ready { rx.borrow().as_ref().and_then(|c| c.context.clone()) } else { None }
+            }
+            None => None,
+        };
+        let clients = match self.d.backend.clients(self.d.ui.clone()).await {
+            Ok(c) => c,
+            Err(e) => {
+                self.emit_if(seq, UiEvent::Pipeline(PipelineEvent::Failed(e)));
+                return;
+            }
+        };
+        let u = Utterance { wav: wav.as_ref().clone(), context, lang, cloud: clients.cloud };
+        let (tx, mut rx) = mpsc::channel(64);
+        let run = pipeline::run(u, clients.asr.as_ref(), clients.llm.as_ref(), tx);
+        let me = &self;
+        let forward = async move {
+            while let Some(ev) = rx.recv().await {
+                if !me.record(seq, ev) {
+                    break; // superseded: dropping rx stops the pipeline
+                }
+            }
+        };
+        tokio::join!(run, forward);
+    }
+
+    /// Store and forward a pipeline event; false when `seq` is stale.
+    fn record(&self, seq: u64, ev: PipelineEvent) -> bool {
+        let mut st = lock(&self.st);
+        if st.seq != seq {
+            return false;
+        }
+        match &ev {
+            PipelineEvent::Transcript(t) => st.results.transcript = t.clone(),
+            PipelineEvent::CleanPartial(t) | PipelineEvent::CleanDone(t) => st.results.clean = t.clone(),
+            PipelineEvent::Done(o) => st.results.done = Some(o.clone()),
+            PipelineEvent::StructuredPartial(_) | PipelineEvent::Failed(_) => {}
+        }
+        self.d.ui.emit(UiEvent::Pipeline(ev));
+        true
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant, SystemTime};
+
+    use async_trait::async_trait;
+    use futures::stream::{BoxStream, StreamExt};
+    use serde_json::Value;
+    use vtext_core::client::chat_stream::ChatStream;
+    use vtext_core::client::openai_asr::Asr;
+    use vtext_core::context::current::SessionRef;
+    use vtext_core::pipeline::{CapturedContext, PipelineEvent};
+    use vtext_core::prompt::lang::Lang;
+    use vtext_core::prompt::struct_prompt::ChatMessage;
+
+    use crate::overlay::{Phase, UiEvent, Version, copy_text};
+    use crate::platform::{Captured, Clipboard, Focus, PlatformError, WindowHandle};
+
+    // ---- fakes ----
+
+    pub struct FakeClock {
+        base: Instant,
+        wall: SystemTime,
+        off: Mutex<Duration>,
+    }
+    impl FakeClock {
+        pub fn new() -> Arc<Self> {
+            Arc::new(Self { base: Instant::now(), wall: SystemTime::now(), off: Mutex::new(Duration::ZERO) })
+        }
+        pub fn advance(&self, d: Duration) {
+            *self.off.lock().unwrap() += d;
+        }
+    }
+    impl Clock for FakeClock {
+        fn now(&self) -> Instant {
+            self.base + *self.off.lock().unwrap()
+        }
+        fn wall(&self) -> SystemTime {
+            self.wall + *self.off.lock().unwrap()
+        }
+    }
+
+    #[derive(Default)]
+    pub struct FakeRec {
+        pub started: AtomicUsize,
+        pub stopped: AtomicUsize,
+        pub samples: Mutex<Vec<f32>>,
+        pub fail_start: AtomicBool,
+    }
+    impl AudioSource for FakeRec {
+        fn start(&self) -> Result<(), String> {
+            if self.fail_start.load(Ordering::SeqCst) {
+                return Err("no input device".into());
+            }
+            self.started.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn stop(&self) -> Result<Captured, String> {
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+            Ok(Captured { samples: self.samples.lock().unwrap().clone(), rate: 16_000, channels: 1 })
+        }
+        fn level(&self) -> f32 {
+            0.25
+        }
+    }
+
+    pub fn speech(secs: f32) -> Vec<f32> {
+        (0..(16_000.0 * secs) as usize)
+            .map(|i| 0.4 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 16_000.0).sin())
+            .collect()
+    }
+
+    pub fn session(id: &str, label: &str) -> SessionRef {
+        SessionRef {
+            agent: "claude".into(),
+            session_id: id.into(),
+            transcript_path: String::new(),
+            cwd: r"E:\nowhere".into(),
+            last_user_ts: SystemTime::now(),
+            label: label.into(),
+        }
+    }
+
+    pub struct FakeCtx {
+        pub sessions: Vec<SessionRef>,
+        pub read_delay: Duration,
+        pub reads: Mutex<Vec<Option<String>>>,
+    }
+    impl FakeCtx {
+        pub fn new(sessions: Vec<SessionRef>) -> Arc<Self> {
+            Arc::new(Self { sessions, read_delay: Duration::ZERO, reads: Mutex::new(vec![]) })
+        }
+    }
+    impl ContextSource for FakeCtx {
+        fn terminal_text(&self) -> String {
+            String::new()
+        }
+        fn sessions(&self, _now: SystemTime) -> Vec<SessionRef> {
+            self.sessions.clone()
+        }
+        fn read(&self, s: Option<&SessionRef>, terminal: &str) -> Option<CapturedContext> {
+            std::thread::sleep(self.read_delay);
+            self.reads.lock().unwrap().push(s.map(|s| s.session_id.clone()));
+            let s = s?;
+            Some(CapturedContext {
+                terminal: terminal.to_string(),
+                project_vocab: vec!["HotwordMatcher".into()],
+                label: s.label.clone(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[derive(Default)]
+    pub struct FakeUi {
+        pub events: Mutex<Vec<UiEvent>>,
+        pub shows: Mutex<Vec<bool>>,
+        pub hides: AtomicUsize,
+    }
+    impl FakeUi {
+        pub fn names(&self) -> Vec<String> {
+            self.events.lock().unwrap().iter().map(describe).collect()
+        }
+        pub fn has_done(&self) -> bool {
+            self.events.lock().unwrap().iter().any(|e| matches!(e, UiEvent::Pipeline(PipelineEvent::Done(_))))
+        }
+        pub fn done_count(&self) -> usize {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, UiEvent::Pipeline(PipelineEvent::Done(_))))
+                .count()
+        }
+    }
+    /// Short description of an event, e.g. "phase:listening", "pipeline:Done".
+    pub fn describe(e: &UiEvent) -> String {
+        match e {
+            UiEvent::Phase(p) => format!("phase:{}", p.as_str()),
+            UiEvent::Pipeline(p) => format!("pipeline:{}", crate::overlay::pipeline_kind(p)),
+            other => other.name().to_string(),
+        }
+    }
+    impl Ui for FakeUi {
+        fn emit(&self, ev: UiEvent) {
+            self.events.lock().unwrap().push(ev);
+        }
+        fn show_overlay(&self, focus: bool) {
+            self.shows.lock().unwrap().push(focus);
+        }
+        fn hide_overlay(&self) {
+            self.hides.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Fake ASR: records calls; optionally hangs until dropped.
+    pub struct FakeAsr {
+        pub text: String,
+        pub hang: bool,
+        pub calls: AtomicUsize,
+        pub dropped: AtomicUsize,
+        pub hotwords: Mutex<Vec<Vec<String>>>,
+        pub wavs: Mutex<Vec<usize>>,
+    }
+    impl FakeAsr {
+        pub fn new(text: &str, hang: bool) -> Arc<Self> {
+            Arc::new(Self {
+                text: text.into(),
+                hang,
+                calls: AtomicUsize::new(0),
+                dropped: AtomicUsize::new(0),
+                hotwords: Mutex::new(vec![]),
+                wavs: Mutex::new(vec![]),
+            })
+        }
+    }
+    struct OnDrop<'a>(&'a AtomicUsize);
+    impl Drop for OnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[async_trait]
+    impl Asr for FakeAsr {
+        async fn transcribe(&self, wav: &[u8], hotwords: &[String]) -> vtext_core::client::Result<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.hotwords.lock().unwrap().push(hotwords.to_vec());
+            self.wavs.lock().unwrap().push(wav.len());
+            let _guard = OnDrop(&self.dropped);
+            if self.hang {
+                futures::future::pending::<()>().await;
+            }
+            Ok(self.text.clone())
+        }
+    }
+
+    pub struct FakeChat;
+    #[async_trait]
+    impl ChatStream for FakeChat {
+        async fn stream(
+            &self,
+            _m: &[ChatMessage],
+            _s: &Value,
+            _n: usize,
+        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+            let json = r###"{"clean":"把 foo 函数改成 bar 然后跑一下单元测试看看结果","structured":"## 任务\n把 `foo` 函数改成 `bar`，然后跑一下单元测试看看结果。","template":"task","refs":[]}"###;
+            let parts: Vec<vtext_core::client::Result<String>> =
+                json.as_bytes().chunks(16).map(|c| Ok(String::from_utf8_lossy(c).into_owned())).collect();
+            Ok(futures::stream::iter(parts).boxed())
+        }
+    }
+
+    pub struct FakeBackend {
+        pub asr: Arc<FakeAsr>,
+        pub calls: AtomicUsize,
+        pub lang: Lang,
+    }
+    #[async_trait]
+    impl Backend for FakeBackend {
+        fn lang(&self) -> Lang {
+            self.lang
+        }
+        async fn clients(&self, _ui: Arc<dyn Ui>) -> Result<Clients, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Clients { asr: self.asr.clone(), llm: Arc::new(FakeChat), cloud: false })
+        }
+    }
+
+    #[derive(Default)]
+    pub struct FakeClip {
+        pub text: Mutex<Option<String>>,
+        pub fail: AtomicBool,
+    }
+    impl Clipboard for FakeClip {
+        fn set_text(&self, s: &str) -> crate::platform::Result<()> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(PlatformError("clipboard locked".into()));
+            }
+            *self.text.lock().unwrap() = Some(s.to_string());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    pub struct FakeFocus {
+        pub restored: Mutex<Vec<WindowHandle>>,
+    }
+    impl Focus for FakeFocus {
+        fn foreground(&self) -> WindowHandle {
+            WindowHandle(4242)
+        }
+        fn restore(&self, h: WindowHandle) {
+            self.restored.lock().unwrap().push(h);
+        }
+    }
+
+    pub struct Rig {
+        pub c: Arc<Controller>,
+        pub clock: Arc<FakeClock>,
+        pub rec: Arc<FakeRec>,
+        pub ctx: Arc<FakeCtx>,
+        pub ui: Arc<FakeUi>,
+        pub backend: Arc<FakeBackend>,
+        pub clip: Arc<FakeClip>,
+        pub focus: Arc<FakeFocus>,
+    }
+
+    pub fn rig_with(ctx: Arc<FakeCtx>, asr: Arc<FakeAsr>) -> Rig {
+        let clock = FakeClock::new();
+        let rec = Arc::new(FakeRec::default());
+        *rec.samples.lock().unwrap() = speech(1.0);
+        let ui = Arc::new(FakeUi::default());
+        let backend = Arc::new(FakeBackend { asr, calls: AtomicUsize::new(0), lang: Lang::Zh });
+        let clip = Arc::new(FakeClip::default());
+        let focus = Arc::new(FakeFocus::default());
+        let c = Controller::new(
+            Deps {
+                recorder: rec.clone(),
+                context: ctx.clone(),
+                backend: backend.clone(),
+                ui: ui.clone(),
+                clock: clock.clone(),
+                clipboard: clip.clone(),
+                focus: focus.clone(),
+            },
+            tokio::runtime::Handle::current(),
+        );
+        Rig { c, clock, rec, ctx, ui, backend, clip, focus }
+    }
+
+    fn rig() -> Rig {
+        rig_with(
+            FakeCtx::new(vec![session("s1", "vtext 修热词"), session("s2", "other 另一个")]),
+            FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false),
+        )
+    }
+
+    pub async fn wait_until(what: &str, secs: u64, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            if t.elapsed() > Duration::from_secs(secs) {
+                panic!("timed out waiting for {what}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// press, hold `held` (fake clock), release; blocking calls run off the async worker.
+    async fn hold(r: &Rig, held: Duration) {
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        r.clock.advance(held);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+    }
+
+    // ---- tests ----
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn short_press_is_ignored() {
+        let r = rig();
+        hold(&r, Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 1);
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 1);
+        assert_eq!(r.backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(r.backend.asr.calls.load(Ordering::SeqCst), 0);
+        assert!(!r.ui.names().contains(&"phase:processing".to_string()), "{:?}", r.ui.names());
+        assert_eq!(r.c.phase(), Phase::Idle);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn silent_audio_is_ignored() {
+        let r = rig();
+        *r.rec.samples.lock().unwrap() = vec![0.0; 32_000];
+        hold(&r, Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 1);
+        assert_eq!(r.backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(r.c.phase(), Phase::Idle);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn press_release_runs_pipeline_to_done() {
+        let r = rig();
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let names = r.ui.names();
+        assert_eq!(names[0], "phase:listening", "{names:?}");
+        let pos = |n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n} missing: {names:?}"));
+        assert!(pos("phase:processing") < pos("pipeline:Transcript"), "{names:?}");
+        assert!(pos("pipeline:Transcript") < pos("pipeline:Done"), "{names:?}");
+        assert!(names.contains(&"session".to_string()), "{names:?}");
+        assert_eq!(names.last().unwrap(), "pipeline:Done");
+        // Listening overlay does not take focus; the result overlay does.
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![false, true]);
+        // Context from the current (most recent) session reached the ASR as hotwords.
+        assert!(r.backend.asr.hotwords.lock().unwrap()[0].contains(&"HotwordMatcher".to_string()));
+        let session = r.ui.events.lock().unwrap().iter().find_map(|e| match e {
+            UiEvent::Session(s) => Some(s.clone()),
+            _ => None,
+        });
+        assert_eq!(session.unwrap().label, "vtext 修热词");
+        assert_eq!(r.c.phase(), Phase::Processing);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeated_press_and_stray_release_are_ignored() {
+        let r = rig();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || {
+            c.press();
+            c.press();
+            c.press();
+        })
+        .await
+        .unwrap();
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        assert_eq!(r.c.phase(), Phase::Listening);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mic_failure_reports_error_and_hides() {
+        let r = rig();
+        r.rec.fail_start.store(true, Ordering::SeqCst);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert!(r.ui.names().contains(&"error".to_string()), "{:?}", r.ui.names());
+        assert_eq!(r.c.phase(), Phase::Idle);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_press_cancels_running_utterance() {
+        let r = rig_with(FakeCtx::new(vec![session("s1", "a")]), FakeAsr::new("x", true));
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("asr call", 5, || r.backend.asr.calls.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(r.backend.asr.dropped.load(Ordering::SeqCst), 0);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        wait_until("asr future dropped", 5, || r.backend.asr.dropped.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(r.c.phase(), Phase::Listening);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_stop_after_three_minutes() {
+        let r = rig();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        r.clock.advance(Duration::from_secs(60));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.tick()).await.unwrap();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0);
+        assert!(r.ui.names().contains(&"listening".to_string()));
+        r.clock.advance(Duration::from_secs(121));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.tick()).await.unwrap();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 1);
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        // The real release after the auto-stop is a no-op.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn choose_copies_restores_focus_and_hides() {
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let done = r.c.last_result().expect("done result");
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Structured)).await.unwrap().unwrap();
+        assert_eq!(
+            r.clip.text.lock().unwrap().clone().unwrap(),
+            copy_text(&done, Version::Structured, Lang::Zh)
+        );
+        assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242)]);
+        assert!(r.ui.names().contains(&"copied".to_string()));
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 0);
+        wait_until("hidden", 3, || r.ui.hides.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(r.c.phase(), Phase::Idle);
+        assert_eq!(r.ui.names().last().unwrap(), "phase:idle");
+
+        // Clean copy.
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().clone().unwrap(), r.c.last_result().unwrap().clean);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn copy_failure_emits_error() {
+        let r = rig();
+        r.clip.fail.store(true, Ordering::SeqCst);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let c = r.c.clone();
+        let res = tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap();
+        assert!(res.is_err());
+        let msg = r.ui.events.lock().unwrap().iter().find_map(|e| match e {
+            UiEvent::Error { message } => Some(message.clone()),
+            _ => None,
+        });
+        assert_eq!(msg.as_deref(), Some("复制失败"));
+        assert!(!r.ui.names().contains(&"copied".to_string()));
+        assert!(r.focus.restored.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_hides_and_restores_focus() {
+        let r = rig_with(FakeCtx::new(vec![]), FakeAsr::new("x", true));
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("asr call", 5, || r.backend.asr.calls.load(Ordering::SeqCst) == 1).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
+        wait_until("asr dropped", 5, || r.backend.asr.dropped.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 1);
+        assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242)]);
+        assert_eq!(r.c.phase(), Phase::Idle);
+        // No session at all: the overlay is told so (id null).
+        let s = r.ui.events.lock().unwrap().iter().find_map(|e| match e {
+            UiEvent::Session(s) => Some(s.clone()),
+            _ => None,
+        });
+        assert_eq!(s.unwrap().id, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slow_capture_waits_at_most_300ms_after_release() {
+        let ctx = Arc::new(FakeCtx {
+            sessions: vec![session("s1", "a")],
+            read_delay: Duration::from_secs(3),
+            reads: Mutex::new(vec![]),
+        });
+        let r = rig_with(ctx, FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        r.clock.advance(Duration::from_secs(1));
+        let t = Instant::now();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        wait_until("asr call", 5, || r.backend.asr.calls.load(Ordering::SeqCst) == 1).await;
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(280), "{waited:?}");
+        assert!(waited < Duration::from_millis(1500), "{waited:?}");
+        // Ran without context: no hotwords.
+        assert!(r.backend.asr.hotwords.lock().unwrap()[0].is_empty());
+        wait_until("Done", 5, || r.ui.has_done()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pick_session_reruns_on_same_audio() {
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let (list, current) = r.c.sessions();
+        assert_eq!(list.len(), 2);
+        assert_eq!(current.as_deref(), Some("s1"));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.pick_session("s2")).await.unwrap().unwrap();
+        wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
+        let wavs = r.backend.asr.wavs.lock().unwrap().clone();
+        assert_eq!(wavs.len(), 2);
+        assert_eq!(wavs[0], wavs[1]);
+        assert!(r.ctx.reads.lock().unwrap().contains(&Some("s2".to_string())));
+        let labels: Vec<String> = r
+            .ui
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::Session(s) => Some(s.label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.last().unwrap(), "other 另一个");
+        // Manual pick is now the current one for the next press.
+        assert_eq!(r.c.sessions().1.as_deref(), Some("s2"));
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.pick_session("nope")).await.unwrap().is_err());
+    }
+}

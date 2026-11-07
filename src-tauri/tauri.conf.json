@@ -12,9 +12,26 @@
   "app": {
     "windows": [
       {
+        "label": "settings",
         "title": "vText",
-        "width": 800,
-        "height": 600
+        "width": 760,
+        "height": 640,
+        "visible": false,
+        "center": true
+      },
+      {
+        "label": "overlay",
+        "title": "vText",
+        "width": 640,
+        "height": 300,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "shadow": false
       }
     ],
     "security": {
