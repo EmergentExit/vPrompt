@@ -48,7 +48,12 @@ fn frame_size(rate: u32) -> usize {
     (rate as usize * FRAME_MS / 1000).max(1)
 }
 
-/// Per-frame RMS values and the speech threshold: max(0.01, 3 x 10th percentile).
+/// Per-frame RMS values and the speech threshold:
+/// `max(0.01, min(3 x p10, 0.25 x p90))`.
+/// Hold-to-talk clips are mostly speech, so p10 is itself a speech-level frame
+/// and 3 x p10 alone would exceed most speech frames (dropping the utterance).
+/// Capping at a quarter of the 90th-percentile level keeps the threshold below
+/// typical speech while 3 x p10 still adapts to a noisy floor.
 fn analyse(s: &[f32], rate: u32) -> (Vec<f32>, f32) {
     let rms: Vec<f32> = s.chunks(frame_size(rate)).map(frame_rms).collect();
     if rms.is_empty() {
@@ -56,8 +61,10 @@ fn analyse(s: &[f32], rate: u32) -> (Vec<f32>, f32) {
     }
     let mut sorted = rms.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let p10 = sorted[(sorted.len() - 1) / 10];
-    let thr = MIN_FLOOR.max(3.0 * p10);
+    let n = sorted.len() - 1;
+    let p10 = sorted[n / 10];
+    let p90 = sorted[n * 9 / 10];
+    let thr = MIN_FLOOR.max((3.0 * p10).min(0.25 * p90));
     (rms, thr)
 }
 
@@ -154,6 +161,29 @@ mod tests {
         };
         assert!(too_short(&with_silence(0.1), rate));
         assert!(!too_short(&with_silence(1.0), rate));
+    }
+
+    #[test]
+    fn continuous_sine_without_silence_is_kept() {
+        let rate = 16_000;
+        let s = sine(rate, 1.0, 0.5);
+        assert!(!too_short(&s, rate));
+        assert!(trim_silence(&s, rate).len() as f32 >= 0.98 * s.len() as f32);
+    }
+
+    #[test]
+    fn continuous_varying_speech_is_kept() {
+        let rate = 16_000;
+        // Amplitude-modulated sine, level 0.03..0.08, no silence.
+        let s: Vec<f32> = (0..rate as usize * 2)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let amp = 0.055 + 0.025 * (2.0 * std::f32::consts::PI * 1.5 * t).sin();
+                amp * 1.414 * (2.0 * std::f32::consts::PI * 220.0 * t).sin()
+            })
+            .collect();
+        assert!(!too_short(&s, rate));
+        assert!(trim_silence(&s, rate).len() as f32 >= 0.9 * s.len() as f32);
     }
 
     #[test]
