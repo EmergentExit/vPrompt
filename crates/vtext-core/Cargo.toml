@@ -7,6 +7,7 @@ edition = "2024"
 name = "vtext_core"
 
 [dependencies]
+pinyin = "0.11.0"
 unicode-general-category = "1.1.0"
 unicode-normalization = "0.1.26"
 
