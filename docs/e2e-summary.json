@@ -1,0 +1,668 @@
+{
+ "cloud": {
+  "s01": {
+   "names": [
+    "struct",
+    "clean",
+    "test_struct"
+   ],
+   "hits_transcript": [
+    "struct",
+    "clean",
+    "test_struct"
+   ],
+   "hits_clean": [
+    "struct",
+    "clean",
+    "test_struct"
+   ],
+   "t_transcript": 2.172019,
+   "t_clean_done": 4.2692924,
+   "t_done": 5.5623954,
+   "fallback": null
+  },
+  "s02": {
+   "names": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "hits_transcript": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "hits_clean": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "t_transcript": 1.6456469999999999,
+   "t_clean_done": 3.0902502,
+   "t_done": 4.1060176,
+   "fallback": null
+  },
+  "s03": {
+   "names": [
+    "clean_s"
+   ],
+   "hits_transcript": [],
+   "hits_clean": [
+    "clean_s"
+   ],
+   "t_transcript": 1.9139046,
+   "t_clean_done": 3.1862827,
+   "t_done": 4.228686,
+   "fallback": null
+  },
+  "s04": {
+   "names": [
+    "JSON",
+    "pytest"
+   ],
+   "hits_transcript": [
+    "JSON",
+    "pytest"
+   ],
+   "hits_clean": [
+    "JSON",
+    "pytest"
+   ],
+   "t_transcript": 1.9698075,
+   "t_clean_done": 3.022697,
+   "t_done": 5.2981281,
+   "fallback": "BadJson"
+  },
+  "s05": {
+   "names": [
+    "ab report",
+    "A_轮次",
+    "log.csv",
+    "BOM"
+   ],
+   "hits_transcript": [
+    "log.csv",
+    "BOM"
+   ],
+   "hits_clean": [
+    "A_轮次",
+    "log.csv",
+    "BOM"
+   ],
+   "t_transcript": 1.1939815,
+   "t_clean_done": 2.137204,
+   "t_done": 3.2462223,
+   "fallback": null
+  },
+  "s06": {
+   "names": [
+    "openai",
+    "BadRequest",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "hits_transcript": [
+    "openai",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "hits_clean": [
+    "openai",
+    "BadRequest",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "t_transcript": 1.3788991,
+   "t_clean_done": 2.6183526,
+   "t_done": 4.1682643,
+   "fallback": null
+  },
+  "s07": {
+   "names": [
+    "test_cli",
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "hits_transcript": [
+    "test_cli",
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "hits_clean": [
+    "test_cli",
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "t_transcript": 1.2371716,
+   "t_clean_done": 2.4853856,
+   "t_done": 3.5208439,
+   "fallback": null
+  },
+  "s08": {
+   "names": [
+    "vocab",
+    "test"
+   ],
+   "hits_transcript": [
+    "vocab"
+   ],
+   "hits_clean": [
+    "vocab"
+   ],
+   "t_transcript": 1.3727253,
+   "t_clean_done": 2.4262737,
+   "t_done": 3.6414827,
+   "fallback": null
+  },
+  "s09": {
+   "names": [
+    "sign_test_p"
+   ],
+   "hits_transcript": [
+    "sign_test_p"
+   ],
+   "hits_clean": [
+    "sign_test_p"
+   ],
+   "t_transcript": 2.090721,
+   "t_clean_done": 3.291662,
+   "t_done": 5.1010374,
+   "fallback": null
+  },
+  "s10": {
+   "names": [
+    "report.py"
+   ],
+   "hits_transcript": [
+    "report.py"
+   ],
+   "hits_clean": [
+    "report.py"
+   ],
+   "t_transcript": 1.8636274,
+   "t_clean_done": 5.3015252,
+   "t_done": 6.4000185,
+   "fallback": null
+  },
+  "s11": {
+   "names": [
+    "RAW_HEADER",
+    "test_struct"
+   ],
+   "hits_transcript": [
+    "RAW_HEADER"
+   ],
+   "hits_clean": [
+    "RAW_HEADER"
+   ],
+   "t_transcript": 1.1031785,
+   "t_clean_done": 2.0419,
+   "t_done": 4.1527573,
+   "fallback": "BadJson"
+  },
+  "s12": {
+   "names": [
+    "extract_project_vocab",
+    "limit",
+    "CLI"
+   ],
+   "hits_transcript": [
+    "extract_project_vocab",
+    "limit",
+    "CLI"
+   ],
+   "hits_clean": [
+    "extract_project_vocab",
+    "limit",
+    "CLI"
+   ],
+   "t_transcript": 1.1482944,
+   "t_clean_done": 2.1462375,
+   "t_done": 3.2560552,
+   "fallback": null
+  }
+ },
+ "local_gpu_failed": {
+  "s01": {
+   "names": [
+    "struct",
+    "clean",
+    "test_struct"
+   ],
+   "hits_transcript": [
+    "struct",
+    "clean"
+   ],
+   "hits_clean": [
+    "struct",
+    "clean"
+   ],
+   "t_transcript": 1.4003163,
+   "t_clean_done": 8.8690634,
+   "t_done": 14.3491531,
+   "fallback": "BadJson"
+  },
+  "s02": {
+   "names": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "hits_transcript": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "hits_clean": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "t_transcript": 0.6031029,
+   "t_clean_done": null,
+   "t_done": 0.9084034,
+   "fallback": "BadJson"
+  },
+  "s03": {
+   "names": [
+    "clean_s"
+   ],
+   "hits_transcript": [
+    "clean_s"
+   ],
+   "hits_clean": [
+    "clean_s"
+   ],
+   "t_transcript": 0.7691185,
+   "t_clean_done": null,
+   "t_done": 2.8072176,
+   "fallback": "BadJson"
+  },
+  "s04": {
+   "names": [
+    "JSON",
+    "pytest"
+   ],
+   "hits_transcript": [
+    "JSON",
+    "pytest"
+   ],
+   "hits_clean": [
+    "JSON",
+    "pytest"
+   ],
+   "t_transcript": 0.8309573,
+   "t_clean_done": null,
+   "t_done": 2.8594083,
+   "fallback": "BadJson"
+  },
+  "s05": {
+   "names": [
+    "ab report",
+    "A_轮次",
+    "log.csv",
+    "BOM"
+   ],
+   "hits_transcript": [
+    "ab report",
+    "log.csv",
+    "BOM"
+   ],
+   "hits_clean": [
+    "ab report",
+    "log.csv",
+    "BOM"
+   ],
+   "t_transcript": 0.7481234,
+   "t_clean_done": null,
+   "t_done": 2.7850631999999997,
+   "fallback": "BadJson"
+  },
+  "s06": {
+   "names": [
+    "openai",
+    "BadRequest",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "hits_transcript": [
+    "openai",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "hits_clean": [
+    "openai",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "t_transcript": 0.775459,
+   "t_clean_done": null,
+   "t_done": 2.8159899,
+   "fallback": "BadJson"
+  },
+  "s07": {
+   "names": [
+    "test_cli",
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "hits_transcript": [
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "hits_clean": [
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "t_transcript": 0.707904,
+   "t_clean_done": null,
+   "t_done": 2.7585503,
+   "fallback": "BadJson"
+  },
+  "s08": {
+   "names": [
+    "vocab",
+    "test"
+   ],
+   "hits_transcript": [
+    "vocab"
+   ],
+   "hits_clean": [
+    "vocab"
+   ],
+   "t_transcript": 0.9372362,
+   "t_clean_done": null,
+   "t_done": 2.982509,
+   "fallback": "BadJson"
+  },
+  "s09": {
+   "names": [
+    "sign_test_p"
+   ],
+   "hits_transcript": [
+    "sign_test_p"
+   ],
+   "hits_clean": [
+    "sign_test_p"
+   ],
+   "t_transcript": 0.9145076,
+   "t_clean_done": null,
+   "t_done": 2.9685698,
+   "fallback": "BadJson"
+  },
+  "s10": {
+   "names": [
+    "report.py"
+   ],
+   "hits_transcript": [
+    "report.py"
+   ],
+   "hits_clean": [
+    "report.py"
+   ],
+   "t_transcript": 0.8377731,
+   "t_clean_done": null,
+   "t_done": 2.8607753000000002,
+   "fallback": "BadJson"
+  },
+  "s11": {
+   "names": [
+    "RAW_HEADER",
+    "test_struct"
+   ],
+   "hits_transcript": [
+    "RAW_HEADER"
+   ],
+   "hits_clean": [
+    "RAW_HEADER"
+   ],
+   "t_transcript": 0.8446546,
+   "t_clean_done": null,
+   "t_done": 2.87961,
+   "fallback": "BadJson"
+  },
+  "s12": {
+   "names": [
+    "extract_project_vocab",
+    "limit",
+    "CLI"
+   ],
+   "hits_transcript": [
+    "limit"
+   ],
+   "hits_clean": [
+    "limit"
+   ],
+   "t_transcript": 0.7308864,
+   "t_clean_done": null,
+   "t_done": 2.7658446,
+   "fallback": "BadJson"
+  }
+ },
+ "local_cpu": {
+  "s01": {
+   "names": [
+    "struct",
+    "clean",
+    "test_struct"
+   ],
+   "hits_transcript": [
+    "struct",
+    "clean"
+   ],
+   "hits_clean": [
+    "struct",
+    "clean"
+   ],
+   "t_transcript": 3.8152495,
+   "t_clean_done": 7.8691824,
+   "t_done": 17.7955838,
+   "fallback": null
+  },
+  "s02": {
+   "names": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "hits_transcript": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "hits_clean": [
+    "postprocess_struct",
+    "template",
+    "none"
+   ],
+   "t_transcript": 3.8806796,
+   "t_clean_done": 7.1666397,
+   "t_done": 13.0481185,
+   "fallback": null
+  },
+  "s03": {
+   "names": [
+    "clean_s"
+   ],
+   "hits_transcript": [
+    "clean_s"
+   ],
+   "hits_clean": [
+    "clean_s"
+   ],
+   "t_transcript": 3.8421532000000003,
+   "t_clean_done": 8.0242246,
+   "t_done": 14.648405499999999,
+   "fallback": null
+  },
+  "s04": {
+   "names": [
+    "JSON",
+    "pytest"
+   ],
+   "hits_transcript": [
+    "JSON",
+    "pytest"
+   ],
+   "hits_clean": [
+    "JSON",
+    "pytest"
+   ],
+   "t_transcript": 4.0287259,
+   "t_clean_done": 7.9678242,
+   "t_done": 14.0644324,
+   "fallback": null
+  },
+  "s05": {
+   "names": [
+    "ab report",
+    "A_轮次",
+    "log.csv",
+    "BOM"
+   ],
+   "hits_transcript": [
+    "ab report",
+    "log.csv",
+    "BOM"
+   ],
+   "hits_clean": [
+    "ab report",
+    "log.csv",
+    "BOM"
+   ],
+   "t_transcript": 3.8058680000000003,
+   "t_clean_done": 7.894574,
+   "t_done": 14.6041202,
+   "fallback": null
+  },
+  "s06": {
+   "names": [
+    "openai",
+    "BadRequest",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "hits_transcript": [
+    "openai",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "hits_clean": [
+    "openai",
+    "reasoning_effort",
+    "config.toml"
+   ],
+   "t_transcript": 3.9278582,
+   "t_clean_done": 7.5224767,
+   "t_done": 15.6435697,
+   "fallback": null
+  },
+  "s07": {
+   "names": [
+    "test_cli",
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "hits_transcript": [
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "hits_clean": [
+    "ideal",
+    "UnicodeDecodeError",
+    "encoding"
+   ],
+   "t_transcript": 3.7786732,
+   "t_clean_done": null,
+   "t_done": 3.8457058,
+   "fallback": "BadJson"
+  },
+  "s08": {
+   "names": [
+    "vocab",
+    "test"
+   ],
+   "hits_transcript": [
+    "vocab"
+   ],
+   "hits_clean": [
+    "vocab"
+   ],
+   "t_transcript": 4.2799947,
+   "t_clean_done": 8.7001454,
+   "t_done": 15.2688663,
+   "fallback": null
+  },
+  "s09": {
+   "names": [
+    "sign_test_p"
+   ],
+   "hits_transcript": [
+    "sign_test_p"
+   ],
+   "hits_clean": [
+    "sign_test_p"
+   ],
+   "t_transcript": 4.5450186,
+   "t_clean_done": 9.3578144,
+   "t_done": 19.3409206,
+   "fallback": "BadJson"
+  },
+  "s10": {
+   "names": [
+    "report.py"
+   ],
+   "hits_transcript": [
+    "report.py"
+   ],
+   "hits_clean": [
+    "report.py"
+   ],
+   "t_transcript": 3.6338201999999997,
+   "t_clean_done": 7.3996447,
+   "t_done": 12.4695022,
+   "fallback": null
+  },
+  "s11": {
+   "names": [
+    "RAW_HEADER",
+    "test_struct"
+   ],
+   "hits_transcript": [
+    "RAW_HEADER"
+   ],
+   "hits_clean": [
+    "RAW_HEADER"
+   ],
+   "t_transcript": 3.6255024000000002,
+   "t_clean_done": 5.8525618999999995,
+   "t_done": 12.7884236,
+   "fallback": null
+  },
+  "s12": {
+   "names": [
+    "extract_project_vocab",
+    "limit",
+    "CLI"
+   ],
+   "hits_transcript": [
+    "limit"
+   ],
+   "hits_clean": [
+    "limit"
+   ],
+   "t_transcript": 3.6169881,
+   "t_clean_done": 6.9053078,
+   "t_done": 14.8979762,
+   "fallback": null
+  }
+ }
+}
