@@ -3,8 +3,9 @@
 use super::lang::Lang;
 use crate::PromptContext;
 
-/// Bump on every prompt change (part of the cache key). d1 = s4 + context block.
-pub const PROMPT_VERSION: &str = "d1";
+/// Bump on every prompt change (part of the cache key). d1 = s4 + context block;
+/// d2 = plus the strict context rule for local models.
+pub const PROMPT_VERSION: &str = "d2";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -25,6 +26,9 @@ const RULES_EN: &str = include_str!("s4/rules_en.md");
 const TAIL: &str = include_str!("s4/tail.md");
 const CONTEXT_ZH: &str = include_str!("s4/context_zh.md");
 const CONTEXT_EN: &str = include_str!("s4/context_en.md");
+/// Extra context rule for small local models, which copy context names into the task body.
+const CONTEXT_LOCAL_ZH: &str = include_str!("s4/context_local_zh.md");
+const CONTEXT_LOCAL_EN: &str = include_str!("s4/context_local_en.md");
 
 struct Example {
     src: &'static str,
@@ -102,6 +106,18 @@ pub fn build_struct_messages(
     lang: Lang,
     ctx: Option<&PromptContext>,
 ) -> Vec<ChatMessage> {
+    build_struct_messages_with(text, vocab, lang, ctx, false)
+}
+
+/// `build_struct_messages`, with `strict_context` adding one line to the context section (local
+/// models): context names go into refs only. The s4 base prompt is the same either way.
+pub fn build_struct_messages_with(
+    text: &str,
+    vocab: &[String],
+    lang: Lang,
+    ctx: Option<&PromptContext>,
+    strict_context: bool,
+) -> Vec<ChatMessage> {
     let block = ctx.and_then(context_block);
     let mut sys = system(lang);
     if block.is_some() {
@@ -110,6 +126,13 @@ pub fn build_struct_messages(
             Lang::Zh => CONTEXT_ZH,
             Lang::En => CONTEXT_EN,
         });
+        if strict_context {
+            sys.push('\n');
+            sys.push_str(match lang {
+                Lang::Zh => CONTEXT_LOCAL_ZH,
+                Lang::En => CONTEXT_LOCAL_EN,
+            });
+        }
     }
     let mut msgs = vec![ChatMessage::new("system", sys)];
     for ex in &EXAMPLES {

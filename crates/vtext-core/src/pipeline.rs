@@ -15,7 +15,7 @@ use crate::context::git::GitContext;
 use crate::context::vocab::{context_vocab, prompt_context, with_file_stems};
 use crate::prompt::lang::Lang;
 use crate::prompt::schema::struct_schema;
-use crate::prompt::struct_prompt::build_struct_messages;
+use crate::prompt::struct_prompt::build_struct_messages_with;
 use crate::redact::{is_secret_like, redact};
 use crate::text::matcher::HotwordMatcher;
 use crate::text::phonetic::join_mixed_vocab;
@@ -144,7 +144,7 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
         vocab.retain(|w| !is_secret_like(w));
     }
     let has_ctx = u.context.is_some();
-    let msgs = build_struct_messages(&text, &vocab, u.lang, has_ctx.then_some(&pc));
+    let msgs = build_struct_messages_with(&text, &vocab, u.lang, has_ctx.then_some(&pc), !u.cloud);
 
     let deadline = Instant::now() + LLM_DEADLINE;
     let mut raw = String::new();

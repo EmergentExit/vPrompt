@@ -377,3 +377,38 @@ async fn ascii_prefix_chinese_name_is_restored() {
     let ev = collect(utt(Some(ctx), false), &FakeAsr(Ok("找不到data轮次这一列".into())), &FakeLlm::chunks(&["{}"])).await;
     assert!(transcript_of(&ev).contains("data轮次"), "{}", transcript_of(&ev));
 }
+
+#[tokio::test]
+async fn local_prompt_keeps_context_names_in_refs() {
+    let ctx = CapturedContext {
+        session: Some(SessionContext { last_reply: "看了 `prompts.py`".into(), ..Default::default() }),
+        terminal: "error: boom".into(),
+        ..Default::default()
+    };
+    let system_for = |cloud: bool| {
+        let ctx = ctx.clone();
+        async move {
+            let llm = FakeLlm::chunks(&["{}"]);
+            collect(utt(Some(ctx), cloud), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+            let seen = llm.seen.lock().unwrap().clone();
+            seen[0].content.clone()
+        }
+    };
+    let (local, cloud) = (system_for(false).await, system_for(true).await);
+    assert!(local.starts_with(&cloud), "local = cloud system + extra rule");
+    let extra = &local[cloud.len()..];
+    assert!(extra.contains("只放进 refs"), "{extra}");
+    assert!(!cloud.contains("只放进 refs"));
+}
+
+#[tokio::test]
+async fn hyphenated_file_slug_is_not_a_name() {
+    // `ab-report.md` is a document slug; "ab report" (a command the user said) is left alone.
+    let ctx = CapturedContext {
+        session: Some(SessionContext { files_touched: vec!["ab-report.md".into()], ..Default::default() }),
+        ..Default::default()
+    };
+    let heard = "我刚才又跑了一遍ab report，还是找不到那一列";
+    let ev = collect(utt(Some(ctx), false), &FakeAsr(Ok(heard.into())), &FakeLlm::chunks(&["{}"])).await;
+    assert!(transcript_of(&ev).contains("ab report"), "{}", transcript_of(&ev));
+}

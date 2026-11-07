@@ -1,0 +1,1 @@
+- File names, function names, variables, fields, commands and flags from the context go only into refs (quote the line verbatim); clean and structured may only name what the user said in the <transcript>. Never write a name the user did not say into the background, requirements, files, open questions or any other section.

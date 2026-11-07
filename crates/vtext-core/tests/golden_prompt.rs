@@ -111,7 +111,7 @@ fn golden_lang() {
 
 #[test]
 fn prompt_version() {
-    assert_eq!(PROMPT_VERSION, "d1");
+    assert_eq!(PROMPT_VERSION, "d2");
 }
 
 fn check_strict(obj: &Value, path: &str) {
