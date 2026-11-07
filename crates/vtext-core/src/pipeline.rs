@@ -12,7 +12,7 @@ use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
 use crate::context::claude::{SessionContext, Turn, backtick_names};
 use crate::context::git::GitContext;
-use crate::context::vocab::{context_vocab, prompt_context, with_file_stems};
+use crate::context::vocab::{context_vocab, prompt_context, prompt_context_local, with_file_stems};
 use crate::prompt::lang::Lang;
 use crate::prompt::schema::struct_schema;
 use crate::prompt::struct_prompt::build_struct_messages_with;
@@ -124,7 +124,8 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
     }
 
     let mut pc = match &u.context {
-        Some(c) => prompt_context(c.session.as_ref(), c.git.as_ref(), &c.terminal),
+        Some(c) if u.cloud => prompt_context(c.session.as_ref(), c.git.as_ref(), &c.terminal),
+        Some(c) => prompt_context_local(c.session.as_ref(), c.git.as_ref(), &c.terminal),
         None => PromptContext::default(),
     };
     if u.cloud {
@@ -208,12 +209,14 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
     let _ = tx.send(PipelineEvent::Done(out)).await;
 }
 
-/// Tail length checked for repetition, and the longest repeating unit looked for.
-const LOOP_TAIL: usize = 400;
-const LOOP_UNIT: usize = 80;
+/// Tail length checked for repetition, and the longest repeating unit looked for. The unit limit
+/// must cover multi-line list blocks: Qwen3.5-2B repeated a 154-char block and the old 80-char
+/// limit missed it (the reply ran to the token cap).
+const LOOP_TAIL: usize = 900;
+const LOOP_UNIT: usize = 200;
 
 /// True when the last `LOOP_TAIL` chars are one unit of at most `LOOP_UNIT` chars repeated
-/// (at least 5 times): the model is stuck in a loop.
+/// (at least 4.5 times at the 200-char limit, more for shorter units): the model is stuck in a loop.
 pub fn looping(raw: &str) -> bool {
     let tail: Vec<char> = raw.chars().rev().take(LOOP_TAIL).collect();
     if tail.len() < LOOP_TAIL {

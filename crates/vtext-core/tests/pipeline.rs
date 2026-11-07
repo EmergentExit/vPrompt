@@ -460,6 +460,18 @@ async fn repetition_loop_in_structured_falls_back_quickly() {
 }
 
 #[test]
+fn long_repeating_unit_is_a_loop() {
+    use vtext_core::pipeline::looping;
+    // Qwen3.5-2B repeated this 154-char list item block; the old 80-char unit limit missed it and
+    // the reply ran to the token cap (e2e s07 bad_json fallback).
+    let unit = "- `tests/test_ideal_drafts_files_and_never_overwrites.py`\n- `tests/test_ideal_redraft_keeps_confirmed.py`\n";
+    assert!(unit.chars().count() > 80 && unit.chars().count() < 200, "{}", unit.chars().count());
+    assert!(looping(&format!("{}{}", "x".repeat(500), unit.repeat(10))));
+    // Twice is not a loop: the periodic tail is too short.
+    assert!(!looping(&unit.repeat(2)));
+}
+
+#[test]
 fn ordinary_long_output_is_not_a_loop() {
     use vtext_core::pipeline::looping;
     let dir = format!("{}/src/prompt/s4", env!("CARGO_MANIFEST_DIR"));
@@ -470,6 +482,6 @@ fn ordinary_long_output_is_not_a_loop() {
     assert!(text.chars().count() > 400);
     assert!(!looping(&text));
     assert!(looping(&format!("{text}{}", "- 是否需要保留 `raw` 字段？
-".repeat(30))));
+".repeat(60))));
     assert!(!looping("short"));
 }

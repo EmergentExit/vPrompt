@@ -7,6 +7,9 @@ use crate::PromptContext;
 
 const RECENT_TURNS: usize = 3;
 const TURN_CHARS: usize = 1500;
+/// Small local models copy context names into the task body; a shorter agent turn keeps fewer
+/// context-only names in front of them (e2e: suspect 3/12 -> 2/12, clean names 28/30 unchanged).
+const LOCAL_TURN_CHARS: usize = 400;
 const ERROR_CHARS: usize = 3000;
 /// Git file names, and git function names, among the hotwords: they come first and must
 /// not push the session's names out of the 60-word ASR prompt.
@@ -93,10 +96,24 @@ fn capped_list(label: &str, items: &[String], max: usize) -> String {
 /// Context excerpts for the struct prompt: last 3 turns (1500 chars each) plus the last error
 /// (3000 chars max) as `agent_recent`, the terminal tail (60 lines), changed files plus functions.
 pub fn prompt_context(s: Option<&SessionContext>, g: Option<&GitContext>, terminal: &str) -> PromptContext {
+    prompt_context_with(s, g, terminal, TURN_CHARS)
+}
+
+/// The same context for the local model, with shorter agent turns (see `LOCAL_TURN_CHARS`).
+pub fn prompt_context_local(s: Option<&SessionContext>, g: Option<&GitContext>, terminal: &str) -> PromptContext {
+    prompt_context_with(s, g, terminal, LOCAL_TURN_CHARS)
+}
+
+fn prompt_context_with(
+    s: Option<&SessionContext>,
+    g: Option<&GitContext>,
+    terminal: &str,
+    turn_chars: usize,
+) -> PromptContext {
     let mut agent: Vec<String> = Vec::new();
     if let Some(s) = s {
         let turns = &s.recent_turns[s.recent_turns.len().saturating_sub(RECENT_TURNS)..];
-        agent.extend(turns.iter().map(|t| format!("{}: {}", t.role, head_chars(&t.text, TURN_CHARS))));
+        agent.extend(turns.iter().map(|t| format!("{}: {}", t.role, head_chars(&t.text, turn_chars))));
         if let Some(e) = s.errors.last() {
             let skip = e.chars().count().saturating_sub(ERROR_CHARS);
             agent.push(format!("last error: {}", e.chars().skip(skip).collect::<String>()));

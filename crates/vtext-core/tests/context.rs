@@ -9,7 +9,7 @@ use vtext_core::context::claude::{SessionContext, read_claude_session};
 use vtext_core::context::git::{GitContext, git_context};
 use vtext_core::context::project_vocab::extract_project_vocab;
 use vtext_core::context::terminal::terminal_names;
-use vtext_core::context::vocab::{context_vocab, prompt_context};
+use vtext_core::context::vocab::{context_vocab, prompt_context, prompt_context_local};
 
 fn strs(v: &Value) -> Vec<String> {
     v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
@@ -237,6 +237,18 @@ fn prompt_context_truncates() {
     assert!(c.git_summary.contains("a.py") && c.git_summary.contains("b.py") && c.git_summary.contains("fx"));
     let empty = prompt_context(None, None, "");
     assert_eq!(empty, Default::default());
+}
+
+#[test]
+fn local_prompt_context_uses_shorter_turns() {
+    // Small local models copy the names they see in the agent reply into the task body; a shorter
+    // turn keeps fewer context-only names in front of them (measured: suspect 3/12 -> 2/12).
+    let turn = vtext_core::context::claude::Turn { role: "assistant".into(), text: "B".repeat(3000) };
+    let s = SessionContext { recent_turns: vec![turn], ..Default::default() };
+    let c = prompt_context_local(Some(&s), None, "");
+    assert_eq!(c.agent_recent.matches('B').count(), 400);
+    let d = prompt_context(Some(&s), None, "");
+    assert_eq!(d.agent_recent.matches('B').count(), 1500);
 }
 
 #[test]
