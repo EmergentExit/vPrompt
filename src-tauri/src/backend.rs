@@ -509,6 +509,7 @@ mod tests {
             asr_gguf: dir.join("src-asr.gguf").to_string_lossy().into(),
             asr_mmproj: dir.join("src-mm.gguf").to_string_lossy().into(),
             llm_gguf_gpu: dir.join("src-gemma.gguf").to_string_lossy().into(),
+            llm_gguf_gpu_small: dir.join("src-gemma-e2b.gguf").to_string_lossy().into(),
             llm_gguf_cpu: dir.join("src-qwen.gguf").to_string_lossy().into(),
             server_dir: dir.join("bin").to_string_lossy().into(),
         }

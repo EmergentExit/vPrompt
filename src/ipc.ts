@@ -9,6 +9,7 @@ export interface ModelUrls {
   asr_gguf: string;
   asr_mmproj: string;
   llm_gguf_gpu: string;
+  llm_gguf_gpu_small: string;
   llm_gguf_cpu: string;
   server_dir: string;
 }

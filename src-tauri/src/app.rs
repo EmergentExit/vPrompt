@@ -373,7 +373,7 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
                 Tier::GpuSmall => "gpu_small",
                 Tier::Cpu => "cpu",
             },
-            llm: if tier == Tier::Gpu { "Gemma 4 E4B" } else { "Qwen3.5-2B" },
+            llm: crate::local::models::llm_label(tier),
             models_dir: local.models_dir().display().to_string(),
             files,
             ready: resolved.is_ok(),
