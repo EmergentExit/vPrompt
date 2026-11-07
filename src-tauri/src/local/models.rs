@@ -1,1 +1,119 @@
-//! models module (placeholder).
+//! Local model file locations, default sources and the license-acceptance record.
+use super::hardware::Tier;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct ModelSet {
+    pub asr_gguf: PathBuf,
+    pub asr_mmproj: PathBuf,
+    pub llm_gguf: PathBuf,
+    pub server_dir: PathBuf,
+}
+
+impl ModelSet {
+    pub fn server_exe(&self) -> PathBuf {
+        self.server_dir.join(if cfg!(windows) { "llama-server.exe" } else { "llama-server" })
+    }
+}
+
+/// Sources (URL, `file://` URL or plain path) for each model file.
+#[derive(Debug, Clone)]
+pub struct ModelUrls {
+    pub asr_gguf: String,
+    pub asr_mmproj: String,
+    pub llm_gguf: String,
+}
+
+/// Dev defaults: the locally validated model files.
+impl Default for ModelUrls {
+    fn default() -> Self {
+        Self {
+            asr_gguf: r"E:\项目\工具\models\r2t2-gguf\r2t2-Q4_K_M.gguf".into(),
+            asr_mmproj: r"E:\项目\工具\models\r2t2-gguf\mmproj-r2t2-f16.gguf".into(),
+            llm_gguf: r"E:\项目\工具\models\unsloth__Qwen3.5-2B-GGUF\Qwen3.5-2B-Q4_K_M.gguf".into(),
+        }
+    }
+}
+
+/// Real download sources (not defaults yet: the R2T2 HF repo does not exist).
+pub const HF_GEMMA_GPU_LLM: &str =
+    "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf";
+pub const HF_QWEN_CPU_LLM: &str =
+    "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf";
+// R2T2 (ASR): TODO once the Hugging Face repo is published.
+
+pub const DEV_SERVER_DIR: &str = r"E:\项目\工具\bin\llama-b12129";
+pub const DEV_GEMMA: &str =
+    r"E:\项目\工具\models\unsloth__gemma-4-E4B-it-GGUF\gemma-4-E4B-it-Q4_K_M.gguf";
+
+/// Where the models for a tier live. `models_dir` is None in dev: the local
+/// validated files are used directly; otherwise files sit under `models_dir`.
+/// GPU tier uses Gemma for cleanup, CPU tier Qwen.
+pub fn models_for(tier: Tier, models_dir: Option<&Path>, server_dir: Option<&Path>) -> ModelSet {
+    let server_dir = server_dir.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(DEV_SERVER_DIR));
+    match models_dir {
+        None => {
+            let u = ModelUrls::default();
+            ModelSet {
+                asr_gguf: u.asr_gguf.into(),
+                asr_mmproj: u.asr_mmproj.into(),
+                llm_gguf: match tier {
+                    Tier::Gpu => DEV_GEMMA.into(),
+                    Tier::Cpu => u.llm_gguf.into(),
+                },
+                server_dir,
+            }
+        }
+        Some(dir) => ModelSet {
+            asr_gguf: dir.join("r2t2-Q4_K_M.gguf"),
+            asr_mmproj: dir.join("mmproj-r2t2-f16.gguf"),
+            llm_gguf: dir.join(match tier {
+                Tier::Gpu => "gemma-4-E4B-it-Q4_K_M.gguf",
+                Tier::Cpu => "Qwen3.5-2B-Q4_K_M.gguf",
+            }),
+            server_dir,
+        },
+    }
+}
+
+/// Minimal license record; Task 14 embeds it in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LicenseAcceptance {
+    pub accepted_at: u64,
+    pub license_sha256: String,
+}
+
+pub fn license_sha256(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// True if the recorded acceptance matches the current license text.
+pub fn license_accepted(rec: &Option<LicenseAcceptance>, license_text: &str) -> bool {
+    rec.as_ref().is_some_and(|r| r.license_sha256 == license_sha256(license_text))
+}
+
+pub fn record_acceptance(rec: &mut Option<LicenseAcceptance>, license_text: &str, now_unix: u64) {
+    *rec = Some(LicenseAcceptance { accepted_at: now_unix, license_sha256: license_sha256(license_text) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn models_for_tiers() {
+        let g = models_for(Tier::Gpu, None, None);
+        assert!(g.llm_gguf.to_string_lossy().contains("gemma"));
+        let c = models_for(Tier::Cpu, Some(Path::new("m")), None);
+        assert!(c.llm_gguf.to_string_lossy().contains("Qwen"));
+    }
+
+    #[test]
+    fn license_roundtrip() {
+        let mut acc: Option<LicenseAcceptance> = None;
+        assert!(!license_accepted(&acc, "text v1"));
+        record_acceptance(&mut acc, "text v1", 123);
+        assert!(license_accepted(&acc, "text v1"));
+        assert!(!license_accepted(&acc, "text v2"));
+    }
+}

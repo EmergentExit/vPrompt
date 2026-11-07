@@ -1,1 +1,255 @@
-//! server module (placeholder).
+//! llama-server child process manager (ASR and LLM servers).
+use super::hardware::Tier;
+use super::models::ModelSet;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const COMMON: [&str; 7] = ["-c", "4096", "--no-webui", "-np", "1", "--host", "127.0.0.1"];
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn ngl(tier: Tier) -> &'static str {
+    if tier == Tier::Gpu { "99" } else { "0" }
+}
+
+pub fn asr_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
+    let mut a = vec![
+        s("-m"),
+        set.asr_gguf.to_string_lossy().into_owned(),
+        s("--mmproj"),
+        set.asr_mmproj.to_string_lossy().into_owned(),
+        s("-ngl"),
+        s(ngl(tier)),
+    ];
+    a.extend(COMMON.iter().map(|x| s(x)));
+    a.extend([s("--port"), port.to_string(), s("--temp"), s("0")]);
+    if tier == Tier::Cpu {
+        a.push(s("--no-mmproj-offload"));
+    }
+    a
+}
+
+pub fn llm_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
+    let mut a = vec![
+        s("-m"),
+        set.llm_gguf.to_string_lossy().into_owned(),
+        s("-ngl"),
+        s(ngl(tier)),
+    ];
+    a.extend(COMMON.iter().map(|x| s(x)));
+    a.push(s("--jinja"));
+    a.extend([s("--port"), port.to_string()]);
+    a
+}
+
+/// Picks a free loopback port by binding port 0.
+pub fn pick_free_port() -> std::io::Result<u16> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+pub struct LlamaServer {
+    child: Child,
+    port: u16,
+    log_path: PathBuf,
+}
+
+fn health_ok(port: u16) -> bool {
+    let Ok(mut c) = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500))
+    else {
+        return false;
+    };
+    let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = c.set_write_timeout(Some(Duration::from_secs(2)));
+    if c
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    let n = c.read(&mut buf).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200")
+}
+
+fn log_tail(p: &Path) -> String {
+    let data = std::fs::read(p).unwrap_or_default();
+    let start = data.len().saturating_sub(2000);
+    String::from_utf8_lossy(&data[start..]).into_owned()
+}
+
+impl LlamaServer {
+    /// Starts llama-server on `port` and waits up to 120 s for /health == 200.
+    pub fn start(exe: &Path, args: &[String], port: u16, tier: Tier) -> Result<Self, String> {
+        // CPU tier: hide the GPU from the CUDA build.
+        let env: Vec<(String, String)> = if tier == Tier::Cpu {
+            vec![(s("CUDA_VISIBLE_DEVICES"), String::new())]
+        } else {
+            vec![]
+        };
+        Self::start_with(exe, args, &env, port, Duration::from_secs(120))
+    }
+
+    pub fn start_with(
+        exe: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let log_path =
+            std::env::temp_dir().join(format!("vtext-llama-{port}-{}-{nanos}.log", std::process::id()));
+        let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+        let log2 = log.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        cmd.args(args).stdin(Stdio::null()).stdout(log).stderr(log2);
+        if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
+            cmd.current_dir(dir);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let child = cmd.spawn().map_err(|e| format!("spawn {}: {e}", exe.display()))?;
+        // From here on, Drop kills the child on any early return.
+        let mut server = LlamaServer { child, port, log_path };
+        let start = Instant::now();
+        loop {
+            if let Some(st) = server.child.try_wait().map_err(|e| e.to_string())? {
+                return Err(format!(
+                    "llama-server exited early ({st}):\n{}",
+                    log_tail(&server.log_path)
+                ));
+            }
+            if health_ok(port) {
+                return Ok(server);
+            }
+            if start.elapsed() >= timeout {
+                return Err(format!(
+                    "llama-server not ready after {timeout:?}:\n{}",
+                    log_tail(&server.log_path)
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+impl Drop for LlamaServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.log_path);
+    }
+}
+
+#[cfg(test)]
+mod smoke {
+    use super::*;
+    use crate::local::models::models_for;
+
+    /// Starts the real ASR server with dev paths. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn real_asr_server_health() {
+        let tier = crate::local::hardware::current_tier();
+        let set = models_for(tier, None, None);
+        let port = pick_free_port().unwrap();
+        let srv = LlamaServer::start(&set.server_exe(), &asr_args(&set, tier, port), port, tier).unwrap();
+        assert!(health_ok(port));
+        drop(srv);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::hardware::Tier;
+    use crate::local::models::ModelSet;
+    use std::path::PathBuf;
+
+    fn set() -> ModelSet {
+        ModelSet {
+            asr_gguf: PathBuf::from("a.gguf"),
+            asr_mmproj: PathBuf::from("mm.gguf"),
+            llm_gguf: PathBuf::from("l.gguf"),
+            server_dir: PathBuf::from("bin"),
+        }
+    }
+
+    #[test]
+    fn args_cpu_have_no_offload() {
+        let cpu = asr_args(&set(), Tier::Cpu, 8080);
+        assert!(cpu.contains(&"--no-mmproj-offload".to_string()));
+        let i = cpu.iter().position(|a| a == "-ngl").unwrap();
+        assert_eq!(cpu[i + 1], "0");
+        let gpu = asr_args(&set(), Tier::Gpu, 8080);
+        assert!(!gpu.contains(&"--no-mmproj-offload".to_string()));
+        let i = gpu.iter().position(|a| a == "-ngl").unwrap();
+        assert_eq!(gpu[i + 1], "99");
+        assert!(gpu.contains(&"--temp".to_string()));
+        let llm = llm_args(&set(), Tier::Gpu, 9);
+        assert!(llm.contains(&"--jinja".to_string()));
+        assert!(!llm.contains(&"--mmproj".to_string()));
+    }
+
+    /// Re-entry point: when the test binary is launched with FAKE_SERVER_PIDFILE it
+    /// acts as a fake llama-server that never serves.
+    #[test]
+    fn fake_server_entry() {
+        if let Ok(p) = std::env::var("FAKE_SERVER_PIDFILE") {
+            std::fs::write(p, std::process::id().to_string()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    fn server_start_times_out_cleanly() {
+        let d = tempfile::tempdir().unwrap();
+        let pidfile = d.path().join("pid");
+        let exe = std::env::current_exe().unwrap();
+        let args: Vec<String> = ["--exact", "local::server::tests::fake_server_entry", "--nocapture"]
+            .iter().map(|s| s.to_string()).collect();
+        let env = vec![("FAKE_SERVER_PIDFILE".to_string(), pidfile.to_string_lossy().to_string())];
+        let t = std::time::Instant::now();
+        let r = LlamaServer::start_with(&exe, &args, &env, 8, std::time::Duration::from_secs(1));
+        assert!(r.is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn early_exit_reports_log_tail() {
+        let exe = std::env::current_exe().unwrap();
+        // Unknown flag makes the test harness exit non-zero immediately.
+        let args = vec!["--bogus-flag-xyz".to_string()];
+        let r = LlamaServer::start_with(&exe, &args, &[], 8, std::time::Duration::from_secs(20));
+        let e = r.err().unwrap().to_string();
+        assert!(e.contains("exited"), "{e}");
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    }
+}

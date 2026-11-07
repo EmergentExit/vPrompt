@@ -4522,11 +4522,17 @@ dependencies = [
 name = "vtext"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "mockito",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "tempfile",
+ "tokio",
  "vtext-core",
 ]
 
