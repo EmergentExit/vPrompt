@@ -1,0 +1,1 @@
+在 rust 里用 serde json 解析那个配置文件，然后 has unread message 这个字段一直是 true，帮我查一下是不是默认值写错了

@@ -1,0 +1,1 @@
+在 Rust 里用 serde_json 解析那个配置文件，然后 hasUnreadMessage 这个字段一直是 true，帮我查一下是不是默认值写错了。

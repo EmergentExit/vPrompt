@@ -1,1 +1,123 @@
-//! struct_prompt module (placeholder).
+//! Structured-prompt messages (port of asr-bench prompts.py s4) plus the optional context block.
+
+use super::lang::Lang;
+use crate::PromptContext;
+
+/// Bump on every prompt change (part of the cache key). d1 = s4 + context block.
+pub const PROMPT_VERSION: &str = "d1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+impl ChatMessage {
+    fn new(role: &str, content: String) -> Self {
+        Self { role: role.into(), content }
+    }
+}
+
+const HEAD: &str = include_str!("s4/head.md");
+const CLEAN_RULES: &str = include_str!("s4/clean_rules.md");
+const RULES_ZH: &str = include_str!("s4/rules_zh.md");
+const RULES_EN: &str = include_str!("s4/rules_en.md");
+const TAIL: &str = include_str!("s4/tail.md");
+const CONTEXT_ZH: &str = include_str!("s4/context_zh.md");
+const CONTEXT_EN: &str = include_str!("s4/context_en.md");
+
+struct Example {
+    src: &'static str,
+    vocab: &'static [&'static str],
+    clean: &'static str,
+    zh: &'static str,
+    en: &'static str,
+    template: &'static str,
+}
+
+macro_rules! example {
+    ($n:literal, $vocab:expr, $template:literal) => {
+        Example {
+            src: include_str!(concat!("s4/ex", $n, "_src.md")),
+            vocab: $vocab,
+            clean: include_str!(concat!("s4/ex", $n, "_clean.md")),
+            zh: include_str!(concat!("s4/ex", $n, "_zh.md")),
+            en: include_str!(concat!("s4/ex", $n, "_en.md")),
+            template: $template,
+        }
+    };
+}
+
+const EXAMPLES: [Example; 4] = [
+    example!("1", &["cartStore.ts", "CartItem.vue"], "bug"),
+    example!("2", &["SettingsPage.vue", "localStorage"], "feature"),
+    example!("3", &["config.rs", "GitHub"], "bug"),
+    example!("4", &["fetchUser"], "none"),
+];
+
+fn system(lang: Lang) -> String {
+    let rules = match lang {
+        Lang::Zh => RULES_ZH,
+        Lang::En => RULES_EN,
+    };
+    format!("{HEAD}\n\n{CLEAN_RULES}\n\n{rules}\n\n{TAIL}")
+}
+
+fn jstr(s: &str) -> String {
+    serde_json::to_string(s).expect("string serializes")
+}
+
+/// Same bytes as Python `json.dumps({...}, ensure_ascii=False)`.
+fn answer(clean: &str, structured: &str, template: &str) -> String {
+    format!(
+        "{{\"clean\": {}, \"structured\": {}, \"template\": {}}}",
+        jstr(clean),
+        jstr(structured),
+        jstr(template)
+    )
+}
+
+/// Context block for the user message; empty fields are omitted, None when nothing is left.
+fn context_block(ctx: &PromptContext) -> Option<String> {
+    let parts: Vec<String> = [
+        ("agent", &ctx.agent_recent),
+        ("terminal", &ctx.terminal_tail),
+        ("git", &ctx.git_summary),
+    ]
+    .iter()
+    .filter(|(_, v)| !v.trim().is_empty())
+    .map(|(tag, v)| format!("<{tag}>{v}</{tag}>\n"))
+    .collect();
+    (!parts.is_empty()).then(|| format!("<context>\n{}</context>\n", parts.concat()))
+}
+
+fn user(text: &str, vocab: &[String], context: Option<&str>) -> String {
+    let head = if vocab.is_empty() { String::new() } else { format!("项目词汇（仅供参考）：{}\n", vocab.join(", ")) };
+    format!("{head}{}<transcript>{text}</transcript>", context.unwrap_or(""))
+}
+
+pub fn build_struct_messages(
+    text: &str,
+    vocab: &[String],
+    lang: Lang,
+    ctx: Option<&PromptContext>,
+) -> Vec<ChatMessage> {
+    let block = ctx.and_then(context_block);
+    let mut sys = system(lang);
+    if block.is_some() {
+        sys.push_str("\n\n");
+        sys.push_str(match lang {
+            Lang::Zh => CONTEXT_ZH,
+            Lang::En => CONTEXT_EN,
+        });
+    }
+    let mut msgs = vec![ChatMessage::new("system", sys)];
+    for ex in &EXAMPLES {
+        let v: Vec<String> = ex.vocab.iter().map(|s| s.to_string()).collect();
+        msgs.push(ChatMessage::new("user", user(ex.src, &v, None)));
+        let structured = if lang == Lang::Zh { ex.zh } else { ex.en };
+        msgs.push(ChatMessage::new("assistant", answer(ex.clean, structured, ex.template)));
+    }
+    msgs.push(ChatMessage::new("user", user(text, vocab, block.as_deref())));
+    msgs
+}
