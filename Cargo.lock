@@ -4087,6 +4087,7 @@ name = "vtext-core"
 version = "0.1.0"
 dependencies = [
  "pinyin",
+ "regex",
  "serde_json",
  "unicode-general-category",
  "unicode-normalization",
