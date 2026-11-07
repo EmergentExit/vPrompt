@@ -2,6 +2,7 @@ pub mod audio;
 pub mod clipboard;
 pub mod credentials;
 pub mod focus;
+pub mod job;
 pub mod terminal_uia;
 pub mod ui_lang;
 

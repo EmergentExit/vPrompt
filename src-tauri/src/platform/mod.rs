@@ -85,6 +85,33 @@ pub fn ui_langid() -> Option<u16> {
     }
 }
 
+/// Makes a child process die with the app, also when the app crashes or is killed
+/// (Windows: a kill-on-close Job Object).
+pub fn tie_child_to_app(child: &std::process::Child) -> Result<()> {
+    #[cfg(windows)]
+    {
+        windows::job::tie_to_app(child)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(())
+    }
+}
+
+/// True when `child` is tied to the app (see `tie_child_to_app`).
+pub fn child_tied_to_app(child: &std::process::Child) -> bool {
+    #[cfg(windows)]
+    {
+        windows::job::app_job().is_some_and(|j| j.contains(child))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        false
+    }
+}
+
 /// Bundle of platform implementations, constructed in one place.
 pub struct Platform {
     pub clipboard: Box<dyn Clipboard + Send + Sync>,

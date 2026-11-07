@@ -129,6 +129,10 @@ impl LlamaServer {
             cmd.creation_flags(0x0800_0000);
         }
         let child = cmd.spawn().map_err(|e| format!("spawn {}: {e}", exe.display()))?;
+        // Dies with the app even on a crash (Drop only covers clean exits).
+        if let Err(e) = crate::platform::tie_child_to_app(&child) {
+            eprintln!("vtext: llama-server not tied to the app: {e}");
+        }
         // From here on, Drop kills the child on any early return.
         let mut server = LlamaServer { child, port, log_path };
         let start = Instant::now();
@@ -184,7 +188,7 @@ mod smoke {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::local::hardware::Tier;
     use crate::local::models::ModelSet;
@@ -232,6 +236,39 @@ mod tests {
             std::fs::write(p, std::process::id().to_string()).unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
+    }
+
+    /// Re-entry point: with FAKE_HEALTH_PORT set, the test binary is a fake
+    /// llama-server that answers 200 on that port for 60 s.
+    #[test]
+    fn fake_health_entry() {
+        let Ok(port) = std::env::var("FAKE_HEALTH_PORT") else { return };
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::process::exit(0);
+        });
+        let l = TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        for mut c in l.incoming().flatten() {
+            let mut buf = [0u8; 512];
+            let _ = c.read(&mut buf);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    }
+
+    /// A healthy fake llama-server (this test binary) on a free port.
+    pub(crate) fn start_fake() -> Result<LlamaServer, String> {
+        let port = pick_free_port().map_err(|e| e.to_string())?;
+        let exe = std::env::current_exe().unwrap();
+        let args: Vec<String> =
+            ["--exact", "local::server::tests::fake_health_entry", "--nocapture"].iter().map(|s| s.to_string()).collect();
+        let env = vec![("FAKE_HEALTH_PORT".to_string(), port.to_string())];
+        LlamaServer::start_with(&exe, &args, &env, port, std::time::Duration::from_secs(30))
+    }
+
+    #[test]
+    fn started_server_dies_with_the_app() {
+        let srv = start_fake().unwrap();
+        assert!(crate::platform::child_tied_to_app(&srv.child));
     }
 
     #[test]
