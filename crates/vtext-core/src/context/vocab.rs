@@ -8,6 +8,12 @@ use crate::PromptContext;
 const RECENT_TURNS: usize = 3;
 const TURN_CHARS: usize = 1500;
 const ERROR_CHARS: usize = 3000;
+/// Git file names, and git function names, among the hotwords: they come first and must
+/// not push the session's names out of the 60-word ASR prompt.
+pub const GIT_FILE_WORDS: usize = 20;
+pub const GIT_FUNCTION_WORDS: usize = 20;
+/// Upper bound of the git part of the struct prompt.
+pub const GIT_SUMMARY_CHARS: usize = 2000;
 
 /// Last path component, accepting both separators (Python `Path(f).name`).
 fn file_name(p: &str) -> &str {
@@ -24,13 +30,13 @@ pub fn context_vocab(
 ) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     if let Some(g) = g {
-        words.extend(g.changed_files.iter().map(|f| file_name(f).to_string()));
+        words.extend(g.changed_files.iter().take(GIT_FILE_WORDS).map(|f| file_name(f).to_string()));
     }
     if let Some(s) = s {
         words.extend(s.files_touched.iter().map(|f| file_name(f).to_string()));
     }
     if let Some(g) = g {
-        words.extend(g.functions.iter().cloned());
+        words.extend(g.functions.iter().take(GIT_FUNCTION_WORDS).cloned());
     }
     if let Some(s) = s {
         words.extend(s.names.iter().cloned());
@@ -50,6 +56,21 @@ fn head_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// `label: a, b, c` with as many items as fit in `max` chars, then `, …`.
+fn capped_list(label: &str, items: &[String], max: usize) -> String {
+    let mut out = format!("{label}: ");
+    for (i, it) in items.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        if out.chars().count() + sep.len() + it.chars().count() + ", …".chars().count() > max {
+            out.push_str(if i == 0 { "…" } else { ", …" });
+            break;
+        }
+        out.push_str(sep);
+        out.push_str(it);
+    }
+    out
+}
+
 /// Context excerpts for the struct prompt: last 3 turns (1500 chars each) plus the last error
 /// (3000 chars max) as `agent_recent`, the terminal tail (60 lines), changed files plus functions.
 pub fn prompt_context(s: Option<&SessionContext>, g: Option<&GitContext>, terminal: &str) -> PromptContext {
@@ -64,11 +85,13 @@ pub fn prompt_context(s: Option<&SessionContext>, g: Option<&GitContext>, termin
     }
     let mut git: Vec<String> = Vec::new();
     if let Some(g) = g {
+        // Each line gets half the budget (the newline is covered by the ", …" slack).
+        let half = GIT_SUMMARY_CHARS / 2;
         if !g.changed_files.is_empty() {
-            git.push(format!("changed files: {}", g.changed_files.join(", ")));
+            git.push(capped_list("changed files", &g.changed_files, half));
         }
         if !g.functions.is_empty() {
-            git.push(format!("functions: {}", g.functions.join(", ")));
+            git.push(capped_list("functions", &g.functions, half - 1));
         }
     }
     PromptContext { agent_recent: agent.join("\n"), terminal_tail: terminal_tail(terminal), git_summary: git.join("\n") }

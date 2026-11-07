@@ -238,3 +238,43 @@ fn prompt_context_truncates() {
     let empty = prompt_context(None, None, "");
     assert_eq!(empty, Default::default());
 }
+
+#[test]
+fn git_context_caps_many_untracked_files_keeping_the_newest() {
+    use vtext_core::context::git::MAX_CHANGED_FILES;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q"], None);
+    std::fs::create_dir_all(repo.join("venv")).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    for i in 0..(MAX_CHANGED_FILES + 150) {
+        let p = repo.join("venv").join(format!("f{i:04}.py"));
+        std::fs::write(&p, "x").unwrap();
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+    }
+    std::fs::write(repo.join("zz_just_edited.py"), "y").unwrap();
+    let g = git_context(repo);
+    assert_eq!(g.changed_files.len(), MAX_CHANGED_FILES);
+    assert!(g.changed_files.contains(&"zz_just_edited.py".to_string()));
+    assert!(g.changed_files.windows(2).all(|w| w[0] <= w[1]), "still sorted by name");
+}
+
+#[test]
+fn git_summary_and_git_hotwords_are_bounded() {
+    use vtext_core::context::vocab::{GIT_FILE_WORDS, GIT_SUMMARY_CHARS};
+    let g = GitContext {
+        changed_files: (0..2000).map(|i| format!("data/very/long/folder/name/file_{i:05}.json")).collect(),
+        functions: (0..500).map(|i| format!("function_number_{i}")).collect(),
+        diff: String::new(),
+    };
+    let c = prompt_context(None, Some(&g), "");
+    assert!(c.git_summary.chars().count() <= GIT_SUMMARY_CHARS, "{}", c.git_summary.chars().count());
+    assert!(c.git_summary.starts_with("changed files: data/very/long/folder/name/file_00000.json"));
+    let s = SessionContext { names: vec!["the_function_we_discuss".into()], ..Default::default() };
+    let words = context_vocab(Some(&s), Some(&g), "", &[]);
+    let git_files = words.iter().filter(|w| w.starts_with("file_")).count();
+    assert_eq!(git_files, GIT_FILE_WORDS);
+    // The session's names still make the 60-word ASR prompt.
+    let pos = words.iter().position(|w| w == "the_function_we_discuss").unwrap();
+    assert!(pos < 60, "{pos}");
+}

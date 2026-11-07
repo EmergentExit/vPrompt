@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 
 const DIFF_LIMIT: usize = 6000;
+/// At most this many changed files are kept (the most recently modified ones), so an
+/// unignored venv or build folder cannot flood the prompt and the hotwords.
+pub const MAX_CHANGED_FILES: usize = 200;
 const FN_KW: &str = r"(?:async\s+)?(?:def|fn|function|class|pub\s+fn|func)\s+([A-Za-z_]\w*)";
 
 static HUNK_FUNC: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?m)^@@[^@]*@@\s*{FN_KW}")).unwrap());
@@ -76,6 +79,14 @@ pub fn git_context(repo: &Path) -> GitContext {
         .collect();
     files.sort();
     files.dedup();
+    if files.len() > MAX_CHANGED_FILES {
+        // Keep the most recently modified (deleted files count as oldest), then name order again.
+        let mtime = |f: &String| std::fs::metadata(repo.join(f)).and_then(|m| m.modified()).ok();
+        let mut by_age: Vec<(Option<std::time::SystemTime>, String)> = files.into_iter().map(|f| (mtime(&f), f)).collect();
+        by_age.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        files = by_age.into_iter().take(MAX_CHANGED_FILES).map(|(_, f)| f).collect();
+        files.sort();
+    }
     let diff = run_git(repo, &["diff", "-U0", "HEAD"], timeout);
     let mut functions: Vec<String> = Vec::new();
     for re in [&*HUNK_FUNC, &*ANY_DEF] {
