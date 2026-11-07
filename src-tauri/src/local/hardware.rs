@@ -7,23 +7,32 @@ use std::time::{Duration, Instant};
 /// 8 GB or more". 7.5 GiB, because nvidia-smi reports many 8 GB cards slightly
 /// below 8192 (8188 is common); 6 GB cards can't hold both models.
 pub const GPU_MIN_MIB: u64 = 7680;
+/// Minimum VRAM (MiB) for the small-GPU tier: R2T2 (ASR) and Qwen3.5-2B both fit on a
+/// 6-8 GB card, Gemma-4-E4B does not.
+pub const GPU_SMALL_MIN_MIB: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tier {
+    /// >= 7680 MiB: R2T2 and Gemma-4-E4B on the GPU.
     Gpu,
+    /// 4096..7680 MiB: R2T2 and Qwen3.5-2B on the GPU.
+    GpuSmall,
     Cpu,
 }
 
 /// Parses `nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits` output.
 pub fn detect_tier(nvidia_smi_csv: Option<&str>) -> Tier {
-    let has_big = nvidia_smi_csv
-        .map(|s| {
-            s.lines()
-                .filter_map(|l| l.trim().parse::<u64>().ok())
-                .any(|mib| mib >= GPU_MIN_MIB)
-        })
-        .unwrap_or(false);
-    if has_big { Tier::Gpu } else { Tier::Cpu }
+    // The biggest single card decides (the servers do not span cards).
+    let best = nvidia_smi_csv
+        .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max())
+        .unwrap_or(0);
+    if best >= GPU_MIN_MIB {
+        Tier::Gpu
+    } else if best >= GPU_SMALL_MIN_MIB {
+        Tier::GpuSmall
+    } else {
+        Tier::Cpu
+    }
 }
 
 /// Runs nvidia-smi (hidden window, 5 s timeout). None on any failure.
@@ -69,14 +78,17 @@ mod tests {
     #[test]
     fn tier_from_csv() {
         // "About 8 GB or more": 8 GB cards report a little under 8192 MiB.
-        assert_eq!(detect_tier(Some("6144\n")), Tier::Cpu);
-        assert_eq!(detect_tier(Some("7679\n")), Tier::Cpu);
+        assert_eq!(detect_tier(Some("6144\n")), Tier::GpuSmall);
+        assert_eq!(detect_tier(Some("7679\n")), Tier::GpuSmall);
+        assert_eq!(detect_tier(Some("4095\n")), Tier::Cpu);
         assert_eq!(detect_tier(Some("7680\n")), Tier::Gpu);
         assert_eq!(detect_tier(Some("8188\n")), Tier::Gpu);
         assert_eq!(detect_tier(Some("8192\n")), Tier::Gpu);
-        assert_eq!(detect_tier(Some("4096\n")), Tier::Cpu);
+        assert_eq!(detect_tier(Some("4096\n")), Tier::GpuSmall);
+        assert_eq!(detect_tier(Some("2048\n")), Tier::Cpu);
         assert_eq!(detect_tier(None), Tier::Cpu);
         assert_eq!(detect_tier(Some("4096\n8192\n")), Tier::Gpu);
+        assert_eq!(detect_tier(Some("2048\n6144\n")), Tier::GpuSmall);
         assert_eq!(detect_tier(Some("garbage")), Tier::Cpu);
     }
 }

@@ -368,7 +368,11 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
         let resolved = resolve_model_set(tier, &s.model_urls, local.models_dir());
         let missing = resolved.as_ref().err();
         LocalStatus {
-            tier: if tier == Tier::Gpu { "gpu" } else { "cpu" },
+            tier: match tier {
+                Tier::Gpu => "gpu",
+                Tier::GpuSmall => "gpu_small",
+                Tier::Cpu => "cpu",
+            },
             llm: if tier == Tier::Gpu { "Gemma 4 E4B" } else { "Qwen3.5-2B" },
             models_dir: local.models_dir().display().to_string(),
             files,

@@ -46,7 +46,7 @@ export interface SessionInfo {
 }
 
 export interface LocalStatus {
-  tier: "gpu" | "cpu";
+  tier: "gpu" | "gpu_small" | "cpu";
   llm: string;
   models_dir: string;
   files: { key: string; path: string; present: boolean }[];

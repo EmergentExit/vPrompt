@@ -73,7 +73,7 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
       <div className="kv">
         <span>{t.localTier}</span>
         <b>
-          {st.tier === "gpu" ? t.tierGpu : t.tierCpu} · {st.llm}
+          {st.tier === "gpu" ? t.tierGpu : st.tier === "gpu_small" ? t.tierGpuSmall : t.tierCpu} · {st.llm}
         </b>
       </div>
       <div className="kv">

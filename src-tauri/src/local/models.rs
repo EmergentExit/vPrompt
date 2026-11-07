@@ -48,7 +48,7 @@ impl ModelUrls {
     pub fn llm_for(&self, tier: Tier) -> &str {
         match tier {
             Tier::Gpu => &self.llm_gguf_gpu,
-            Tier::Cpu => &self.llm_gguf_cpu,
+            Tier::GpuSmall | Tier::Cpu => &self.llm_gguf_cpu,
         }
     }
 }
@@ -66,7 +66,7 @@ pub const DEV_GEMMA: &str =
 
 /// Where the models for a tier live. `models_dir` is None in dev: the local
 /// validated files are used directly; otherwise files sit under `models_dir`.
-/// GPU tier uses Gemma for cleanup, CPU tier Qwen.
+/// GPU tier uses Gemma for cleanup, the small-GPU and CPU tiers Qwen.
 pub fn models_for(tier: Tier, models_dir: Option<&Path>, server_dir: Option<&Path>) -> ModelSet {
     let server_dir = server_dir.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(DEV_SERVER_DIR));
     match models_dir {
@@ -84,7 +84,7 @@ pub fn models_for(tier: Tier, models_dir: Option<&Path>, server_dir: Option<&Pat
             asr_mmproj: dir.join("mmproj-r2t2-f16.gguf"),
             llm_gguf: dir.join(match tier {
                 Tier::Gpu => "gemma-4-E4B-it-Q4_K_M.gguf",
-                Tier::Cpu => "Qwen3.5-2B-Q4_K_M.gguf",
+                Tier::GpuSmall | Tier::Cpu => "Qwen3.5-2B-Q4_K_M.gguf",
             }),
             server_dir,
         },
@@ -122,6 +122,14 @@ mod tests {
         assert!(c.llm_gguf.to_string_lossy().contains("Qwen"));
         let c = models_for(Tier::Cpu, None, None);
         assert!(c.llm_gguf.to_string_lossy().contains("Qwen3.5-2B"));
+        // The small-GPU tier runs the CPU tier's small LLM, on the GPU.
+        let s = models_for(Tier::GpuSmall, None, None);
+        assert_eq!(s.llm_gguf, c.llm_gguf);
+        assert_eq!(s.asr_gguf, g.asr_gguf);
+        let s = models_for(Tier::GpuSmall, Some(Path::new("m")), None);
+        assert!(s.llm_gguf.to_string_lossy().contains("Qwen3.5-2B"));
+        let u = ModelUrls::default();
+        assert_eq!(u.llm_for(Tier::GpuSmall), u.llm_for(Tier::Cpu));
     }
 
     #[test]

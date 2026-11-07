@@ -18,7 +18,7 @@ fn s(v: &str) -> String {
 }
 
 fn ngl(tier: Tier) -> &'static str {
-    if tier == Tier::Gpu { "99" } else { "0" }
+    if tier == Tier::Cpu { "0" } else { "99" }
 }
 
 pub fn asr_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
@@ -245,10 +245,16 @@ pub(crate) mod tests {
             assert_eq!(a.iter().filter(|x| *x == "-c").count(), 1, "{a:?}");
             a[a.iter().position(|x| x == "-c").unwrap() + 1].clone()
         };
-        for tier in [Tier::Gpu, Tier::Cpu] {
+        for tier in [Tier::Gpu, Tier::GpuSmall, Tier::Cpu] {
             assert_eq!(ctx(&asr_args(&set(), tier, 1)), "4096");
             assert_eq!(ctx(&llm_args(&set(), tier, 1)), "8192");
         }
+        // Small GPU: both servers fully on the GPU, mmproj too.
+        let small = asr_args(&set(), Tier::GpuSmall, 8080);
+        assert!(!small.contains(&"--no-mmproj-offload".to_string()));
+        assert_eq!(small[small.iter().position(|a| a == "-ngl").unwrap() + 1], "99");
+        let llm = llm_args(&set(), Tier::GpuSmall, 9);
+        assert_eq!(llm[llm.iter().position(|a| a == "-ngl").unwrap() + 1], "99");
     }
 
     /// Re-entry point: when the test binary is launched with FAKE_SERVER_PIDFILE it
