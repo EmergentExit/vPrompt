@@ -12,7 +12,12 @@ fn run() -> Option<()> {
     std::io::stdin().read_to_end(&mut buf).ok()?;
     let v: Value = serde_json::from_slice(&buf).ok()?;
     let kind = match v.get("hook_event_name")?.as_str()? {
-        "SessionStart" => "session_start",
+        // Only user-side starts count; `compact` fires on its own while the agent works.
+        "SessionStart"
+            if matches!(v.get("source").and_then(Value::as_str), Some("startup" | "resume" | "clear")) =>
+        {
+            "session_start"
+        }
         "UserPromptSubmit" => "user_prompt",
         _ => return None,
     };

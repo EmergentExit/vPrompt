@@ -42,3 +42,27 @@ fn hook_ignores_unknown_and_malformed() {
     }
     assert!(!events.exists());
 }
+
+fn session_start(source: Option<&str>) -> String {
+    let src = source.map(|s| format!(r#","source":"{s}""#)).unwrap_or_default();
+    format!(r#"{{"session_id":"s2","transcript_path":"C:\\t\\s2.jsonl","cwd":"C:\\p","hook_event_name":"SessionStart"{src}}}"#)
+}
+
+#[test]
+fn hook_counts_only_user_side_session_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let events = tmp.path().join("events.jsonl");
+    // Auto-compaction and unknown sources are not the user's doing.
+    for src in [Some("compact"), Some("other"), None] {
+        let out = run(&session_start(src), &events);
+        assert!(out.status.success());
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!events.exists(), "compact SessionStart was recorded");
+    for src in ["startup", "resume", "clear"] {
+        assert!(run(&session_start(Some(src)), &events).status.success());
+    }
+    let text = std::fs::read_to_string(&events).unwrap();
+    assert_eq!(text.lines().count(), 3);
+    assert!(text.lines().all(|l| l.contains(r#""kind":"session_start""#)));
+}
