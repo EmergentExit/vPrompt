@@ -1,0 +1,1 @@
+//! clipboard (Windows) module (placeholder).

@@ -1,0 +1,29 @@
+# vText
+
+Windows-first Tauri 2 desktop app: hold a key, speak, get a prompt for coding agents.
+Layout: `crates/vtext-core` (pure logic), `crates/vtext-hook` (Claude Code hook binary), `src-tauri` (app), `src/` (React UI).
+
+## Commands
+
+- Rust tests: `cargo test --workspace`
+- Frontend build: `npm run build`
+- Debug app build: `npm run tauri build -- --debug --no-bundle`
+
+## Toolchain (Windows, Git Bash)
+
+Rust lives on E:. In every shell:
+
+```
+export RUSTUP_HOME='E:\rust\rustup' CARGO_HOME='E:\rust\cargo' PATH="/e/rust/cargo/bin:$PATH"
+```
+
+MSVC Build Tools are at `E:\BuildTools` (cargo finds them automatically). Use npm (no pnpm).
+
+## Rules
+
+- `asr-bench` (E:\项目\vText\asr-bench) is the read-only reference. Never modify it.
+- Golden files in `crates/vtext-core/tests/golden/` are regenerated only via `tools/export_golden.py`. Never hand-edit them.
+- Never commit models (`*.gguf`), binaries, API keys or `.env` files.
+- The API key lives only in Windows Credential Manager; never write it to settings, logs or crash output.
+- Code comments in English; user-facing UI text in zh and en.
+- OS-specific code goes behind the `platform` traits.

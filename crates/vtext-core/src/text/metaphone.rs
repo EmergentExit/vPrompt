@@ -1,0 +1,1 @@
+//! metaphone module (placeholder).
