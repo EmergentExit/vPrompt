@@ -1,2 +1,157 @@
-// Placeholder.
-export {};
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef } from "react";
+
+export type Lang = "zh" | "en";
+export type Mode = "cloud" | "local";
+
+export interface ModelUrls {
+  asr_gguf: string;
+  asr_mmproj: string;
+  llm_gguf_gpu: string;
+  llm_gguf_cpu: string;
+  server_dir: string;
+}
+
+export interface Settings {
+  mode: Mode;
+  output_lang: "auto" | "zh" | "en";
+  hotkey: string;
+  mic: string | null;
+  model_urls: ModelUrls;
+  license: { accepted_at: string; license_sha256: string } | null;
+  onboarded: boolean;
+}
+
+export interface SettingsView extends Settings {
+  resolved_lang: Lang;
+  hotkey_registered: boolean;
+  hotkey_error?: string | null;
+}
+
+export interface HooksStatus {
+  installed: boolean;
+  hook_exe: string;
+  hook_exe_found: boolean;
+  settings_path: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  agent: "claude" | "codex";
+  label: string;
+  cwd: string;
+  last_user_ts: number;
+  current: boolean;
+}
+
+export interface LocalStatus {
+  tier: "gpu" | "cpu";
+  llm: string;
+  models_dir: string;
+  files: { key: string; path: string; present: boolean }[];
+  ready: boolean;
+  missing: string | null;
+  license_accepted: boolean;
+  running: boolean;
+  starting: boolean;
+  downloading: boolean;
+}
+
+export interface Ref {
+  source: "agent" | "terminal" | "git";
+  text: string;
+}
+
+export interface PipelineOut {
+  clean: string;
+  structured: string;
+  template: string;
+  refs: Ref[];
+  fallback: null | "bad_json" | "empty" | "ratio";
+}
+
+export type PipelineEvent =
+  | { kind: "Transcript" | "CleanPartial" | "CleanDone" | "StructuredPartial"; text: string }
+  | { kind: "Done"; out: PipelineOut }
+  | { kind: "Failed"; message: string };
+
+export interface SessionEvent {
+  id: string | null;
+  agent: "claude" | "codex" | null;
+  label: string;
+  cwd: string | null;
+}
+
+export interface DownloadEvent {
+  state: "progress" | "done" | "failed";
+  file: string;
+  done: number;
+  total: number;
+  message: string;
+}
+
+export interface EventMap {
+  phase: { phase: "listening" | "processing" | "idle" };
+  listening: { level: number };
+  session: SessionEvent;
+  pipeline: PipelineEvent;
+  status: { key: string; message: string };
+  copied: { version: "structured" | "clean" };
+  error: { message: string };
+  download: DownloadEvent;
+  hooks: { installed: boolean; message: string };
+}
+
+export const api = {
+  getSettings: () => invoke<SettingsView>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
+  setApiKey: (key: string) => invoke<null>("set_api_key", { key }),
+  hasApiKey: () => invoke<boolean>("has_api_key"),
+  installHooks: () => invoke<HooksStatus>("install_claude_hooks"),
+  uninstallHooks: () => invoke<HooksStatus>("uninstall_claude_hooks"),
+  hooksStatus: () => invoke<HooksStatus>("claude_hooks_status"),
+  listSessions: () => invoke<SessionInfo[]>("list_sessions"),
+  pickSession: (id: string) => invoke<null>("pick_session", { id }),
+  choose: (version: "structured" | "clean") => invoke<null>("choose", { version }),
+  cancel: () => invoke<null>("cancel"),
+  localStatus: () => invoke<LocalStatus>("local_status"),
+  startDownload: (acceptLicense: boolean) => invoke<null>("start_download", { acceptLicense }),
+  r2t2License: () => invoke<string>("r2t2_license"),
+};
+
+/** Backend errors arrive as strings (or occasionally Error objects). */
+export function errText(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+
+/** Explain save failures; the hotkey case gets a dedicated message. */
+export function saveErrorText(e: unknown, unavailable: string): string {
+  const s = errText(e);
+  return s.startsWith("hotkey_unavailable") ? `${unavailable}
+${s}` : s;
+}
+
+/** Subscribe to a backend event for the lifetime of the component. */
+export function useEvent<K extends keyof EventMap>(name: K, handler: (p: EventMap[K]) => void) {
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let dead = false;
+    listen<EventMap[K]>(name, (e) => ref.current(e.payload)).then((u) => {
+      if (dead) u();
+      else off = u;
+    });
+    return () => {
+      dead = true;
+      off?.();
+    };
+  }, [name]);
+}

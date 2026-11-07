@@ -1,0 +1,97 @@
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+body {
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  color: #1f2328;
+  background: #f6f7f9;
+}
+body[data-view="overlay"] { background: transparent; overflow: hidden; color: #e8eaed; }
+
+.muted { color: #6b7280; }
+.small { font-size: 12px; }
+.good { color: #15803d; }
+.bad { color: #b91c1c; }
+.pre-line { white-space: pre-line; }
+
+/* ---------- settings / onboarding ---------- */
+.page { max-width: 720px; margin: 0 auto; padding: 20px 28px 40px; }
+.page h1 { font-size: 20px; margin: 0 0 12px; }
+.page h2 { font-size: 16px; margin: 8px 0; }
+.page h3 { font-size: 14px; margin: 12px 0 4px; }
+section { margin: 0 0 18px; }
+section > label { display: block; font-weight: 600; margin-bottom: 6px; }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.radio { display: flex; gap: 6px; align-items: center; font-weight: normal; }
+input:not([type="radio"]), select {
+  padding: 6px 8px; border: 1px solid #c7ccd4; border-radius: 6px; font: inherit; background: #fff; min-width: 260px;
+}
+.hotkey-input { cursor: pointer; font-weight: 600; }
+.hotkey-input.capturing { border-color: #2563eb; outline: 2px solid #bfdbfe; }
+.hotkey-big { font-size: 20px; font-weight: 700; }
+button {
+  padding: 6px 14px; border: 1px solid #c7ccd4; border-radius: 6px; background: #fff; font: inherit; cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+.actions { display: flex; gap: 10px; align-items: center; margin-top: 20px; }
+.banner { padding: 10px 14px; border-radius: 8px; margin: 0 0 16px; }
+.bad-box { background: #fef2f2; border: 1px solid #fca5a5; color: #7f1d1d; }
+.kv { display: flex; gap: 12px; margin: 4px 0; }
+.kv > span:first-child { width: 90px; color: #6b7280; }
+.license-text {
+  height: 220px; overflow: auto; white-space: pre-wrap; background: #fff; border: 1px solid #c7ccd4;
+  border-radius: 6px; padding: 10px; font: 12px/1.5 Consolas, "Microsoft YaHei UI", monospace;
+}
+.progress-row { display: flex; gap: 10px; align-items: center; margin: 4px 0; }
+.progress-row progress { flex: 1; }
+.url-row { display: flex; flex-direction: column; margin: 8px 0; }
+.url-row input { width: 100%; }
+details { margin: 12px 0; }
+.hotkey-label { color: #6b7280; }
+.level { height: 8px; background: #d9dde3; border-radius: 4px; overflow: hidden; }
+.level.big { height: 14px; margin: 16px 0; }
+.level-fill { height: 100%; background: #22c55e; transition: width 60ms linear; }
+
+/* ---------- overlay ---------- */
+.ov {
+  position: fixed; inset: 0; display: flex; flex-direction: column;
+  background: rgba(24, 26, 31, 0.96); border: 1px solid #3a3f48; border-radius: 12px;
+  padding: 10px 12px; overflow: hidden; user-select: none;
+}
+.ov-top { display: flex; align-items: center; gap: 8px; height: 26px; flex: none; }
+.ov-agent { width: 20px; text-align: center; color: #9aa0a6; }
+.ov-agent.claude { color: #d97757; }
+.ov-agent.codex { color: #10a37f; }
+.ov-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.ov-switch { padding: 0 6px; background: transparent; border: 1px solid #3a3f48; color: #e8eaed; border-radius: 4px; }
+.ov-state { margin-left: auto; color: #9aa0a6; font-size: 12px; }
+.ov-menu {
+  position: absolute; top: 40px; left: 12px; right: 12px; z-index: 5; max-height: 180px; overflow: auto;
+  background: #23262d; border: 1px solid #3a3f48; border-radius: 8px; display: flex; flex-direction: column;
+}
+.ov-menu button { text-align: left; background: transparent; border: 0; color: #e8eaed; border-radius: 0; padding: 6px 10px; }
+.ov-menu button:hover, .ov-menu button.current { background: #2f333c; }
+.ov-menu-empty { padding: 8px 10px; color: #9aa0a6; }
+.ov-listen { flex: 1; display: flex; align-items: center; padding: 0 8px; }
+.ov-listen .level { flex: 1; height: 10px; background: #343841; }
+.ov-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
+.ov-body.single { grid-template-columns: 1fr; }
+.ov-col {
+  min-height: 0; display: flex; flex-direction: column; background: #1f2227; border: 1px solid #343841;
+  border-radius: 8px; padding: 6px 8px; cursor: pointer;
+}
+.ov-col:hover { border-color: #5b8def; }
+.ov-title { font-size: 11px; color: #9aa0a6; margin-bottom: 2px; flex: none; }
+kbd { font: inherit; font-size: 10px; border: 1px solid #4a505a; border-radius: 3px; padding: 0 4px; margin-left: 4px; }
+.ov-text {
+  flex: 1; min-height: 0; margin: 0; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font: 13px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif; user-select: text;
+}
+.ov-text::-webkit-scrollbar { width: 6px; }
+.ov-text::-webkit-scrollbar-thumb { background: #4a505a; border-radius: 3px; }
+.ov-refs { flex: none; max-height: 70px; overflow: auto; margin-top: 4px; border-top: 1px dashed #3a3f48; padding-top: 3px; color: #9aa0a6; font-size: 11px; }
+.ov-refs ul { margin: 0; padding-left: 14px; }
+.ov-refs b { color: #7d838c; font-weight: 600; }
+.ov-note { flex: none; font-size: 11px; color: #e0a458; margin-top: 4px; }
+.ov-error { flex: none; color: #f28b82; font-size: 12px; margin-top: 4px; }
+.ov-foot { flex: none; margin-top: 6px; font-size: 11px; color: #8a9099; text-align: center; }
