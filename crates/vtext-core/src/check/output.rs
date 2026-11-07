@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::numbers::{bare_numbers, norm_num, numbers_said};
+use super::numbers::{bare_numbers, norm_num, numbers_said, numbers_said_readings};
 use crate::context_text::PromptContext;
 use crate::text::normalize::{normalize, tokenize};
 
@@ -442,8 +442,9 @@ fn known_set(known: &[String]) -> HashSet<String> {
 }
 
 /// Code-like names (and numbers) in the structured body that the speaker did not say.
-/// A name passes when it, its file name or the file name's stem was said (in the clean text or the
-/// transcript); a path also passes when its file name or stem is a known context name (path completion).
+/// A bare name passes when it was said in full (or is the file name of a said path); a path passes when
+/// it, its file name or the file name's stem was said (in the clean text or the transcript), or when its
+/// file name or stem is a known context name (path completion). List markers at line start are skipped.
 /// A context-only plain name is an addition: context names are only legitimate in the refs section,
 /// and refs are already checked verbatim against the context.
 fn fidelity_additions(clean: &str, transcript: &str, structured: &str, known: &[String]) -> Vec<String> {
@@ -456,23 +457,49 @@ fn fidelity_additions(clean: &str, transcript: &str, structured: &str, known: &[
             continue;
         }
         let v = variants(&t.text);
-        let ok = v.iter().any(|x| said.contains(x))
-            || (is_path(&t.text) && v.iter().skip(1).any(|x| known_names.contains(x)));
+        // A bare name must be said in full; a path passes on its file name or that name's stem
+        // ("config" said -> `src/config.yaml` passes, a bare `config.yaml` does not).
+        let ok = if is_path(&t.text) {
+            v.iter().any(|x| said.contains(x)) || v.iter().skip(1).any(|x| known_names.contains(x))
+        } else {
+            said.contains(&v[0])
+        };
         if !ok && seen.insert(v[0].clone()) {
             out.push(if t.call { format!("{}()", t.text) } else { t.text });
         }
     }
-    let mut nums = numbers_said(clean);
-    nums.extend(numbers_said(transcript));
+    let mut nums = numbers_said_readings(clean);
+    nums.extend(numbers_said_readings(transcript));
     for v in known {
-        nums.extend(numbers_said(v));
+        nums.extend(numbers_said_readings(v));
     }
-    for n in bare_numbers(structured) {
+    for n in bare_numbers(&strip_list_markers(structured)) {
         if !nums.contains(&norm_num(&n)) && seen.insert(n.clone()) {
             out.push(n);
         }
     }
     out
+}
+
+/// The text without list markers the model writes at line start (`1.`, `2)`, `3）`, `4、`):
+/// numbering is formatting, not a number the speaker said.
+fn strip_list_markers(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let body = line.trim_start();
+            let digits = body.chars().take_while(|c| c.is_ascii_digit()).count();
+            let rest = &body[digits..];
+            match rest.chars().next() {
+                Some(m @ ('.' | ')' | '）' | '、'))
+                    if digits > 0 && (m != '.' || rest[1..].starts_with(char::is_whitespace)) =>
+                {
+                    &rest[m.len_utf8()..]
+                }
+                _ => line,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Code-like names the speaker said (in the clean text) that the structured body lost.

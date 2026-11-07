@@ -160,3 +160,49 @@ fn hard_fallbacks_are_untouched() {
     assert_eq!(out.fallback, Some(Fallback::BadJson));
     assert!(!out.suspect);
 }
+
+#[test]
+fn list_markers_are_not_additions() {
+    let s = "## 具体要求\n1. 提交按钮没反应\n2) 看一下 @LoginForm.vue\n  3. 别改样式\n4、跑测试";
+    let out = check(TEXT, TEXT, s, &[], &PromptContext::default());
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+    // A number inside a line is still checked.
+    let out = check(TEXT, TEXT, "## 问题\n1. 等 3 秒提交按钮没反应，看 @LoginForm.vue", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["3"]);
+}
+
+#[test]
+fn adjacent_numerals_accept_both_digits() {
+    let said = "提交按钮点了没反应，大概三四个文件有问题，另外有五六十行重复，你看一下 LoginForm.vue";
+    for (body, want) in [
+        ("## 问题\n大概 3 到 4 个文件，看 @LoginForm.vue", vec![]),
+        ("## 问题\n约 3-4 个文件，50 到 60 行重复，看 @LoginForm.vue", vec![]),
+        ("## 问题\n约 5 个文件，看 @LoginForm.vue", vec!["5"]),
+    ] {
+        let out = check(said, said, body, &[], &PromptContext::default());
+        assert_eq!(out.additions, want, "{body}");
+    }
+}
+
+#[test]
+fn positional_numerals_are_read_as_digits() {
+    let said = "提交按钮点了没反应，把年份改成二零二六，版本号写一零四，你看一下 LoginForm.vue";
+    let out = check(said, said, "## 要求\n年份改成 2026，版本 104，看 @LoginForm.vue", &[], &PromptContext::default());
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+    let out = check(said, said, "## 要求\n年份改成 2025，看 @LoginForm.vue", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["2025"]);
+}
+
+#[test]
+fn bare_file_name_needs_its_full_name_said() {
+    let said = "提交按钮点了没反应，你看一下 auth 模块和 config 里的超时设置，别改样式";
+    // Only the stem was said: a bare file name is an addition, a path completes it.
+    let out = check(said, said, "## 涉及文件\n- `auth.ts`\n- `config.yaml`", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["auth.ts", "config.yaml"]);
+    let out = check(said, said, "## 涉及文件\n- @src/auth.ts\n- @conf/config.yaml", &[], &PromptContext::default());
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+    // The full name, or the file name of a said path, passes.
+    let said = "提交按钮点了没反应，你看一下 auth.ts 和 src/conf/config.yaml，别改样式";
+    let out = check(said, said, "## 涉及文件\n- `auth.ts`\n- `config.yaml`", &[], &PromptContext::default());
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+}

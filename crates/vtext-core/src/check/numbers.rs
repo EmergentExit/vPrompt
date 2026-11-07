@@ -115,6 +115,44 @@ pub fn numbers_said(text: &str) -> HashSet<String> {
     out
 }
 
+/// `numbers_said` plus two more readings of Chinese numerals, for the fidelity check only (the
+/// Python-ported `find_additions` keeps the original rule):
+/// - an approximation pair of adjacent digits counts both ways: "三四个" -> 3 and 4, "五六十" -> 50 and 60
+///   (the second digit is the first plus one, as in 一两/三四/七八);
+/// - a run of digits without units is also read position by position: "二零二六" -> 2026, "一零四" -> 104.
+pub fn numbers_said_readings(text: &str) -> HashSet<String> {
+    let mut out = numbers_said(text);
+    let chars: Vec<char> = text.chars().collect();
+    let is_cn = |c: char| CN_DIGITS.contains(c) || CN_UNITS.contains(c);
+    let mut i = 0;
+    while i < chars.len() {
+        if !is_cn(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < chars.len() && is_cn(chars[i]) {
+            i += 1;
+        }
+        let run = &chars[s..i];
+        if run.len() >= 2 && run.iter().all(|&c| cn_digit(c).is_some()) {
+            let digits: String = run.iter().map(|&c| char::from_digit(cn_digit(c).unwrap() as u32, 10).unwrap()).collect();
+            out.insert(norm_num(&digits));
+        }
+        for k in 0..run.len().saturating_sub(1) {
+            let (Some(a), Some(b)) = (cn_digit(run[k]), cn_digit(run[k + 1])) else { continue };
+            if a == 0 || b != a + 1 {
+                continue;
+            }
+            for drop in [k + 1, k] {
+                let one: String = run.iter().enumerate().filter(|(j, _)| *j != drop).map(|(_, c)| *c).collect();
+                out.insert(cn_int(&one).to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Numbers standing alone in the text (not part of a word, path, version or identifier).
 pub fn bare_numbers(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
