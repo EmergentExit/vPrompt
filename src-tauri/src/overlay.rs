@@ -224,6 +224,20 @@ pub fn local_starting(lang: Lang) -> &'static str {
     }
 }
 
+pub fn models_missing(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "缺少本地模型文件",
+        Lang::En => "Missing local model files",
+    }
+}
+
+pub fn llama_server_missing(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "找不到 llama-server：请在设置的“高级”里把 server_dir 设为它所在的文件夹",
+        Lang::En => "llama-server not found: set its folder in Settings (Advanced, server_dir)",
+    }
+}
+
 pub fn local_died(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => "本地模型服务意外退出，正在重启",

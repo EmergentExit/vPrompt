@@ -22,7 +22,8 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
     return () => clearInterval(id);
   }, [refresh]);
 
-  const needDownload = !!st && !st.ready && !!st.missing;
+  // Only missing *models* can be downloaded; a missing llama-server is a setting.
+  const needDownload = !!st && !!st.missing;
   useEffect(() => {
     if (offerDownload && needDownload && license === null) {
       api.r2t2License().then(setLicense).catch((e) => setErr(errText(e)));
@@ -86,6 +87,16 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
         <div className="kv">
           <span>{t.localMissing}</span>
           <span className="muted">{st.missing}</span>
+        </div>
+      )}
+      {st.server_missing && (
+        <div className="kv">
+          <span />
+          <span className="bad">
+            {t.serverMissing}
+            <br />
+            <span className="muted small">{st.server_missing}</span>
+          </span>
         </div>
       )}
       {offerDownload && needDownload && (

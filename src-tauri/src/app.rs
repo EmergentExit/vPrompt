@@ -342,8 +342,11 @@ pub struct LocalStatus {
     pub files: Vec<LocalFile>,
     /// All files available (downloaded, or local dev sources) and llama-server found.
     pub ready: bool,
-    /// Why not ready.
+    /// Missing model files (keys, comma separated): what a download would fetch.
     pub missing: Option<String>,
+    /// llama-server(.exe) path looked for, when it is not there (not downloadable:
+    /// the user sets `server_dir`).
+    pub server_missing: Option<String>,
     pub license_accepted: bool,
     pub running: bool,
     pub starting: bool,
@@ -363,13 +366,15 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
             .map(|(key, p)| LocalFile { key, present: p.is_file(), path: p.display().to_string() })
             .collect();
         let resolved = resolve_model_set(tier, &s.model_urls, local.models_dir());
+        let missing = resolved.as_ref().err();
         LocalStatus {
             tier: if tier == Tier::Gpu { "gpu" } else { "cpu" },
             llm: if tier == Tier::Gpu { "Gemma 4 E4B" } else { "Qwen3.5-2B" },
             models_dir: local.models_dir().display().to_string(),
             files,
             ready: resolved.is_ok(),
-            missing: resolved.err(),
+            missing: missing.and_then(|m| m.models_list()),
+            server_missing: missing.and_then(|m| m.server.as_ref()).map(|p| p.display().to_string()),
             license_accepted: crate::local::models::license_accepted(&s.license, R2T2_LICENSE_TEXT),
             running: local.running(),
             starting: local.starting(),

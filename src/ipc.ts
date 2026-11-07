@@ -51,7 +51,10 @@ export interface LocalStatus {
   models_dir: string;
   files: { key: string; path: string; present: boolean }[];
   ready: boolean;
+  /** Missing model files (downloadable). */
   missing: string | null;
+  /** llama-server path looked for, when missing (not downloadable: set server_dir). */
+  server_missing: string | null;
   license_accepted: boolean;
   running: boolean;
   starting: boolean;

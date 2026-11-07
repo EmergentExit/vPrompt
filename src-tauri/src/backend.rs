@@ -106,9 +106,38 @@ fn source_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(p))
 }
 
+/// What local mode still lacks. Model files can be downloaded; llama-server is
+/// not downloaded in this version, the user points `server_dir` at it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissingFiles {
+    /// Model keys ("asr_gguf", "asr_mmproj", "llm_gguf").
+    pub models: Vec<String>,
+    /// The llama-server executable that was looked for, when it is not there.
+    pub server: Option<PathBuf>,
+}
+
+impl MissingFiles {
+    /// Missing model keys, comma separated; None when all models are there (then
+    /// no license / download should be offered).
+    pub fn models_list(&self) -> Option<String> {
+        (!self.models.is_empty()).then(|| self.models.join(", "))
+    }
+
+    pub fn message(&self, lang: Lang) -> String {
+        let mut parts = Vec::new();
+        if let Some(list) = self.models_list() {
+            parts.push(format!("{}: {list}", overlay::models_missing(lang)));
+        }
+        if let Some(exe) = &self.server {
+            parts.push(format!("{} ({})", overlay::llama_server_missing(lang), exe.display()));
+        }
+        parts.join("\n")
+    }
+}
+
 /// Files to run with: the downloaded copy under `models_dir`, else the source
 /// itself when it is a local file (dev setup). Err lists what is missing.
-pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<ModelSet, String> {
+pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<ModelSet, MissingFiles> {
     let dl = models_for(tier, Some(models_dir), Some(Path::new(&urls.server_dir)));
     let mut missing = Vec::new();
     let mut pick = |key: &str, downloaded: PathBuf, url: &str| -> PathBuf {
@@ -129,10 +158,8 @@ pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Res
         llm_gguf: pick("llm_gguf", dl.llm_gguf.clone(), urls.llm_for(tier)),
         server_dir: dl.server_dir.clone(),
     };
-    if !set.server_exe().is_file() {
-        missing.push("llama_server".into());
-    }
-    if missing.is_empty() { Ok(set) } else { Err(format!("missing local model files: {}", missing.join(", "))) }
+    let server = Some(set.server_exe()).filter(|exe| !exe.is_file());
+    if missing.is_empty() && server.is_none() { Ok(set) } else { Err(MissingFiles { models: missing, server }) }
 }
 
 /// `%LOCALAPPDATA%\vText\models`.
@@ -215,7 +242,7 @@ pub struct LocalRuntime {
 }
 
 /// Starts both servers (replaced by fakes in tests).
-type Starter = dyn Fn(Tier, &ModelUrls, &Path) -> Result<Servers, String> + Send + Sync;
+type Starter = dyn Fn(Tier, &ModelUrls, &Path, Lang) -> Result<Servers, String> + Send + Sync;
 
 fn two_ports() -> Result<(u16, u16), String> {
     for _ in 0..5 {
@@ -228,8 +255,8 @@ fn two_ports() -> Result<(u16, u16), String> {
     Err("no free ports".into())
 }
 
-fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<Servers, String> {
-    let set = resolve_model_set(tier, urls, models_dir)?;
+fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) -> Result<Servers, String> {
+    let set = resolve_model_set(tier, urls, models_dir).map_err(|m| m.message(lang))?;
     let exe = set.server_exe();
     let (pa, pl) = two_ports()?;
     let (asr, llm) = std::thread::scope(|s| {
@@ -328,7 +355,7 @@ impl LocalRuntime {
             .spawn(move || {
                 let tier = *tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()));
                 let t = Instant::now();
-                let started = starter(tier, &urls, &models_dir);
+                let started = starter(tier, &urls, &models_dir, lang);
                 let mut g = lock(&inner);
                 let current = g.epoch == epoch;
                 let out = match started {
@@ -450,7 +477,7 @@ mod tests {
         let n = starts.clone();
         let rt = LocalRuntime::with_starter(
             Tier::Cpu,
-            Arc::new(move |_, _, _| {
+            Arc::new(move |_, _, _, _| {
                 n.fetch_add(1, Ordering::SeqCst);
                 use crate::local::server::tests::start_fake;
                 Ok(Servers { asr: start_fake()?, llm: start_fake()? })
@@ -540,7 +567,39 @@ mod tests {
         assert_eq!(set.llm_gguf, models.join("gemma-4-E4B-it-Q4_K_M.gguf"));
         // CPU tier needs Qwen, which is missing.
         let e = resolve_model_set(Tier::Cpu, &u, &models).unwrap_err();
-        assert!(e.contains("llm_gguf"), "{e}");
+        assert_eq!(e.models, vec!["llm_gguf"], "{e:?}");
+    }
+
+    #[test]
+    fn missing_llama_server_is_reported_apart_from_models() {
+        let d = tempfile::tempdir().unwrap();
+        let models = d.path().join("models");
+        let u = urls(d.path());
+        for f in ["src-asr.gguf", "src-mm.gguf", "src-gemma.gguf"] {
+            std::fs::write(d.path().join(f), b"x").unwrap();
+        }
+        // All models are there, only llama-server is missing.
+        let e = resolve_model_set(Tier::Gpu, &u, &models).unwrap_err();
+        assert!(e.models.is_empty(), "{e:?}");
+        assert_eq!(e.server, Some(d.path().join("bin").join("llama-server.exe")));
+        // Nothing to download, so no license / download offer.
+        assert_eq!(e.models_list(), None);
+        let en = e.message(Lang::En);
+        assert!(en.starts_with("llama-server not found"), "{en}");
+        assert!(en.contains("Settings") && en.contains("server_dir"), "{en}");
+        assert!(!en.contains("model files"), "{en}");
+        let zh = e.message(Lang::Zh);
+        assert!(zh.contains("llama-server") && zh.contains("设置"), "{zh}");
+        // Starting reports the same message.
+        let err = start_servers(Tier::Gpu, &u, &models, Lang::En).err().unwrap();
+        assert_eq!(err, en);
+
+        // Models missing too: both are listed, models first.
+        std::fs::remove_file(d.path().join("src-gemma.gguf")).unwrap();
+        let e = resolve_model_set(Tier::Gpu, &u, &models).unwrap_err();
+        assert_eq!(e.models_list().as_deref(), Some("llm_gguf"));
+        let en = e.message(Lang::En);
+        assert!(en.contains("llm_gguf") && en.contains("llama-server not found"), "{en}");
     }
 
     #[test]

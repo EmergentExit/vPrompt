@@ -109,7 +109,7 @@ export default function Settings() {
         <summary>{t.advanced}</summary>
         {(Object.keys(draft.model_urls) as (keyof SettingsData["model_urls"])[]).map((k) => (
           <div key={k} className="url-row">
-            <span className="muted small">{k}</span>
+            <span className="muted small">{k === "server_dir" ? t.serverDirLabel : k}</span>
             <input value={draft.model_urls[k]} onChange={(e) => setUrl(k, e.target.value)} />
           </div>
         ))}
