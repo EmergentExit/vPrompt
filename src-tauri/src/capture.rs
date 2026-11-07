@@ -14,7 +14,7 @@ use vtext_core::context::project_vocab::extract_project_vocab;
 use vtext_core::pipeline::CapturedContext;
 
 use crate::flow::{Clock, ContextSource};
-use crate::platform::TerminalReader;
+use crate::platform::{TerminalReader, WindowHandle};
 
 pub const VOCAB_TTL: Duration = Duration::from_secs(5 * 60);
 const PROJECT_VOCAB_LIMIT: usize = 150;
@@ -79,8 +79,12 @@ impl AppContext {
 }
 
 impl ContextSource for AppContext {
-    fn terminal_text(&self) -> String {
-        self.terminal.foreground_terminal_text(TERMINAL_LINES).unwrap_or_default()
+    fn terminal_text(&self, target: Option<WindowHandle>) -> String {
+        match target {
+            None => self.terminal.foreground_terminal_text(TERMINAL_LINES),
+            Some(h) => self.terminal.terminal_text_of(h, TERMINAL_LINES),
+        }
+        .unwrap_or_default()
     }
 
     fn sessions(&self, now: SystemTime) -> Vec<SessionRef> {

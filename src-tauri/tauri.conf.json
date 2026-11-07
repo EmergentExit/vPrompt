@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "dev.vtext.app",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "node tools/build-hook.mjs && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "node tools/build-hook.mjs && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -47,6 +47,9 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/vtext-claude-hook"
     ]
   }
 }

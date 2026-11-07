@@ -67,6 +67,10 @@ pub trait TerminalReader {
     /// Last `max_lines` lines of the foreground terminal, or None when the
     /// foreground window is not a supported terminal or on any error.
     fn foreground_terminal_text(&self, max_lines: usize) -> Option<String>;
+    /// Same for a given window (used when our own overlay is in front), or None.
+    fn terminal_text_of(&self, _h: WindowHandle, _max_lines: usize) -> Option<String> {
+        None
+    }
 }
 
 /// OS UI language id (primary LANGID), if available.

@@ -60,8 +60,10 @@ pub trait AudioSource: Send + Sync {
 
 /// Blocking context readers; called on a blocking thread while the user speaks.
 pub trait ContextSource: Send + Sync {
-    /// Foreground terminal text ("" when none). Read first, while it is still in front.
-    fn terminal_text(&self) -> String;
+    /// Terminal text ("" when none). `target` None: the foreground window (read
+    /// first, while it is still in front); Some: that window (the foreground is
+    /// our own overlay/settings window).
+    fn terminal_text(&self, target: Option<WindowHandle>) -> String;
     fn sessions(&self, now: SystemTime) -> Vec<SessionRef>;
     /// Session transcript, git, project vocab. None when there is nothing at all.
     fn read(&self, session: Option<&SessionRef>, terminal: &str) -> Option<CapturedContext>;
@@ -88,6 +90,10 @@ pub trait Ui: Send + Sync {
     fn emit(&self, ev: UiEvent);
     fn show_overlay(&self, focus: bool);
     fn hide_overlay(&self);
+    /// True when `h` is one of the app's own windows (overlay, settings).
+    fn owns_window(&self, _h: WindowHandle) -> bool {
+        false
+    }
 }
 
 pub struct Deps {
@@ -123,6 +129,8 @@ struct State {
     focus: WindowHandle,
     /// True once the overlay has taken focus.
     focus_taken: bool,
+    /// Window whose terminal the capture reads (None: the foreground window).
+    term_target: Option<WindowHandle>,
     capture: Option<CaptureRx>,
     task: Option<JoinHandle<()>>,
     /// Last utterance audio (re-run on a session pick).
@@ -178,6 +186,7 @@ impl Controller {
                 pressed_at: now,
                 focus: WindowHandle::default(),
                 focus_taken: false,
+                term_target: None,
                 capture: None,
                 task: None,
                 audio: None,
@@ -243,8 +252,17 @@ impl Controller {
             st.seq += 1;
             st.phase = Phase::Listening;
             st.pressed_at = self.d.clock.now();
-            st.focus = self.d.focus.foreground();
-            st.focus_taken = false;
+            let fg = self.d.focus.foreground();
+            if self.d.ui.owns_window(fg) && st.focus != WindowHandle::default() {
+                // Pressed again while our overlay (or settings) is in front: keep
+                // the window the user came from, and read that one's terminal.
+                st.focus_taken = true;
+                st.term_target = Some(st.focus);
+            } else {
+                st.focus = fg;
+                st.focus_taken = self.d.ui.owns_window(fg);
+                st.term_target = None;
+            }
             st.results = Results::default();
             st.audio = None;
             st.capture = None;
@@ -419,8 +437,9 @@ impl Controller {
     fn spawn_capture(self: &Arc<Self>, seq: u64, manual: Option<(String, SystemTime)>) -> CaptureRx {
         let (tx, rx) = watch::channel(None);
         let me = self.clone();
+        let target = lock(&self.st).term_target;
         self.rt.spawn_blocking(move || {
-            let terminal = me.d.context.terminal_text();
+            let terminal = me.d.context.terminal_text(target);
             let now = me.d.clock.wall();
             let sessions = me.d.context.sessions(now);
             let current = pick_current(&sessions, manual, now);
@@ -594,14 +613,21 @@ pub(crate) mod tests {
         pub sessions: Vec<SessionRef>,
         pub read_delay: Duration,
         pub reads: Mutex<Vec<Option<String>>>,
+        pub terminal_targets: Mutex<Vec<Option<WindowHandle>>>,
     }
     impl FakeCtx {
         pub fn new(sessions: Vec<SessionRef>) -> Arc<Self> {
-            Arc::new(Self { sessions, read_delay: Duration::ZERO, reads: Mutex::new(vec![]) })
+            Arc::new(Self {
+                sessions,
+                read_delay: Duration::ZERO,
+                reads: Mutex::new(vec![]),
+                terminal_targets: Mutex::new(vec![]),
+            })
         }
     }
     impl ContextSource for FakeCtx {
-        fn terminal_text(&self) -> String {
+        fn terminal_text(&self, target: Option<WindowHandle>) -> String {
+            self.terminal_targets.lock().unwrap().push(target);
             String::new()
         }
         fn sessions(&self, _now: SystemTime) -> Vec<SessionRef> {
@@ -659,6 +685,9 @@ pub(crate) mod tests {
         }
         fn hide_overlay(&self) {
             self.hides.fetch_add(1, Ordering::SeqCst);
+        }
+        fn owns_window(&self, h: WindowHandle) -> bool {
+            h == OVERLAY_HWND
         }
     }
 
@@ -750,13 +779,21 @@ pub(crate) mod tests {
         }
     }
 
-    #[derive(Default)]
+    /// Handle the fake UI treats as its own overlay window.
+    pub const OVERLAY_HWND: WindowHandle = WindowHandle(9999);
+
     pub struct FakeFocus {
+        pub fg: Mutex<WindowHandle>,
         pub restored: Mutex<Vec<WindowHandle>>,
+    }
+    impl Default for FakeFocus {
+        fn default() -> Self {
+            Self { fg: Mutex::new(WindowHandle(4242)), restored: Mutex::new(vec![]) }
+        }
     }
     impl Focus for FakeFocus {
         fn foreground(&self) -> WindowHandle {
-            WindowHandle(4242)
+            *self.fg.lock().unwrap()
         }
         fn restore(&self, h: WindowHandle) {
             self.restored.lock().unwrap().push(h);
@@ -1008,6 +1045,7 @@ pub(crate) mod tests {
             sessions: vec![session("s1", "a")],
             read_delay: Duration::from_secs(3),
             reads: Mutex::new(vec![]),
+            terminal_targets: Mutex::new(vec![]),
         });
         let r = rig_with(ctx, FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false));
         let c = r.c.clone();
@@ -1056,5 +1094,28 @@ pub(crate) mod tests {
         assert_eq!(r.c.sessions().1.as_deref(), Some("s2"));
         let c = r.c.clone();
         assert!(tokio::task::spawn_blocking(move || c.pick_session("nope")).await.unwrap().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn press_while_overlay_focused_keeps_original_window() {
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        // The result overlay now has focus; the user presses again.
+        *r.focus.fg.lock().unwrap() = OVERLAY_HWND;
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
+        // The second capture reads the terminal of the original window, not the overlay.
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![None, Some(WindowHandle(4242))]);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242)]);
+
+        // Cancel while listening from the overlay also returns to the original window.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
+        assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242), WindowHandle(4242)]);
     }
 }

@@ -16,6 +16,7 @@ use crate::backend::{
 };
 use crate::capture::AppContext;
 use crate::flow::{Backend, Controller, Deps, SystemClock, Ui};
+use crate::hookbin;
 use crate::hotkey::{self, HotkeyMsg};
 use crate::local::hardware::Tier;
 use crate::local::models::{models_for, record_acceptance};
@@ -55,6 +56,8 @@ pub struct AppState {
     pub hotkey_tx: std::sync::mpsc::Sender<HotkeyMsg>,
     /// The hotkey currently registered (None: registration failed).
     pub hotkey: Mutex<Option<String>>,
+    /// Why the configured hotkey is not registered (localized), if it is not.
+    pub hotkey_error: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -87,6 +90,8 @@ pub struct SettingsView {
     pub resolved_lang: &'static str,
     /// The hotkey is registered with the OS (false: taken by another app).
     pub hotkey_registered: bool,
+    /// Localized reason when it is not registered.
+    pub hotkey_error: Option<String>,
 }
 
 fn view(state: &AppState) -> SettingsView {
@@ -94,6 +99,7 @@ fn view(state: &AppState) -> SettingsView {
         settings: state.snapshot(),
         resolved_lang: lang_str(state.lang()),
         hotkey_registered: state.hotkey.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+        hotkey_error: state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
     }
 }
 
@@ -113,11 +119,30 @@ pub async fn save_settings(
     let mut new = settings;
     // Only start_download records a license acceptance.
     new.license = old.license.clone();
-    if new.hotkey != old.hotkey {
-        hotkey::parse(&new.hotkey)?;
-        let prev = state.hotkey.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        hotkey::register(&app, &new.hotkey, prev.as_deref())?;
-        *state.hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(new.hotkey.clone());
+    {
+        // Register (also retried when the earlier registration failed), then save;
+        // a failed save restores the previous registration.
+        let mut active = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        let reg = hotkey::PluginRegistrar(&app);
+        let res = hotkey::apply(&reg, active.as_deref(), &new.hotkey, || {
+            new.save_to(&state.settings_path).map_err(|e| format!("save_failed: {e}"))
+        });
+        match res {
+            Ok(h) => {
+                *active = Some(h);
+                *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Some(t) = app.tray_by_id(tray::TRAY_ID) {
+                    let _ = t.set_tooltip(Some("vText"));
+                }
+            }
+            Err(e) => {
+                if e.starts_with("hotkey_unavailable") {
+                    *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(hotkey::unavailable_message(state.lang(), &new.hotkey));
+                }
+                return Err(e);
+            }
+        }
     }
     if new.mic != old.mic {
         state.recorder.set_device(new.mic.clone());
@@ -126,7 +151,6 @@ pub async fn save_settings(
     if (old.mode == Mode::Local && new.mode != Mode::Local) || new.model_urls != old.model_urls {
         state.local.stop();
     }
-    new.save_to(&state.settings_path).map_err(|e| format!("save_failed: {e}"))?;
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = new.clone();
     if new.output_lang != old.output_lang {
         tray::set_lang(&app, state.lang());
@@ -162,7 +186,9 @@ pub async fn has_api_key(state: tauri::State<'_, AppState>) -> Result<bool, Stri
 #[derive(Serialize)]
 pub struct HooksStatus {
     pub installed: bool,
+    /// Installed hook path registered in Claude Code (`%LOCALAPPDATA%\vText\bin\vtext-hook.exe`).
     pub hook_exe: String,
+    /// A hook binary is available (installed copy or shipped with the app).
     pub hook_exe_found: bool,
     pub settings_path: String,
 }
@@ -179,28 +205,34 @@ fn claude_settings_path() -> PathBuf {
     }
 }
 
-/// `vtext-hook.exe` next to the app executable.
-fn hook_exe() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent().map(|d| d.join("vtext-hook.exe")).unwrap_or_else(|| PathBuf::from("vtext-hook.exe"))
+/// Hook binary shipped with this app (sidecar or cargo output next to the exe).
+fn hook_source() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    hookbin::find_source(exe.parent()?)
 }
 
 fn hooks_status() -> HooksStatus {
-    let (settings, exe) = (claude_settings_path(), hook_exe());
+    let (settings, exe) = (claude_settings_path(), hookbin::default_installed_path());
     HooksStatus {
         installed: hooks_installed(&settings, &exe),
         hook_exe: exe.display().to_string(),
-        hook_exe_found: exe.is_file(),
+        hook_exe_found: hookbin::is_exe(&exe) || hook_source().is_some(),
         settings_path: settings.display().to_string(),
     }
 }
 
+/// Copies the shipped hook to the stable per-user path (if newer) and
+/// registers that path in Claude Code's settings.json.
 fn do_install_hooks() -> Result<HooksStatus, String> {
-    let exe = hook_exe();
-    if !exe.is_file() {
-        return Err(format!("hook_exe_missing: {}", exe.display()));
+    let dest = hookbin::default_installed_path();
+    match hook_source() {
+        Some(src) => {
+            hookbin::stage(&src, &dest).map_err(|e| format!("hook_copy_failed: {e}"))?;
+        }
+        None if hookbin::is_exe(&dest) => {}
+        None => return Err("hook_exe_missing".into()),
     }
-    install_hooks(&claude_settings_path(), &exe).map_err(|e| format!("install_failed: {e}"))?;
+    install_hooks(&claude_settings_path(), &dest).map_err(|e| format!("install_failed: {e}"))?;
     Ok(hooks_status())
 }
 
@@ -455,16 +487,32 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         downloading: Arc::new(AtomicBool::new(false)),
         hotkey_tx,
         hotkey: Mutex::new(None),
+        hotkey_error: Mutex::new(None),
     });
 
-    match hotkey::register(&handle, &snapshot.hotkey, None) {
+    tray::build(&handle, backend.lang())?;
+    let reg = hotkey::PluginRegistrar(&handle);
+    let mut show_settings = !snapshot.onboarded;
+    match hotkey::Registrar::register(&reg, &snapshot.hotkey) {
         Ok(()) => {
             *app.state::<AppState>().hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.hotkey.clone());
             eprintln!("vtext: hotkey {} registered", snapshot.hotkey);
         }
-        Err(e) => eprintln!("vtext: hotkey {}: {e}", snapshot.hotkey),
+        Err(e) => {
+            // Not silent: the reason goes to the settings window (shown now,
+            // also via get_settings.hotkey_error), the tray tooltip and an event.
+            eprintln!("vtext: hotkey {}: {e}", snapshot.hotkey);
+            let msg = hotkey::unavailable_message(backend.lang(), &snapshot.hotkey);
+            *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+            if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
+                let _ = t.set_tooltip(Some(format!("vText: {msg}")));
+            }
+            let st = app.state::<AppState>();
+            st.ui.emit(UiEvent::Status { key: "hotkey_unavailable".into(), message: msg.clone() });
+            st.ui.emit(UiEvent::Error { message: msg });
+            show_settings = true;
+        }
     }
-    tray::build(&handle, backend.lang())?;
 
     // The settings window hides instead of closing: the app lives in the tray.
     if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
@@ -476,7 +524,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    if !snapshot.onboarded {
+    if show_settings {
         overlay::show_settings(&handle);
     }
     Ok(())

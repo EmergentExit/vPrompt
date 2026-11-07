@@ -1,0 +1,139 @@
+//! Where the Claude Code hook binary comes from and where it is installed.
+//!
+//! The app ships the hook as a Tauri sidecar (`vtext-claude-hook.exe` next to
+//! the app exe; built by `tools/build-hook.mjs`). In a plain cargo build the
+//! cargo output `vtext-hook.exe` next to the exe is used instead. Claude Code's
+//! settings.json must point at a path that survives app updates and `cargo
+//! clean`, so the hook is copied to `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`
+//! and that path is registered.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Sidecar name next to the app exe (bundle `externalBin`, triple suffix stripped).
+pub const SIDECAR_EXE: &str = "vtext-claude-hook.exe";
+/// Cargo's own output name (dev builds).
+pub const CARGO_EXE: &str = "vtext-hook.exe";
+/// Name of the installed copy.
+pub const INSTALLED_EXE: &str = "vtext-hook.exe";
+
+/// A real Windows executable (build.rs writes an empty placeholder sidecar
+/// when the hook was not built).
+pub fn is_exe(p: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(p) else { return false };
+    bytes.len() >= 64 && bytes.starts_with(b"MZ")
+}
+
+/// The hook binary shipped with the app: the sidecar, else the cargo output.
+pub fn find_source(exe_dir: &Path) -> Option<PathBuf> {
+    [SIDECAR_EXE, CARGO_EXE].iter().map(|n| exe_dir.join(n)).find(|p| is_exe(p))
+}
+
+/// `<local_app_data>\vText\bin\vtext-hook.exe`.
+pub fn installed_path(local_app_data: &Path) -> PathBuf {
+    local_app_data.join("vText").join("bin").join(INSTALLED_EXE)
+}
+
+/// `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`.
+pub fn default_installed_path() -> PathBuf {
+    installed_path(&std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir))
+}
+
+fn needs_copy(src: &Path, dest: &Path) -> bool {
+    if !is_exe(dest) {
+        return true;
+    }
+    let (Ok(s), Ok(d)) = (std::fs::metadata(src), std::fs::metadata(dest)) else { return true };
+    let newer = match (s.modified(), d.modified()) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => true,
+    };
+    newer || s.len() != d.len()
+}
+
+/// Copies `src` to `dest` when `dest` is missing, not an exe, older or a
+/// different size. Writes via a temp file + rename. If `dest` is a valid hook
+/// that cannot be replaced right now (Claude Code is running it), it is kept.
+/// Returns whether a copy happened.
+pub fn stage(src: &Path, dest: &Path) -> io::Result<bool> {
+    if !needs_copy(src, dest) {
+        return Ok(false);
+    }
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = dest.with_extension("exe.tmp");
+    std::fs::copy(src, &tmp)?;
+    match std::fs::rename(&tmp, dest) {
+        Ok(()) => Ok(true),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            if is_exe(dest) { Ok(false) } else { Err(e) }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_exe(p: &Path, tag: u8) {
+        let mut b = b"MZ".to_vec();
+        b.extend(std::iter::repeat_n(tag, 200));
+        std::fs::write(p, b).unwrap();
+    }
+
+    #[test]
+    fn find_source_prefers_real_sidecar_and_skips_placeholder() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(find_source(d.path()), None);
+        std::fs::write(d.path().join(SIDECAR_EXE), b"").unwrap(); // build.rs placeholder
+        assert_eq!(find_source(d.path()), None);
+        fake_exe(&d.path().join(CARGO_EXE), 1);
+        assert_eq!(find_source(d.path()), Some(d.path().join(CARGO_EXE)));
+        fake_exe(&d.path().join(SIDECAR_EXE), 2);
+        assert_eq!(find_source(d.path()), Some(d.path().join(SIDECAR_EXE)));
+    }
+
+    #[test]
+    fn stage_copies_once_and_replaces_when_newer() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("app").join(SIDECAR_EXE);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fake_exe(&src, 1);
+        let dest = installed_path(&d.path().join("lad"));
+        assert!(dest.ends_with(r"vText\bin\vtext-hook.exe"));
+        assert!(stage(&src, &dest).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&src).unwrap());
+        // Same file again: no copy.
+        assert!(!stage(&src, &dest).unwrap());
+        // Newer build: replaced.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut b = b"MZ".to_vec();
+        b.extend(std::iter::repeat_n(7u8, 300));
+        std::fs::write(&src, &b).unwrap();
+        assert!(stage(&src, &dest).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), b);
+        // A corrupt installed copy is repaired.
+        std::fs::write(&dest, b"junk").unwrap();
+        assert!(stage(&src, &dest).unwrap());
+        assert!(is_exe(&dest));
+    }
+
+    #[test]
+    fn hooks_point_at_the_installed_copy() {
+        // Temp Claude settings only; never the real ~/.claude/settings.json.
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join(CARGO_EXE);
+        fake_exe(&src, 3);
+        let dest = installed_path(&d.path().join("lad"));
+        stage(&src, &dest).unwrap();
+        let settings = d.path().join(".claude").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        vtext_core::hook_install::install_hooks(&settings, &dest).unwrap();
+        assert!(vtext_core::hook_install::hooks_installed(&settings, &dest));
+        assert!(!vtext_core::hook_install::hooks_installed(&settings, &src));
+        let raw = std::fs::read_to_string(&settings).unwrap();
+        assert!(raw.contains(r"vText\\bin\\vtext-hook.exe"), "{raw}");
+    }
+}

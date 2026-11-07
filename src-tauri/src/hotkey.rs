@@ -67,26 +67,75 @@ pub fn parse(hotkey: &str) -> Result<Shortcut, String> {
     hotkey.trim().parse::<Shortcut>().map_err(|e| format!("invalid_hotkey: {e}"))
 }
 
-/// Registers `hotkey`, replacing `previous`. On failure the previous one is
-/// registered again and the error returned ("invalid_hotkey: ..." or
-/// "hotkey_unavailable: ...").
-pub fn register<R: Runtime>(app: &AppHandle<R>, hotkey: &str, previous: Option<&str>) -> Result<(), String> {
-    let new = parse(hotkey)?;
-    let gs = app.global_shortcut();
-    let old = previous.and_then(|p| parse(p).ok());
-    if let Some(o) = old {
-        if o == new && gs.is_registered(o) {
+/// OS hotkey registration (the global-shortcut plugin; a fake in tests).
+pub trait Registrar {
+    fn register(&self, hotkey: &str) -> Result<(), String>;
+    fn unregister(&self, hotkey: &str);
+}
+
+pub struct PluginRegistrar<'a, R: Runtime>(pub &'a AppHandle<R>);
+
+impl<R: Runtime> Registrar for PluginRegistrar<'_, R> {
+    fn register(&self, hotkey: &str) -> Result<(), String> {
+        let sc = parse(hotkey)?;
+        let gs = self.0.global_shortcut();
+        if gs.is_registered(sc) {
             return Ok(());
         }
-        let _ = gs.unregister(o);
+        gs.register(sc).map_err(|e| format!("hotkey_unavailable: {e}"))
     }
-    match gs.register(new) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            if let Some(o) = old {
-                let _ = gs.register(o);
+    fn unregister(&self, hotkey: &str) {
+        if let Ok(sc) = parse(hotkey) {
+            let _ = self.0.global_shortcut().unregister(sc);
+        }
+    }
+}
+
+/// Makes `new` the active hotkey and persists the settings, keeping both
+/// consistent:
+/// - registers `new` whenever it is not the active registration (also when the
+///   string did not change but the earlier registration failed);
+/// - on registration failure the previous hotkey stays active and nothing is saved;
+/// - on save failure the previous registration is restored.
+///
+/// Returns the hotkey that is active afterwards (Ok) or the error.
+pub fn apply(
+    reg: &dyn Registrar,
+    active: Option<&str>,
+    new: &str,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
+    parse(new)?;
+    let changed = active != Some(new);
+    if changed {
+        if let Some(a) = active {
+            reg.unregister(a);
+        }
+        if let Err(e) = reg.register(new) {
+            if let Some(a) = active {
+                let _ = reg.register(a);
             }
-            Err(format!("hotkey_unavailable: {e}"))
+            return Err(e);
+        }
+    }
+    if let Err(e) = save() {
+        if changed {
+            reg.unregister(new);
+            if let Some(a) = active {
+                let _ = reg.register(a);
+            }
+        }
+        return Err(e);
+    }
+    Ok(new.to_string())
+}
+
+/// User-facing reason for a hotkey that could not be registered.
+pub fn unavailable_message(lang: vtext_core::prompt::lang::Lang, hotkey: &str) -> String {
+    match lang {
+        vtext_core::prompt::lang::Lang::Zh => format!("热键 {hotkey} 已被其他程序占用，请在设置里换一个"),
+        vtext_core::prompt::lang::Lang::En => {
+            format!("The hotkey {hotkey} is used by another program; choose another one in Settings")
         }
     }
 }
@@ -98,8 +147,75 @@ mod tests {
     #[test]
     fn default_hotkey_parses() {
         let a = parse(crate::settings::DEFAULT_HOTKEY).unwrap();
-        let b = parse("ctrl+alt+space").unwrap();
+        let b = parse("ctrl+shift+space").unwrap();
         assert_eq!(a, b);
         assert!(parse("Ctrl+Alt+Nope").is_err());
+    }
+
+    /// Records calls; hotkeys in `taken` cannot be registered.
+    #[derive(Default)]
+    struct FakeReg {
+        taken: Vec<String>,
+        active: std::sync::Mutex<Vec<String>>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+    impl Registrar for FakeReg {
+        fn register(&self, h: &str) -> Result<(), String> {
+            self.calls.lock().unwrap().push(format!("+{h}"));
+            if self.taken.iter().any(|t| t == h) {
+                return Err("hotkey_unavailable: taken".into());
+            }
+            self.active.lock().unwrap().push(h.to_string());
+            Ok(())
+        }
+        fn unregister(&self, h: &str) {
+            self.calls.lock().unwrap().push(format!("-{h}"));
+            self.active.lock().unwrap().retain(|a| a != h);
+        }
+    }
+
+    #[test]
+    fn apply_registers_saves_and_reverts() {
+        // Same string, but nothing active (startup registration failed): retried.
+        let r = FakeReg::default();
+        assert_eq!(apply(&r, None, "Ctrl+Shift+Space", || Ok(())).unwrap(), "Ctrl+Shift+Space");
+        assert_eq!(*r.active.lock().unwrap(), vec!["Ctrl+Shift+Space"]);
+
+        // Already active and unchanged: no re-registration, just save.
+        let r = FakeReg::default();
+        apply(&r, Some("Ctrl+Shift+Space"), "Ctrl+Shift+Space", || Ok(())).unwrap();
+        assert!(r.calls.lock().unwrap().is_empty());
+
+        // New hotkey taken: old one restored, nothing saved.
+        let r = FakeReg { taken: vec!["Alt+Space".into()], ..Default::default() };
+        r.active.lock().unwrap().push("Ctrl+Shift+Space".into());
+        let mut saved = false;
+        let e = apply(&r, Some("Ctrl+Shift+Space"), "Alt+Space", || {
+            saved = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(e.starts_with("hotkey_unavailable"), "{e}");
+        assert!(!saved);
+        assert_eq!(*r.active.lock().unwrap(), vec!["Ctrl+Shift+Space"]);
+
+        // Save fails: the new registration is undone, the old one restored.
+        let r = FakeReg::default();
+        r.active.lock().unwrap().push("Ctrl+Shift+Space".into());
+        let e = apply(&r, Some("Ctrl+Shift+Space"), "Ctrl+Alt+F9", || Err("save_failed: disk".into())).unwrap_err();
+        assert_eq!(e, "save_failed: disk");
+        assert_eq!(*r.active.lock().unwrap(), vec!["Ctrl+Shift+Space"]);
+
+        // Invalid string: nothing touched.
+        let r = FakeReg::default();
+        assert!(apply(&r, Some("Ctrl+Shift+Space"), "Ctrl+Nope", || Ok(())).is_err());
+        assert!(r.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unavailable_message_zh_en() {
+        use vtext_core::prompt::lang::Lang;
+        assert!(unavailable_message(Lang::Zh, "Ctrl+Alt+Space").contains("已被其他程序占用"));
+        assert!(unavailable_message(Lang::En, "Ctrl+Alt+Space").contains("used by another program"));
     }
 }

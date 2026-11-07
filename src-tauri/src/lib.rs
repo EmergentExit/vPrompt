@@ -5,6 +5,7 @@ mod capture;
 mod flow;
 #[cfg(test)]
 mod flow_it;
+mod hookbin;
 mod hotkey;
 mod local;
 mod overlay;

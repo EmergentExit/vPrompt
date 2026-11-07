@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::local::models::{LicenseAcceptance, ModelUrls};
 
-pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+/// Ctrl+Alt+Space was the plan default but is taken by another program on the dev machine.
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
 pub const OUTPUT_LANGS: [&str; 3] = ["auto", "zh", "en"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -103,7 +104,7 @@ mod tests {
         let d = Settings::default();
         assert_eq!(d.mode, Mode::Cloud);
         assert_eq!(d.output_lang, "auto");
-        assert_eq!(d.hotkey, "Ctrl+Alt+Space");
+        assert_eq!(d.hotkey, "Ctrl+Shift+Space");
         assert_eq!(d.mic, None);
         assert_eq!(d.model_urls, ModelUrls::default());
         assert!(d.model_urls.llm_for(Tier::Gpu).contains("gemma-4-E4B"));
@@ -132,7 +133,7 @@ mod tests {
         std::fs::write(&p, r#"{"mode":"local","output_lang":"zh"}"#).unwrap();
         let l = Settings::load_from(&p);
         assert_eq!((l.mode, l.output_lang.as_str()), (Mode::Local, "zh"));
-        assert_eq!(l.hotkey, "Ctrl+Alt+Space");
+        assert_eq!(l.hotkey, "Ctrl+Shift+Space");
         assert_eq!(l.model_urls, ModelUrls::default());
 
         // Corrupt file: defaults, no panic.
