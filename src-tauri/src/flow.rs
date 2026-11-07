@@ -116,8 +116,8 @@ type CaptureRx = watch::Receiver<Option<Arc<Capture>>>;
 
 #[derive(Default)]
 struct Results {
-    transcript: String,
-    clean: String,
+    /// The clean field once the model closed it (never a partial).
+    clean_done: Option<String>,
     done: Option<StructOut>,
 }
 
@@ -241,7 +241,7 @@ impl Controller {
     /// Hotkey down.
     pub fn press(self: &Arc<Self>) {
         let _op = lock(&self.ops);
-        let (seq, manual) = {
+        let (seq, manual, target) = {
             let mut st = lock(&self.st);
             if st.phase == Phase::Listening {
                 return; // key repeat
@@ -268,11 +268,11 @@ impl Controller {
             st.results = Results::default();
             st.audio = None;
             st.capture = None;
-            (st.seq, st.manual.clone())
+            (st.seq, st.manual.clone(), st.term_target)
         };
         self.d.ui.emit(UiEvent::Phase(Phase::Listening));
         // Capture first: it reads the terminal while it is still the foreground window.
-        let rx = self.spawn_capture(seq, manual);
+        let rx = self.spawn_capture(seq, manual, target);
         lock(&self.st).capture = Some(rx);
         if let Err(e) = self.d.recorder.start() {
             eprintln!("vtext: recorder start failed: {e}");
@@ -347,12 +347,15 @@ impl Controller {
             if st.phase != Phase::Processing {
                 return Err("nothing to copy".into());
             }
-            let text = match &st.results.done {
-                Some(o) => copy_text(o, v, st.lang),
-                // Not finished yet: the clean text so far (or the transcript).
-                None if !st.results.clean.is_empty() => st.results.clean.clone(),
-                None if !st.results.transcript.is_empty() => st.results.transcript.clone(),
-                None => return Err("nothing to copy yet".into()),
+            // Never copy text that is still streaming: the structured version only after
+            // Done, the clean version once its field is closed.
+            let text = match (&st.results.done, v) {
+                (Some(o), _) => copy_text(o, v, st.lang),
+                (None, Version::Clean) => match &st.results.clean_done {
+                    Some(c) => c.clone(),
+                    None => return Err("clean version not finished yet".into()),
+                },
+                (None, Version::Structured) => return Err("structured version not finished yet".into()),
             };
             (st.seq, text, st.focus, st.lang)
         };
@@ -407,12 +410,14 @@ impl Controller {
         let mut st = lock(&self.st);
         st.manual = manual.clone();
         let phase = st.phase;
+        // The overlay may be in front now: read the terminal of the window the user came from.
+        let target = Some(st.focus);
         match phase {
             Phase::Idle => Ok(()),
             Phase::Listening => {
                 let seq = st.seq;
                 drop(st);
-                let rx = self.spawn_capture(seq, manual);
+                let rx = self.spawn_capture(seq, manual, target);
                 lock(&self.st).capture = Some(rx);
                 Ok(())
             }
@@ -427,7 +432,7 @@ impl Controller {
                 // Tells the UI to clear the shown result.
                 self.d.ui.emit(UiEvent::Phase(Phase::Processing));
                 drop(st);
-                let rx = self.spawn_capture(seq, manual);
+                let rx = self.spawn_capture(seq, manual, target);
                 lock(&self.st).capture = Some(rx.clone());
                 let deadline = tokio::time::Instant::now() + PICK_CONTEXT_WAIT;
                 self.start_utterance(seq, wav, lang, Some(rx), deadline);
@@ -436,10 +441,14 @@ impl Controller {
         }
     }
 
-    fn spawn_capture(self: &Arc<Self>, seq: u64, manual: Option<(String, SystemTime)>) -> CaptureRx {
+    fn spawn_capture(
+        self: &Arc<Self>,
+        seq: u64,
+        manual: Option<(String, SystemTime)>,
+        target: Option<WindowHandle>,
+    ) -> CaptureRx {
         let (tx, rx) = watch::channel(None);
         let me = self.clone();
-        let target = lock(&self.st).term_target;
         self.rt.spawn_blocking(move || {
             let terminal = me.d.context.terminal_text(target);
             let now = me.d.clock.wall();
@@ -516,10 +525,12 @@ impl Controller {
             return false;
         }
         match &ev {
-            PipelineEvent::Transcript(t) => st.results.transcript = t.clone(),
-            PipelineEvent::CleanPartial(t) | PipelineEvent::CleanDone(t) => st.results.clean = t.clone(),
+            PipelineEvent::CleanDone(t) => st.results.clean_done = Some(t.clone()),
             PipelineEvent::Done(o) => st.results.done = Some(o.clone()),
-            PipelineEvent::StructuredPartial(_) | PipelineEvent::Failed(_) => {}
+            PipelineEvent::Transcript(_)
+            | PipelineEvent::CleanPartial(_)
+            | PipelineEvent::StructuredPartial(_)
+            | PipelineEvent::Failed(_) => {}
         }
         self.d.ui.emit(UiEvent::Pipeline(ev));
         true
@@ -752,6 +763,7 @@ pub(crate) mod tests {
 
     pub struct FakeBackend {
         pub asr: Arc<FakeAsr>,
+        pub llm: Arc<dyn ChatStream>,
         pub calls: AtomicUsize,
         pub lang: Lang,
     }
@@ -762,7 +774,7 @@ pub(crate) mod tests {
         }
         async fn clients(&self, _ui: Arc<dyn Ui>) -> Result<Clients, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Clients { asr: self.asr.clone(), llm: Arc::new(FakeChat), cloud: false })
+            Ok(Clients { asr: self.asr.clone(), llm: self.llm.clone(), cloud: false })
         }
     }
 
@@ -813,12 +825,31 @@ pub(crate) mod tests {
         pub focus: Arc<FakeFocus>,
     }
 
+    /// Streams `chunks`, then never ends (Done only after the 60 s deadline).
+    pub struct StallChat(pub Vec<&'static str>);
+    #[async_trait]
+    impl ChatStream for StallChat {
+        async fn stream(
+            &self,
+            _m: &[ChatMessage],
+            _s: &Value,
+            _n: usize,
+        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+            let parts: Vec<vtext_core::client::Result<String>> = self.0.iter().map(|c| Ok(c.to_string())).collect();
+            Ok(futures::stream::iter(parts).chain(futures::stream::pending()).boxed())
+        }
+    }
+
     pub fn rig_with(ctx: Arc<FakeCtx>, asr: Arc<FakeAsr>) -> Rig {
+        rig_full(ctx, asr, Arc::new(FakeChat))
+    }
+
+    pub fn rig_full(ctx: Arc<FakeCtx>, asr: Arc<FakeAsr>, llm: Arc<dyn ChatStream>) -> Rig {
         let clock = FakeClock::new();
         let rec = Arc::new(FakeRec::default());
         *rec.samples.lock().unwrap() = speech(1.0);
         let ui = Arc::new(FakeUi::default());
-        let backend = Arc::new(FakeBackend { asr, calls: AtomicUsize::new(0), lang: Lang::Zh });
+        let backend = Arc::new(FakeBackend { asr, llm, calls: AtomicUsize::new(0), lang: Lang::Zh });
         let clip = Arc::new(FakeClip::default());
         let focus = Arc::new(FakeFocus::default());
         let c = Controller::new(
@@ -1073,9 +1104,12 @@ pub(crate) mod tests {
         let (list, current) = r.c.sessions();
         assert_eq!(list.len(), 2);
         assert_eq!(current.as_deref(), Some("s1"));
+        // After release the overlay is in front; the re-run must still read the original window.
+        *r.focus.fg.lock().unwrap() = OVERLAY_HWND;
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.pick_session("s2")).await.unwrap().unwrap();
         wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![None, Some(WindowHandle(4242))]);
         let wavs = r.backend.asr.wavs.lock().unwrap().clone();
         assert_eq!(wavs.len(), 2);
         assert_eq!(wavs[0], wavs[1]);
@@ -1119,5 +1153,51 @@ pub(crate) mod tests {
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
         assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242), WindowHandle(4242)]);
+    }
+    fn has_pipeline(r: &Rig, kind: &str) -> bool {
+        r.ui.names().iter().any(|n| n == &format!("pipeline:{kind}"))
+    }
+
+    const FULL_CLEAN: &str = "把 foo 函数改成 bar 然后跑一下单元测试看看结果";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn choose_before_done_never_copies_partial_text() {
+        // Clean still streaming (not closed): nothing may be copied.
+        let llm = Arc::new(StallChat(vec![r#"{"clean":"把 foo 函数改"#]));
+        let r = rig_full(FakeCtx::new(vec![session("s1", "a")]), FakeAsr::new(FULL_CLEAN, false), llm);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("CleanPartial", 5, || has_pipeline(&r, "CleanPartial")).await;
+        for v in [Version::Structured, Version::Clean] {
+            let c = r.c.clone();
+            assert!(tokio::task::spawn_blocking(move || c.choose(v)).await.unwrap().is_err(), "{v:?}");
+        }
+        assert_eq!(*r.clip.text.lock().unwrap(), None);
+        assert!(!r.ui.names().contains(&"copied".to_string()));
+        assert_eq!(r.c.phase(), Phase::Processing);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_copy_allowed_once_clean_is_closed() {
+        let llm = Arc::new(StallChat(vec![
+            r#"{"clean":"把 foo 函数改成 bar "#,
+            r###"然后跑一下单元测试看看结果","structured":"## 任务\n把 `foo` 函"###,
+        ]));
+        let r = rig_full(FakeCtx::new(vec![session("s1", "a")]), FakeAsr::new(FULL_CLEAN, false), llm);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("StructuredPartial", 5, || has_pipeline(&r, "StructuredPartial")).await;
+        assert!(!r.ui.has_done());
+        // The structured version is still streaming: Enter does nothing.
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.choose(Version::Structured)).await.unwrap().is_err());
+        assert_eq!(*r.clip.text.lock().unwrap(), None);
+        // The clean version is complete: Shift+Enter copies all of it.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some(FULL_CLEAN));
+        let copied = r.ui.events.lock().unwrap().iter().find_map(|e| match e {
+            UiEvent::Copied { version } => Some(*version),
+            _ => None,
+        });
+        assert_eq!(copied, Some(Version::Clean));
     }
 }
