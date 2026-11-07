@@ -1,4 +1,90 @@
-//! OS abstraction traits (placeholder; filled in Task 13).
+//! OS abstraction traits. Everything OS-specific lives behind these; only
+//! `platform::windows` touches Windows APIs. A macOS module can be added later
+//! with its own `default_platform()` without touching callers.
+
+#![allow(dead_code)]
 
 #[cfg(windows)]
 pub mod windows;
+
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use windows::default_platform;
+
+/// Error type for platform operations (message only; never contains secrets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformError(pub String);
+
+impl std::fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PlatformError {}
+
+pub type Result<T> = std::result::Result<T, PlatformError>;
+
+pub(crate) fn err<E: std::fmt::Display>(ctx: &str, e: E) -> PlatformError {
+    PlatformError(format!("{ctx}: {e}"))
+}
+
+/// Raw interleaved audio as captured from the input device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Captured {
+    pub samples: Vec<f32>,
+    pub rate: u32,
+    pub channels: u16,
+}
+
+/// Opaque foreground-window identifier (platform defined meaning).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WindowHandle(pub isize);
+
+pub trait Recorder {
+    fn start(&mut self) -> Result<()>;
+    /// Stops capturing and returns everything captured since `start()`.
+    fn stop(&mut self) -> Result<Captured>;
+    /// Recent RMS level, 0..1.
+    fn level(&self) -> f32;
+}
+
+pub trait Clipboard {
+    fn set_text(&self, s: &str) -> Result<()>;
+}
+
+pub trait Focus {
+    fn foreground(&self) -> WindowHandle;
+    fn restore(&self, h: WindowHandle);
+}
+
+pub trait Credentials {
+    fn get(&self) -> Result<Option<String>>;
+    fn set(&self, key: &str) -> Result<()>;
+    fn delete(&self) -> Result<()>;
+}
+
+pub trait TerminalReader {
+    /// Last `max_lines` lines of the foreground terminal, or None when the
+    /// foreground window is not a supported terminal or on any error.
+    fn foreground_terminal_text(&self, max_lines: usize) -> Option<String>;
+}
+
+/// OS UI language id (primary LANGID), if available.
+pub fn ui_langid() -> Option<u16> {
+    #[cfg(windows)]
+    {
+        windows::ui_lang::ui_langid()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Bundle of platform implementations, constructed in one place.
+pub struct Platform {
+    pub clipboard: Box<dyn Clipboard + Send + Sync>,
+    pub focus: Box<dyn Focus + Send + Sync>,
+    pub credentials: Box<dyn Credentials + Send + Sync>,
+    pub terminal: Box<dyn TerminalReader + Send + Sync>,
+}

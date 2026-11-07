@@ -1,6 +1,94 @@
 pub mod audio;
 pub mod clipboard;
-pub mod focus;
 pub mod credentials;
-pub mod ui_lang;
+pub mod focus;
 pub mod terminal_uia;
+pub mod ui_lang;
+
+use super::Platform;
+
+/// Construct all Windows implementations in one place. The recorder is created
+/// separately (`audio::CpalRecorder::new`) because it is not `Send`.
+pub fn default_platform() -> Platform {
+    Platform {
+        clipboard: Box::new(clipboard::WinClipboard),
+        focus: Box::new(focus::WinFocus),
+        credentials: Box::new(credentials::WinCredentials::default()),
+        terminal: Box::new(terminal_uia::UiaTerminalReader),
+    }
+}
+
+#[cfg(test)]
+mod smoke {
+    use super::*;
+    use crate::platform::*;
+
+    #[test]
+    #[ignore]
+    fn recorder_records_2s() {
+        let mut r = audio::CpalRecorder::new(None);
+        r.start().expect("start");
+        let mut peak = 0f32;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            peak = peak.max(r.level());
+        }
+        let c = r.stop().expect("stop");
+        println!(
+            "captured {} samples, rate {}, ch {}, peak level {peak}",
+            c.samples.len(),
+            c.rate,
+            c.channels
+        );
+        assert!(!c.samples.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn clipboard_sets_text() {
+        let p = default_platform();
+        p.clipboard.set_text("vText smoke test").expect("set");
+        let got = arboard::Clipboard::new().unwrap().get_text().unwrap();
+        println!("clipboard now: {got}");
+        assert_eq!(got, "vText smoke test");
+    }
+
+    #[test]
+    #[ignore]
+    fn focus_roundtrip() {
+        let p = default_platform();
+        let h = p.focus.foreground();
+        println!("foreground handle {h:?}");
+        p.focus.restore(h);
+        assert_eq!(p.focus.foreground(), h);
+    }
+
+    #[test]
+    #[ignore]
+    fn credentials_roundtrip_test_service() {
+        let c = credentials::WinCredentials::with_service("vText-test");
+        c.set("dummy-secret").expect("set");
+        assert_eq!(c.get().expect("get").as_deref(), Some("dummy-secret"));
+        c.delete().expect("delete");
+        assert_eq!(c.get().expect("get after delete"), None);
+        println!("credentials set/get/delete ok (service vText-test)");
+    }
+
+    #[test]
+    #[ignore]
+    fn ui_langid_reports() {
+        let id = ui_langid();
+        println!("ui langid: {id:?}");
+        assert!(id.is_some());
+    }
+
+    #[test]
+    #[ignore]
+    fn terminal_text_or_none() {
+        let p = default_platform();
+        match p.terminal.foreground_terminal_text(20) {
+            Some(t) => println!("terminal text ({} chars):\n{t}", t.len()),
+            None => println!("terminal reader returned None (no Windows Terminal in foreground)"),
+        }
+    }
+}
