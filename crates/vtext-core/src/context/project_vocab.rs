@@ -66,7 +66,8 @@ fn regex_symbols(src: &str) -> Vec<String> {
 
 /// relative path -> last commit time, newest commit wins; empty outside a git repo.
 fn git_times(root: &Path) -> HashMap<String, f64> {
-    let out = run_git(root, &["log", "--format=@%ct", "--name-only"], Duration::from_secs(60));
+    // The last 2000 commits are plenty for ranking and keep big histories fast.
+    let out = run_git(root, &["log", "-n", "2000", "--format=@%ct", "--name-only"], Duration::from_secs(60));
     let mut times = HashMap::new();
     let mut ts = 0.0;
     for line in out.lines() {

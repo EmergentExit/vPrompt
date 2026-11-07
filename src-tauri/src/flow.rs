@@ -14,7 +14,9 @@ use tokio::task::JoinHandle;
 use vtext_core::check::output::StructOut;
 use vtext_core::client::chat_stream::ChatStream;
 use vtext_core::client::openai_asr::Asr;
+use vtext_core::context::claude::SessionContext;
 use vtext_core::context::current::{SessionRef, pick_current};
+use vtext_core::context::git::GitContext;
 use vtext_core::pipeline::{self, CapturedContext, PipelineEvent, Utterance};
 use vtext_core::prompt::lang::Lang;
 
@@ -65,8 +67,14 @@ pub trait ContextSource: Send + Sync {
     /// our own overlay/settings window).
     fn terminal_text(&self, target: Option<WindowHandle>) -> String;
     fn sessions(&self, now: SystemTime) -> Vec<SessionRef>;
-    /// Session transcript, git, project vocab. None when there is nothing at all.
-    fn read(&self, session: Option<&SessionRef>, terminal: &str) -> Option<CapturedContext>;
+    // The three parts below run in parallel; each one is used as soon as it is
+    // ready, and whatever is missing at the deadline is left out.
+    /// The session transcript.
+    fn session(&self, s: &SessionRef) -> Option<SessionContext>;
+    /// Uncommitted changes in the session's cwd.
+    fn git(&self, s: &SessionRef) -> Option<GitContext>;
+    /// Project vocab of the session's cwd.
+    fn project_vocab(&self, s: &SessionRef) -> Vec<String>;
 }
 
 pub struct Clients {
@@ -108,11 +116,55 @@ pub struct Deps {
 
 // ---- state ----
 
+/// Context collected so far for one utterance; parts land independently.
+#[derive(Default)]
 struct Capture {
-    context: Option<CapturedContext>,
+    /// Terminal text and the current session, once known.
+    base: Option<(String, Option<SessionRef>)>,
+    session: Option<SessionContext>,
+    git: Option<GitContext>,
+    vocab: Vec<String>,
+    /// Parts (session, git, vocab) still being read.
+    pending: usize,
 }
 
-type CaptureRx = watch::Receiver<Option<Arc<Capture>>>;
+enum Part {
+    Session(Option<SessionContext>),
+    Git(Option<GitContext>),
+    Vocab(Vec<String>),
+}
+
+impl Capture {
+    fn complete(&self) -> bool {
+        self.base.is_some() && self.pending == 0
+    }
+
+    fn apply(&mut self, p: Part) {
+        match p {
+            Part::Session(s) => self.session = s,
+            Part::Git(g) => self.git = g,
+            Part::Vocab(v) => self.vocab = v,
+        }
+        self.pending = self.pending.saturating_sub(1);
+    }
+
+    /// The context from whatever parts are ready. None when there is nothing at all.
+    fn context(&self) -> Option<CapturedContext> {
+        let (terminal, current) = self.base.as_ref()?;
+        if current.is_none() && terminal.trim().is_empty() {
+            return None;
+        }
+        Some(CapturedContext {
+            session: self.session.clone(),
+            git: self.git.clone(),
+            terminal: terminal.clone(),
+            project_vocab: self.vocab.clone(),
+            label: current.as_ref().map(|s| s.label.clone()).unwrap_or_default(),
+        })
+    }
+}
+
+type CaptureRx = watch::Receiver<Capture>;
 
 #[derive(Default)]
 struct Results {
@@ -447,7 +499,8 @@ impl Controller {
         manual: Option<(String, SystemTime)>,
         target: Option<WindowHandle>,
     ) -> CaptureRx {
-        let (tx, rx) = watch::channel(None);
+        let (tx, rx) = watch::channel(Capture::default());
+        let tx = Arc::new(tx);
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             let terminal = me.d.context.terminal_text(target);
@@ -455,8 +508,26 @@ impl Controller {
             let sessions = me.d.context.sessions(now);
             let current = pick_current(&sessions, manual, now);
             me.emit_if(seq, UiEvent::Session(session_info(current.as_ref())));
-            let context = me.d.context.read(current.as_ref(), &terminal);
-            let _ = tx.send(Some(Arc::new(Capture { context })));
+            const PARTS: usize = 3;
+            let pending = if current.is_some() { PARTS } else { 0 };
+            tx.send_modify(|c| {
+                c.base = Some((terminal, current.clone()));
+                c.pending = pending;
+            });
+            let Some(s) = current else { return };
+            // Session, git and project vocab are independent: each lands when it is ready.
+            for i in 0..PARTS {
+                let (me2, s, tx) = (me.clone(), s.clone(), tx.clone());
+                me.rt.spawn_blocking(move || {
+                    let ctx = &me2.d.context;
+                    let part = match i {
+                        0 => Part::Session(ctx.session(&s)),
+                        1 => Part::Git(ctx.git(&s)),
+                        _ => Part::Vocab(ctx.project_vocab(&s)),
+                    };
+                    tx.send_modify(|c| c.apply(part));
+                });
+            }
         });
         rx
     }
@@ -489,11 +560,9 @@ impl Controller {
     ) {
         let context = match capture {
             Some(mut rx) => {
-                let ready = tokio::time::timeout_at(ctx_deadline, rx.wait_for(|c| c.is_some()))
-                    .await
-                    .map(|r| r.is_ok())
-                    .unwrap_or(false);
-                if ready { rx.borrow().as_ref().and_then(|c| c.context.clone()) } else { None }
+                // Wait for every part, but at the deadline go with what is there.
+                let _ = tokio::time::timeout_at(ctx_deadline, rx.wait_for(Capture::complete)).await;
+                rx.borrow().context()
             }
             None => None,
         };
@@ -550,7 +619,7 @@ pub(crate) mod tests {
     use vtext_core::client::chat_stream::ChatStream;
     use vtext_core::client::openai_asr::Asr;
     use vtext_core::context::current::SessionRef;
-    use vtext_core::pipeline::{CapturedContext, PipelineEvent};
+    use vtext_core::pipeline::PipelineEvent;
     use vtext_core::prompt::lang::Lang;
     use vtext_core::prompt::struct_prompt::ChatMessage;
 
@@ -624,38 +693,50 @@ pub(crate) mod tests {
 
     pub struct FakeCtx {
         pub sessions: Vec<SessionRef>,
+        /// Delay of the session transcript read.
         pub read_delay: Duration,
+        /// Delay of the project vocab.
+        pub vocab_delay: Duration,
+        pub terminal: String,
         pub reads: Mutex<Vec<Option<String>>>,
         pub terminal_targets: Mutex<Vec<Option<WindowHandle>>>,
     }
     impl FakeCtx {
         pub fn new(sessions: Vec<SessionRef>) -> Arc<Self> {
-            Arc::new(Self {
+            Arc::new(Self::plain(sessions))
+        }
+        pub fn plain(sessions: Vec<SessionRef>) -> Self {
+            Self {
                 sessions,
                 read_delay: Duration::ZERO,
+                vocab_delay: Duration::ZERO,
+                terminal: String::new(),
                 reads: Mutex::new(vec![]),
                 terminal_targets: Mutex::new(vec![]),
-            })
+            }
         }
     }
+    /// Hotword that only the fake session transcript yields.
+    pub const SESSION_NAME: &str = "session_only_name";
     impl ContextSource for FakeCtx {
         fn terminal_text(&self, target: Option<WindowHandle>) -> String {
             self.terminal_targets.lock().unwrap().push(target);
-            String::new()
+            self.terminal.clone()
         }
         fn sessions(&self, _now: SystemTime) -> Vec<SessionRef> {
             self.sessions.clone()
         }
-        fn read(&self, s: Option<&SessionRef>, terminal: &str) -> Option<CapturedContext> {
+        fn session(&self, s: &SessionRef) -> Option<SessionContext> {
             std::thread::sleep(self.read_delay);
-            self.reads.lock().unwrap().push(s.map(|s| s.session_id.clone()));
-            let s = s?;
-            Some(CapturedContext {
-                terminal: terminal.to_string(),
-                project_vocab: vec!["HotwordMatcher".into()],
-                label: s.label.clone(),
-                ..Default::default()
-            })
+            self.reads.lock().unwrap().push(Some(s.session_id.clone()));
+            Some(SessionContext { names: vec![SESSION_NAME.into()], ..Default::default() })
+        }
+        fn git(&self, _s: &SessionRef) -> Option<GitContext> {
+            None
+        }
+        fn project_vocab(&self, _s: &SessionRef) -> Vec<String> {
+            std::thread::sleep(self.vocab_delay);
+            vec!["HotwordMatcher".into()]
         }
     }
 
@@ -1074,13 +1155,29 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn slow_capture_waits_at_most_300ms_after_release() {
-        let ctx = Arc::new(FakeCtx {
-            sessions: vec![session("s1", "a")],
-            read_delay: Duration::from_secs(3),
-            reads: Mutex::new(vec![]),
-            terminal_targets: Mutex::new(vec![]),
-        });
-        let r = rig_with(ctx, FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false));
+        // A slow session read: the terminal and project vocab still make it.
+        let mut ctx = FakeCtx::plain(vec![session("s1", "a")]);
+        ctx.read_delay = Duration::from_secs(3);
+        ctx.terminal = "error: parse_header_v2 failed".into();
+        let words = hotwords_with_slow_part(ctx).await;
+        assert!(words.contains(&"parse_header_v2".to_string()), "{words:?}");
+        assert!(words.contains(&"HotwordMatcher".to_string()), "{words:?}");
+        assert!(!words.contains(&SESSION_NAME.to_string()), "{words:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slow_project_vocab_does_not_hold_back_the_rest() {
+        let mut ctx = FakeCtx::plain(vec![session("s1", "a")]);
+        ctx.vocab_delay = Duration::from_secs(3);
+        let words = hotwords_with_slow_part(ctx).await;
+        assert!(words.contains(&SESSION_NAME.to_string()), "{words:?}");
+        assert!(!words.contains(&"HotwordMatcher".to_string()), "{words:?}");
+    }
+
+    /// Runs one utterance where one context part takes 3 s; returns the ASR hotwords.
+    /// The pipeline must start ~300 ms after release, not wait for the slow part.
+    async fn hotwords_with_slow_part(ctx: FakeCtx) -> Vec<String> {
+        let r = rig_with(Arc::new(ctx), FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false));
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
         r.clock.advance(Duration::from_secs(1));
@@ -1091,9 +1188,9 @@ pub(crate) mod tests {
         let waited = t.elapsed();
         assert!(waited >= Duration::from_millis(280), "{waited:?}");
         assert!(waited < Duration::from_millis(1500), "{waited:?}");
-        // Ran without context: no hotwords.
-        assert!(r.backend.asr.hotwords.lock().unwrap()[0].is_empty());
         wait_until("Done", 5, || r.ui.has_done()).await;
+        let words = r.backend.asr.hotwords.lock().unwrap()[0].clone();
+        words
     }
 
     #[tokio::test(flavor = "multi_thread")]

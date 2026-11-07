@@ -1,17 +1,16 @@
 //! Real context source: current session, git, project vocab (cached), terminal text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use vtext_core::context::claude::read_claude_session;
+use vtext_core::context::claude::{SessionContext, read_claude_session};
 use vtext_core::context::codex::read_codex_session;
 use vtext_core::context::current::{SessionRef, default_codex_home, list_sessions};
 use vtext_core::context::events::default_events_path;
-use vtext_core::context::git::git_context;
+use vtext_core::context::git::{GitContext, git_context};
 use vtext_core::context::project_vocab::extract_project_vocab;
-use vtext_core::pipeline::CapturedContext;
 
 use crate::flow::{Clock, ContextSource};
 use crate::platform::{TerminalReader, WindowHandle};
@@ -22,23 +21,73 @@ const PROJECT_VOCAB_LIMIT: usize = 150;
 const SESSION_RECORDS: usize = 200;
 const TERMINAL_LINES: usize = 200;
 
-/// Project vocab per cwd, reused for 5 minutes (it walks the tree and runs git log).
 #[derive(Default)]
+struct VocabInner {
+    map: HashMap<PathBuf, (Instant, Vec<String>)>,
+    /// cwds whose vocab is being computed right now (one computation per cwd).
+    busy: HashSet<PathBuf>,
+}
+
+/// Project vocab per cwd (it walks the tree and runs git log), stale-while-revalidate:
+/// a fresh entry (< 5 min) is returned as is; a stale one is returned at once and
+/// refreshed on a background thread; with no entry the caller computes it (the
+/// capture runs it on its own thread, so the utterance never waits for it).
+#[derive(Default, Clone)]
 pub struct VocabCache {
-    map: Mutex<HashMap<PathBuf, (Instant, Vec<String>)>>,
+    inner: Arc<Mutex<VocabInner>>,
+}
+
+/// Clears the busy flag even if the computation panics.
+struct BusyGuard {
+    cache: VocabCache,
+    key: PathBuf,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.cache.lock().busy.remove(&self.key);
+    }
 }
 
 impl VocabCache {
-    pub fn get(&self, cwd: &Path, now: Instant, compute: impl FnOnce() -> Vec<String>) -> Vec<String> {
-        if let Some((at, v)) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(cwd) {
-            if now.saturating_duration_since(*at) < VOCAB_TTL {
-                return v.clone();
+    fn lock(&self) -> MutexGuard<'_, VocabInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn get(
+        &self,
+        cwd: &Path,
+        now: Instant,
+        compute: impl FnOnce() -> Vec<String> + Send + 'static,
+    ) -> Vec<String> {
+        let stale = {
+            let mut g = self.lock();
+            let cached = g.map.get(cwd).cloned();
+            if let Some((at, v)) = &cached {
+                if now.saturating_duration_since(*at) < VOCAB_TTL {
+                    return v.clone();
+                }
             }
+            if !g.busy.insert(cwd.to_path_buf()) {
+                // Already being computed: serve what we have (maybe nothing).
+                return cached.map(|c| c.1).unwrap_or_default();
+            }
+            cached.map(|c| c.1)
+        };
+        let guard = BusyGuard { cache: self.clone(), key: cwd.to_path_buf() };
+        let run = move || {
+            let v = compute();
+            guard.cache.lock().map.insert(guard.key.clone(), (now, v.clone()));
+            drop(guard);
+            v
+        };
+        match stale {
+            Some(old) => {
+                std::thread::spawn(run);
+                old
+            }
+            None => run(),
         }
-        // Computed outside the lock: concurrent captures for other cwds don't wait.
-        let v = compute();
-        self.map.lock().unwrap_or_else(|e| e.into_inner()).insert(cwd.to_path_buf(), (now, v.clone()));
-        v
     }
 }
 
@@ -78,6 +127,11 @@ impl AppContext {
     }
 }
 
+/// The session's cwd, if it is an existing folder.
+fn cwd_of(s: &SessionRef) -> Option<PathBuf> {
+    Some(PathBuf::from(&s.cwd)).filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
 impl ContextSource for AppContext {
     fn terminal_text(&self, target: Option<WindowHandle>) -> String {
         match target {
@@ -92,42 +146,23 @@ impl ContextSource for AppContext {
         list_sessions(&events, &self.codex_home, now)
     }
 
-    fn read(&self, s: Option<&SessionRef>, terminal: &str) -> Option<CapturedContext> {
-        if s.is_none() && terminal.trim().is_empty() {
-            return None;
+    fn session(&self, s: &SessionRef) -> Option<SessionContext> {
+        let p = Path::new(&s.transcript_path);
+        Some(if s.agent == "codex" { read_codex_session(p, SESSION_RECORDS) } else { read_claude_session(p, SESSION_RECORDS) })
+    }
+
+    fn git(&self, s: &SessionRef) -> Option<GitContext> {
+        cwd_of(s).map(|c| git_context(&c))
+    }
+
+    fn project_vocab(&self, s: &SessionRef) -> Vec<String> {
+        match cwd_of(s).filter(|c| is_project_dir(c, self.home.as_deref())) {
+            Some(c) => {
+                let dir = c.clone();
+                self.vocab.get(&c, self.clock.now(), move || extract_project_vocab(&dir, PROJECT_VOCAB_LIMIT))
+            }
+            None => Vec::new(),
         }
-        let cwd = s.map(|s| PathBuf::from(&s.cwd)).filter(|p| !p.as_os_str().is_empty() && p.is_dir());
-        let project = cwd.clone().filter(|c| is_project_dir(c, self.home.as_deref()));
-        // Session, git and project vocab are independent: read them in parallel.
-        let (session, git, vocab) = std::thread::scope(|sc| {
-            let session = sc.spawn(|| {
-                s.map(|s| {
-                    let p = Path::new(&s.transcript_path);
-                    if s.agent == "codex" {
-                        read_codex_session(p, SESSION_RECORDS)
-                    } else {
-                        read_claude_session(p, SESSION_RECORDS)
-                    }
-                })
-            });
-            let git = sc.spawn(|| cwd.as_deref().map(git_context));
-            let vocab = sc.spawn(|| match project.as_deref() {
-                Some(c) => self.vocab.get(c, self.clock.now(), || extract_project_vocab(c, PROJECT_VOCAB_LIMIT)),
-                None => Vec::new(),
-            });
-            (
-                session.join().unwrap_or_default(),
-                git.join().unwrap_or_default(),
-                vocab.join().unwrap_or_default(),
-            )
-        });
-        Some(CapturedContext {
-            session,
-            git,
-            terminal: terminal.to_string(),
-            project_vocab: vocab,
-            label: s.map(|s| s.label.clone()).unwrap_or_default(),
-        })
     }
 }
 
@@ -138,23 +173,72 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    fn counted(calls: &Arc<AtomicUsize>, tag: &'static str, delay: Duration) -> impl FnOnce() -> Vec<String> + Send + 'static {
+        let calls = calls.clone();
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(delay);
+            vec![tag.to_string()]
+        }
+    }
+
+    fn wait_for(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn vocab_cached_per_cwd_for_5_min() {
         let cache = VocabCache::default();
-        let calls = AtomicUsize::new(0);
-        let f = |tag: &str| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            vec![tag.to_string()]
-        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let t0 = Instant::now();
+        let (a, b) = (Path::new(r"E:\a"), Path::new(r"E:\b"));
+        let z = Duration::ZERO;
+        assert_eq!(cache.get(a, t0, counted(&calls, "a1", z)), vec!["a1"]);
+        assert_eq!(cache.get(a, t0 + Duration::from_secs(299), counted(&calls, "a2", z)), vec!["a1"]);
+        assert_eq!(cache.get(b, t0 + Duration::from_secs(10), counted(&calls, "b1", z)), vec!["b1"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stale_vocab_is_served_at_once_and_refreshed_in_background() {
+        let cache = VocabCache::default();
+        let calls = Arc::new(AtomicUsize::new(0));
         let t0 = Instant::now();
         let a = Path::new(r"E:\a");
-        let b = Path::new(r"E:\b");
-        assert_eq!(cache.get(a, t0, || f("a1")), vec!["a1"]);
-        assert_eq!(cache.get(a, t0 + Duration::from_secs(299), || f("a2")), vec!["a1"]);
-        assert_eq!(cache.get(b, t0 + Duration::from_secs(10), || f("b1")), vec!["b1"]);
+        cache.get(a, t0, counted(&calls, "old", Duration::ZERO));
+        // Stale after 5 min: the old list comes back immediately although the refresh takes 400 ms.
+        let t1 = t0 + Duration::from_secs(301);
+        let started = Instant::now();
+        assert_eq!(cache.get(a, t1, counted(&calls, "new", Duration::from_millis(400))), vec!["old"]);
+        assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
+        // Single flight: a second stale read while refreshing starts nothing.
+        assert_eq!(cache.get(a, t1, counted(&calls, "again", Duration::ZERO)), vec!["old"]);
+        wait_for("refresh", || cache.get(a, t1, || vec![]) == vec!["new"]);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(cache.get(a, t0 + Duration::from_secs(301), || f("a3")), vec!["a3"]);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn cold_vocab_being_computed_is_not_computed_twice() {
+        let cache = VocabCache::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let t0 = Instant::now();
+        let first = {
+            let (cache, calls) = (cache.clone(), calls.clone());
+            std::thread::spawn(move || cache.get(Path::new(r"E:\c"), t0, counted(&calls, "c1", Duration::from_millis(300))))
+        };
+        wait_for("first compute", || calls.load(Ordering::SeqCst) == 1);
+        assert!(cache.get(Path::new(r"E:\c"), t0, counted(&calls, "c2", Duration::ZERO)).is_empty());
+        assert_eq!(first.join().unwrap(), vec!["c1"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // A panicking computation does not leave the cwd stuck as busy.
+        let d = Path::new(r"E:\d");
+        let c2 = cache.clone();
+        let _ = std::thread::spawn(move || c2.get(Path::new(r"E:\d"), t0, || panic!("walk failed"))).join();
+        assert_eq!(cache.get(d, t0, counted(&calls, "d1", Duration::ZERO)), vec!["d1"]);
     }
 
     #[test]
