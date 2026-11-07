@@ -80,9 +80,14 @@ export default function Overlay() {
   useEvent("error", ({ message }) => setError(message));
   useEvent("copied", ({ version }) => setCopied(version));
 
-  const choose = useCallback((v: "structured" | "clean") => {
-    api.choose(v).catch((e) => setError(errText(e)));
-  }, []);
+  const canCopy = !!out || clean !== "" || structured !== "";
+  const choose = useCallback(
+    (v: "structured" | "clean") => {
+      if (!canCopy) return; // nothing streamed yet: avoid a "nothing to copy" error flash
+      api.choose(v).catch((e) => setError(errText(e)));
+    },
+    [canCopy],
+  );
   const cancel = useCallback(() => {
     api.cancel().catch((e) => setError(errText(e)));
   }, []);
@@ -128,7 +133,7 @@ export default function Overlay() {
           ▾
         </button>
         <span className="ov-state">
-          {listening ? t.listening : phase === "processing" && !out ? t.processing : ""}
+          {listening ? t.listening : phase === "processing" && !out && !error ? t.processing : ""}
           {copied && " " + t.copied}
         </span>
       </div>
