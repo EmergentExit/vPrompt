@@ -1,0 +1,106 @@
+use vtext_core::PromptContext;
+use vtext_core::check::output::{RefSource, find_additions, partial_field, postprocess_struct};
+
+#[test]
+fn partial_open_string_with_escape() {
+    assert_eq!(
+        partial_field(r#"{"clean":"加一个 \"x"#, "clean"),
+        Some(("加一个 \"x".to_string(), false))
+    );
+}
+
+#[test]
+fn partial_closed_string() {
+    assert_eq!(
+        partial_field(r#"{"clean":"ok","structured":"#, "clean"),
+        Some(("ok".to_string(), true))
+    );
+}
+
+#[test]
+fn partial_no_key_yet() {
+    assert_eq!(partial_field("{", "clean"), None);
+    assert_eq!(partial_field(r#"{"cle"#, "clean"), None);
+}
+
+#[test]
+fn partial_key_inside_value_is_ignored() {
+    let raw = r#"{"structured":"say \"clean\": no","clean":"yes"#;
+    assert_eq!(partial_field(raw, "clean"), Some(("yes".to_string(), false)));
+}
+
+#[test]
+fn partial_incomplete_escape_and_unicode() {
+    assert_eq!(partial_field(r#"{"clean":"a\"#, "clean"), Some(("a".to_string(), false)));
+    assert_eq!(partial_field(r#"{"clean":"a\u4f6"#, "clean"), Some(("a".to_string(), false)));
+    assert_eq!(partial_field(r#"{"clean":"a你\n"}"#, "clean"), Some(("a你\n".to_string(), true)));
+    assert_eq!(partial_field(r#"{"clean":"😀"#, "clean"), Some(("😀".to_string(), false)));
+}
+
+fn long_clean() -> String {
+    "登录页面有个问题 提交按钮点了没反应 帮我看一下 LoginForm.vue 这个文件".to_string()
+}
+
+fn raw_with_refs(refs: &str) -> String {
+    let clean = long_clean();
+    format!(
+        r###"{{"clean":"{clean}","structured":"## 问题\n{clean}","template":"bug","refs":{refs}}}"###
+    )
+}
+
+#[test]
+fn postprocess_refs_kept_only_if_quoted_from_context() {
+    let ctx = PromptContext {
+        agent_recent: "error:  cannot find\nvalue `foo`  in scope".into(),
+        ..Default::default()
+    };
+    let raw = raw_with_refs(
+        r#"[{"source":"agent","text":"cannot find value `foo` in scope"},
+            {"source":"agent","text":"invented text"},
+            {"source":"bogus","text":"x"},
+            {"source":"git"},
+            "junk"]"#,
+    );
+    let text = long_clean();
+    let out = postprocess_struct(&text, &raw, &[], &ctx);
+    assert_eq!(out.fallback, None);
+    assert_eq!(out.refs.len(), 1);
+    assert_eq!(out.refs[0].source, RefSource::Agent);
+    assert_eq!(out.refs[0].text, "cannot find value `foo` in scope");
+}
+
+#[test]
+fn refs_checked_against_their_own_source() {
+    let ctx = PromptContext { terminal_tail: "npm ERR! code E404".into(), ..Default::default() };
+    let raw = raw_with_refs(
+        r#"[{"source":"terminal","text":"npm ERR! code E404"},{"source":"git","text":"npm ERR! code E404"}]"#,
+    );
+    let out = postprocess_struct(&long_clean(), &raw, &[], &ctx);
+    assert_eq!(out.refs.len(), 1);
+    assert_eq!(out.refs[0].source, RefSource::Terminal);
+}
+
+#[test]
+fn context_names_count_as_known() {
+    let known = vec!["handleLogin".to_string()];
+    assert!(find_additions("看一下登录", "## 问题\n`handleLogin` 报错", &known).is_empty());
+    assert_eq!(find_additions("看一下登录", "## 问题\n`handleLogin` 报错", &[]), vec!["handleLogin"]);
+}
+
+#[test]
+fn short_input_has_no_refs() {
+    let ctx = PromptContext { agent_recent: "some quoted line".into(), ..Default::default() };
+    let raw = r###"{"clean":"修一下登录","structured":"## 任务\n修一下登录","template":"bug","refs":[{"source":"agent","text":"some quoted line"}]}"###;
+    let out = postprocess_struct("修一下登录", raw, &[], &ctx);
+    assert_eq!(out.template, "none");
+    assert_eq!(out.structured, out.clean);
+    assert!(out.refs.is_empty());
+}
+
+#[test]
+fn fallback_has_no_refs() {
+    let ctx = PromptContext { agent_recent: "q".into(), ..Default::default() };
+    let out = postprocess_struct("abc", "not json", &[], &ctx);
+    assert!(out.fallback.is_some());
+    assert!(out.refs.is_empty());
+}
