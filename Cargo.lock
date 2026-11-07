@@ -4097,6 +4097,11 @@ dependencies = [
 [[package]]
 name = "vtext-hook"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "vtext-core",
+]
 
 [[package]]
 name = "walkdir"
