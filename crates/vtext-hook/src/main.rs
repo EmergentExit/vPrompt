@@ -2,19 +2,10 @@
 //! Never prints to stdout (UserPromptSubmit stdout is injected into the prompt) and always exits 0.
 
 use std::io::Read;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use vtext_core::context::events::{AgentEvent, append_event};
-
-fn events_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("VTEXT_EVENTS") {
-        return Some(PathBuf::from(p));
-    }
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("vText").join("agent-events.jsonl"))
-}
+use vtext_core::context::events::{AgentEvent, append_event, default_events_path};
 
 fn run() -> Option<()> {
     let mut buf = Vec::new();
@@ -39,9 +30,11 @@ fn run() -> Option<()> {
         cwd: s("cwd"),
         ts,
     };
-    append_event(&events_path()?, &e).ok()
+    append_event(&default_events_path()?, &e).ok()
 }
 
 fn main() {
-    let _ = run();
+    // A hook must never disturb Claude Code: swallow panics silently and always exit 0.
+    std::panic::set_hook(Box::new(|_| {}));
+    let _ = std::panic::catch_unwind(run);
 }

@@ -1,6 +1,7 @@
 //! Which agent session is the user talking to right now.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -81,24 +82,22 @@ fn within_window(t: SystemTime, now: SystemTime) -> bool {
 }
 
 fn claude_sessions(events: &Path, now: SystemTime) -> Vec<SessionRef> {
-    // session_id -> (last user_prompt ts, last event ts, latest event with a transcript path)
-    let mut by_id: HashMap<String, (Option<u64>, u64, AgentEvent)> = HashMap::new();
+    // session_id -> (last event ts of either kind, latest event with a transcript path).
+    // SessionStart (new / resumed / restarted) counts as user-side activity like a prompt.
+    let mut by_id: HashMap<String, (u64, AgentEvent)> = HashMap::new();
     for e in read_events(events).into_iter().filter(|e| e.agent == "claude") {
-        let ent = by_id.entry(e.session_id.clone()).or_insert((None, 0, e.clone()));
-        if e.kind == "user_prompt" {
-            ent.0 = Some(ent.0.map_or(e.ts, |p| p.max(e.ts)));
-        }
-        if e.ts >= ent.1 {
-            ent.1 = e.ts;
+        let ent = by_id.entry(e.session_id.clone()).or_insert((0, e.clone()));
+        if e.ts >= ent.0 {
+            ent.0 = e.ts;
             if !e.transcript_path.is_empty() {
-                ent.2 = e;
+                ent.1 = e;
             }
         }
     }
     by_id
         .into_values()
-        .filter_map(|(prompt, last, e)| {
-            let ts = secs(prompt.unwrap_or(last));
+        .filter_map(|(last, e)| {
+            let ts = secs(last);
             within_window(ts, now).then(|| SessionRef {
                 label: make_label(&e.cwd, first_claude_user_message(&e.transcript_path).as_deref()),
                 agent: "claude".into(),
@@ -150,6 +149,20 @@ fn codex_sessions(codex_home: &Path, now: SystemTime) -> Vec<SessionRef> {
         });
     }
     out
+}
+
+/// Codex home from the `CODEX_HOME` value, else `<home>/.codex`.
+pub fn codex_home_from(env: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
+    match env.filter(|v| !v.is_empty()) {
+        Some(v) => PathBuf::from(v),
+        None => home.unwrap_or_default().join(".codex"),
+    }
+}
+
+/// `CODEX_HOME`, else `~/.codex`.
+pub fn default_codex_home() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    codex_home_from(std::env::var_os("CODEX_HOME"), home)
 }
 
 /// Sessions active in the last 24 h (Claude via hook events, Codex via rollout files), newest user turn first.

@@ -2,7 +2,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -72,4 +73,17 @@ pub fn read_events(path: &Path) -> Vec<AgentEvent> {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|v| AgentEvent::from_json(&v))
         .collect()
+}
+
+/// Events file from the `VTEXT_EVENTS` value, else `<local_app_data>/vText/agent-events.jsonl`.
+pub fn events_path_from(env: Option<OsString>, local_app_data: Option<OsString>) -> Option<PathBuf> {
+    if let Some(p) = env.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    Some(PathBuf::from(local_app_data?).join("vText").join("agent-events.jsonl"))
+}
+
+/// Shared by the hook (writer) and the app (reader).
+pub fn default_events_path() -> Option<PathBuf> {
+    events_path_from(std::env::var_os("VTEXT_EVENTS"), std::env::var_os("LOCALAPPDATA"))
 }
