@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const COMMON: [&str; 7] = ["-c", "4096", "--no-webui", "-np", "1", "--host", "127.0.0.1"];
+const COMMON: [&str; 5] = ["--no-webui", "-np", "1", "--host", "127.0.0.1"];
+/// Context sizes: ASR prompts are short; the cleanup prompt (s4 rules, examples
+/// and context) overflowed 4096 in the e2e run.
+const ASR_CTX: &str = "4096";
+const LLM_CTX: &str = "8192";
 
 fn s(v: &str) -> String {
     v.to_string()
@@ -26,6 +30,7 @@ pub fn asr_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
         s("-ngl"),
         s(ngl(tier)),
     ];
+    a.extend([s("-c"), s(ASR_CTX)]);
     a.extend(COMMON.iter().map(|x| s(x)));
     a.extend([s("--port"), port.to_string(), s("--temp"), s("0")]);
     if tier == Tier::Cpu {
@@ -41,6 +46,7 @@ pub fn llm_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
         s("-ngl"),
         s(ngl(tier)),
     ];
+    a.extend([s("-c"), s(LLM_CTX)]);
     a.extend(COMMON.iter().map(|x| s(x)));
     a.push(s("--jinja"));
     a.extend([s("--port"), port.to_string()]);
@@ -207,6 +213,15 @@ mod tests {
         let llm = llm_args(&set(), Tier::Gpu, 9);
         assert!(llm.contains(&"--jinja".to_string()));
         assert!(!llm.contains(&"--mmproj".to_string()));
+        // Context size: the ASR server keeps 4096, the cleanup LLM needs 8192.
+        let ctx = |a: &[String]| {
+            assert_eq!(a.iter().filter(|x| *x == "-c").count(), 1, "{a:?}");
+            a[a.iter().position(|x| x == "-c").unwrap() + 1].clone()
+        };
+        for tier in [Tier::Gpu, Tier::Cpu] {
+            assert_eq!(ctx(&asr_args(&set(), tier, 1)), "4096");
+            assert_eq!(ctx(&llm_args(&set(), tier, 1)), "8192");
+        }
     }
 
     /// Re-entry point: when the test binary is launched with FAKE_SERVER_PIDFILE it

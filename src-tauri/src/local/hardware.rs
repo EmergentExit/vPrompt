@@ -3,8 +3,10 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Minimum VRAM (MiB) of a single card to select the GPU tier.
-pub const GPU_MIN_MIB: u64 = 6144;
+/// Minimum VRAM (MiB) of a single card to select the GPU tier: the spec's "about
+/// 8 GB or more". 7.5 GiB, because nvidia-smi reports many 8 GB cards slightly
+/// below 8192 (8188 is common); 6 GB cards can't hold both models.
+pub const GPU_MIN_MIB: u64 = 7680;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tier {
@@ -66,7 +68,12 @@ mod tests {
     use super::*;
     #[test]
     fn tier_from_csv() {
-        assert_eq!(detect_tier(Some("6144\n")), Tier::Gpu);
+        // "About 8 GB or more": 8 GB cards report a little under 8192 MiB.
+        assert_eq!(detect_tier(Some("6144\n")), Tier::Cpu);
+        assert_eq!(detect_tier(Some("7679\n")), Tier::Cpu);
+        assert_eq!(detect_tier(Some("7680\n")), Tier::Gpu);
+        assert_eq!(detect_tier(Some("8188\n")), Tier::Gpu);
+        assert_eq!(detect_tier(Some("8192\n")), Tier::Gpu);
         assert_eq!(detect_tier(Some("4096\n")), Tier::Cpu);
         assert_eq!(detect_tier(None), Tier::Cpu);
         assert_eq!(detect_tier(Some("4096\n8192\n")), Tier::Gpu);
