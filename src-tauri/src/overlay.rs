@@ -246,8 +246,8 @@ pub fn models_missing(lang: Lang) -> &'static str {
 
 pub fn llama_server_missing(lang: Lang) -> &'static str {
     match lang {
-        Lang::Zh => "找不到 llama-server：请在设置的“高级”里把 server_dir 设为它所在的文件夹",
-        Lang::En => "llama-server not found: set its folder in Settings (Advanced, server_dir)",
+        Lang::Zh => "找不到 llama-server：请在设置的“高级”里选择它所在的文件夹",
+        Lang::En => "llama-server not found: choose its folder in Settings (Advanced)",
     }
 }
 

@@ -1,20 +1,25 @@
 import { useState } from "react";
-import { api, saveErrorText, useEvent } from "../ipc";
+import { api, errText, useEvent } from "../ipc";
 import type { Mode, SettingsView } from "../ipc";
 import { tr } from "../i18n";
+import { backendErrorText, gb } from "../errors";
 import ApiKeyForm from "../settings/ApiKeyForm";
+import FolderField from "../settings/FolderField";
 import HooksPanel from "../settings/HooksPanel";
 import HotkeyBanner from "../settings/HotkeyBanner";
 import HotkeyField from "../settings/HotkeyField";
 import LocalPanel from "../settings/LocalPanel";
 
-const STEPS = 4;
+const STEPS = 6;
 
 export default function Onboarding({ view, onDone }: { view: SettingsView; onDone: (v: SettingsView) => void }) {
   const [step, setStep] = useState(1);
   const [cur, setCur] = useState(view); // latest backend view
   const [hotkey, setHotkey] = useState(view.hotkey);
   const [mode, setMode] = useState<Mode>(view.mode);
+  const [hookDir, setHookDir] = useState(view.hook_dir);
+  const [modelsDir, setModelsDir] = useState(view.models_dir);
+  const [autostart, setAutostart] = useState(view.autostart);
   const [level, setLevel] = useState(0);
   const [heard, setHeard] = useState(false);
   const [recorded, setRecorded] = useState(false);
@@ -30,15 +35,37 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
     if (phase !== "listening") setLevel(0);
   });
 
-  // Persist the chosen hotkey/mode (and optionally onboarded) in one call.
+  // Persist the chosen hotkey/mode/folders (and optionally onboarded) in one call.
   const persist = async (onboarded: boolean) => {
     setErr("");
+    const payload = {
+      ...cur,
+      hotkey,
+      mode,
+      hook_dir: hookDir,
+      models_dir: modelsDir,
+      autostart,
+      onboarded,
+    };
     try {
-      const v = await api.saveSettings({ ...cur, hotkey, mode, onboarded });
+      const v = await api.saveSettings(payload);
       setCur(v);
       return v;
     } catch (e) {
-      setErr(saveErrorText(e, t.hotkeyUnavailableSave));
+      // Autostart must never fail onboarding: retry with it off (dev builds).
+      if (errText(e).startsWith("autostart_")) {
+        setAutostart(false);
+        try {
+          const v = await api.saveSettings({ ...payload, autostart: false });
+          setCur(v);
+          setErr(backendErrorText(e, t, t.hotkeyUnavailableSave));
+          return v;
+        } catch (e2) {
+          setErr(backendErrorText(e2, t, t.hotkeyUnavailableSave));
+          return null;
+        }
+      }
+      setErr(backendErrorText(e, t, t.hotkeyUnavailableSave));
       return null;
     }
   };
@@ -48,6 +75,13 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
     if (v) onDone(v);
   };
 
+  const sourceLabel =
+    cur.models_dir_source === "dev"
+      ? t.modelsSource_dev
+      : cur.models_dir_source === "configured"
+        ? t.modelsSource_configured
+        : t.modelsSource_default;
+
   return (
     <div className="page">
       <h1>{t.obTitle}</h1>
@@ -56,15 +90,30 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
 
       {step === 1 && (
         <section>
-          <h2>{t.obMicTitle}</h2>
-          <p>{t.obMicHelp}</p>
+          <h2>{t.obHotkeyTitle}</h2>
+          <p className="muted">{t.obHotkeyHelp}</p>
           <div className="row">
             <span className="hotkey-label">{t.hotkey}</span>
             <HotkeyField value={hotkey} onChange={setHotkey} t={t} />
-            {hotkey !== cur.hotkey && (
-              <button onClick={() => persist(false)}>{t.save}</button>
-            )}
+            <button type="button" onClick={() => setHotkey("Ctrl+Shift+Space")}>
+              {t.restoreDefault}
+            </button>
           </div>
+          <label className="row">
+            <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
+            {t.autostart}
+          </label>
+          <p className="muted small">{t.obAutostart}</p>
+          {cur.autostart_error && (
+            <p className="bad small">{backendErrorText(cur.autostart_error, t, t.hotkeyUnavailableSave)}</p>
+          )}
+        </section>
+      )}
+
+      {step === 2 && (
+        <section>
+          <h2>{t.obMicTitle}</h2>
+          <p>{t.obMicHelp}</p>
           <div className="level big">
             <div className="level-fill" style={{ width: `${Math.round(Math.sqrt(level) * 100)}%` }} />
           </div>
@@ -72,7 +121,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
         </section>
       )}
 
-      {step === 2 && (
+      {step === 3 && (
         <section>
           <h2>{t.obModeTitle}</h2>
           <div className="row">
@@ -85,18 +134,48 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
               {t.modeLocal}
             </label>
           </div>
-          {mode === "cloud" ? (
+          <p className="muted">{mode === "cloud" ? t.obModeCloudHelp : t.obModeLocalHelp}</p>
+          {mode === "cloud" && (
             <>
               <p className="muted">{t.obKeyHelp}</p>
               <ApiKeyForm t={t} />
             </>
-          ) : (
-            <LocalPanel t={t} offerDownload />
           )}
         </section>
       )}
 
-      {step === 3 && (
+      {step === 4 && (
+        <section>
+          <h2>{t.obDirsTitle}</h2>
+          <p className="muted">{t.obDirsHelp}</p>
+          <FolderField
+            t={t}
+            label={t.hookDir}
+            value={hookDir}
+            resolved={cur.hook_dir_resolved}
+            hint={t.hookDirHelp}
+            onChange={setHookDir}
+          />
+          <FolderField
+            t={t}
+            label={t.modelsDir}
+            value={modelsDir}
+            resolved={cur.models_dir_resolved}
+            hint={`${t.modelsSpace(gb(cur.models_required_bytes))} · ${sourceLabel}`}
+            onChange={setModelsDir}
+          />
+          {mode === "local" && (
+            <LocalPanel
+              t={t}
+              compact
+              offerDownload
+              beforeDownload={async () => (await persist(false)) !== null}
+            />
+          )}
+        </section>
+      )}
+
+      {step === 5 && (
         <section>
           <h2>{t.obHooksTitle}</h2>
           <p className="muted">{t.obHooksHelp}</p>
@@ -104,7 +183,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
         </section>
       )}
 
-      {step === 4 && (
+      {step === 6 && (
         <section>
           <h2>{t.obTryTitle}</h2>
           <p>{t.obTryHelp}</p>
@@ -124,8 +203,8 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
           <button
             className="primary"
             onClick={async () => {
-              // Save at the end of steps 1-2 so the hotkey/mode are live for the next steps.
-              if (step <= 2 && !(await persist(false))) return;
+              // Persist steps 1-4 so the next step (and any download) uses them.
+              if (step >= 1 && step <= 4 && !(await persist(false))) return;
               setStep(step + 1);
             }}
           >
@@ -136,7 +215,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             {t.finish}
           </button>
         )}
-        {step === 3 && <button onClick={() => setStep(4)}>{t.skip}</button>}
+        {(step === 1 || step === 5) && <button onClick={() => setStep(step + 1)}>{t.skip}</button>}
       </div>
     </div>
   );

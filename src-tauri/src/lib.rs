@@ -19,6 +19,16 @@ mod tray;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be the first plugin: a second launch exits quietly and asks the
+        // running instance to show its Settings window.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            overlay::show_settings(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(hotkey::plugin())
         .setup(app::setup)
@@ -37,6 +47,7 @@ pub fn run() {
             app::local_status,
             app::start_download,
             app::r2t2_license,
+            app::pick_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

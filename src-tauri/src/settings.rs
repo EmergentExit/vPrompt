@@ -20,6 +20,42 @@ pub enum Mode {
     Local,
 }
 
+/// What closing a window does: ask (default), hide to the tray, or quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAction {
+    #[default]
+    Ask,
+    Hide,
+    Quit,
+}
+
+/// The choice made in the close dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseChoice {
+    Hide,
+    Quit,
+}
+
+impl CloseAction {
+    /// True when the native close dialog must be shown.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn needs_dialog(self) -> bool {
+        self == CloseAction::Ask
+    }
+
+    /// What to persist when the user ticked "remember"; None when they did not.
+    pub fn remembered(choice: CloseChoice, remember: bool) -> Option<CloseAction> {
+        if !remember {
+            return None;
+        }
+        Some(match choice {
+            CloseChoice::Hide => CloseAction::Hide,
+            CloseChoice::Quit => CloseAction::Quit,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -29,10 +65,18 @@ pub struct Settings {
     pub hotkey: String,
     /// Input device name; None = system default.
     pub mic: Option<String>,
+    /// Folder for the installed hook copy; None = `%LOCALAPPDATA%\vText\bin`.
+    pub hook_dir: Option<String>,
+    /// Folder for downloaded models; None = `%LOCALAPPDATA%\vText\models`.
+    pub models_dir: Option<String>,
     pub model_urls: ModelUrls,
     /// R2T2 license acceptance; only the backend records it.
     pub license: Option<LicenseAcceptance>,
     pub onboarded: bool,
+    /// Start vText with Windows; on by default.
+    pub autostart: bool,
+    /// What the window close button does.
+    pub close_action: CloseAction,
 }
 
 impl Default for Settings {
@@ -42,11 +86,26 @@ impl Default for Settings {
             output_lang: "auto".into(),
             hotkey: DEFAULT_HOTKEY.into(),
             mic: None,
+            hook_dir: None,
+            models_dir: None,
             model_urls: ModelUrls::default(),
             license: None,
             onboarded: false,
+            autostart: true,
+            close_action: CloseAction::Ask,
         }
     }
+}
+
+/// True when this process was launched by the autostart entry (start hidden).
+pub fn start_hidden(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--autostart")
+}
+
+/// Autostart needs a stable installed exe; debug builds point at `target\debug`
+/// and must not write a Run entry to the user's machine.
+pub fn autostart_supported(debug_build: bool) -> bool {
+    !debug_build
 }
 
 /// `<appdata>\vText\settings.json`.
@@ -60,6 +119,27 @@ pub fn default_settings_path() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     settings_path_from(std::env::var_os("APPDATA"))
+}
+
+/// Creates `dir` when it is missing and checks that it is a writable folder.
+/// Errors are localized in the UI by their code prefix:
+/// `folder_is_file`, `folder_create_failed: ...`, `folder_not_writable: ...`.
+pub fn ensure_dir_writable(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Err("folder_is_empty".into());
+    }
+    match std::fs::metadata(dir) {
+        Ok(m) if !m.is_dir() => return Err("folder_is_file".into()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir).map_err(|e| format!("folder_create_failed: {e}"))?;
+        }
+        Err(e) => return Err(format!("folder_create_failed: {e}")),
+    }
+    let probe = dir.join(format!(".vtext-write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"ok").map_err(|e| format!("folder_not_writable: {e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
 }
 
 impl Settings {
@@ -157,5 +237,70 @@ mod tests {
         s.output_lang = "zh".into();
         s.hotkey = "  ".into();
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn folder_settings_default_to_none_and_roundtrip() {
+        let d = Settings::default();
+        assert_eq!(d.hook_dir, None);
+        assert_eq!(d.models_dir, None);
+        assert!(d.autostart, "autostart is on by default");
+        assert_eq!(d.close_action, CloseAction::Ask);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let mut s = d.clone();
+        s.hook_dir = Some(r"D:\vtext\hook".into());
+        s.models_dir = Some(r"D:\vtext\models".into());
+        s.save_to(&p).unwrap();
+        let l = Settings::load_from(&p);
+        assert_eq!(l.hook_dir.as_deref(), Some(r"D:\vtext\hook"));
+        assert_eq!(l.models_dir.as_deref(), Some(r"D:\vtext\models"));
+    }
+
+    #[test]
+    fn close_action_state_machine() {
+        assert!(CloseAction::Ask.needs_dialog());
+        assert!(!CloseAction::Hide.needs_dialog());
+        assert!(!CloseAction::Quit.needs_dialog());
+        // Remembered choice becomes the stored action.
+        assert_eq!(CloseAction::remembered(CloseChoice::Hide, true), Some(CloseAction::Hide));
+        assert_eq!(CloseAction::remembered(CloseChoice::Quit, true), Some(CloseAction::Quit));
+        // Not remembered: ask again next time.
+        assert_eq!(CloseAction::remembered(CloseChoice::Quit, false), None);
+        // Old settings files default to asking.
+        let s: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Shift+Space"}"#).unwrap();
+        assert_eq!(s.close_action, CloseAction::Ask);
+        assert!(s.autostart);
+        let s: Settings =
+            serde_json::from_str(r#"{"close_action":"quit","autostart":false}"#).unwrap();
+        assert_eq!(s.close_action, CloseAction::Quit);
+        assert!(!s.autostart);
+    }
+
+    #[test]
+    fn start_hidden_reads_the_autostart_flag() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(start_hidden(&args(&["vtext.exe", "--autostart"])));
+        assert!(!start_hidden(&args(&["vtext.exe"])));
+        assert!(!start_hidden(&args(&["vtext.exe", "--autostart=1"])));
+        assert!(autostart_supported(false));
+        assert!(!autostart_supported(true));
+    }
+
+    #[test]
+    fn chosen_folder_is_created_and_checked_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = dir.path().join("nested").join("models");
+        assert!(ensure_dir_writable(&made).is_ok());
+        assert!(made.is_dir());
+
+        // A file is not a folder.
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(ensure_dir_writable(&file).unwrap_err(), "folder_is_file");
+
+        // A path under a file cannot be created.
+        let bad = file.join("sub");
+        assert!(ensure_dir_writable(&bad).unwrap_err().starts_with("folder_create_failed"));
     }
 }

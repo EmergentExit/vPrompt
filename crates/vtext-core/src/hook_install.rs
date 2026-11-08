@@ -116,6 +116,25 @@ pub fn uninstall_hooks(settings_json: &Path) -> io::Result<()> {
     save(settings_json, &v)
 }
 
+/// Moves an existing hook registration from `old_exe` to `new_exe` (the hook
+/// folder changed). Does nothing when the old path is not registered or the
+/// paths are equal. The new executable must exist, so Claude Code never points
+/// at a missing file; on error the old registration is left untouched (the
+/// write is atomic). Returns whether a re-registration happened.
+pub fn reregister_hooks(settings_json: &Path, old_exe: &Path, new_exe: &Path) -> io::Result<bool> {
+    if old_exe == new_exe || !hooks_installed(settings_json, old_exe) {
+        return Ok(false);
+    }
+    if !new_exe.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("hook executable missing: {}", new_exe.display()),
+        ));
+    }
+    install_hooks(settings_json, new_exe)?;
+    Ok(true)
+}
+
 pub fn hooks_installed(settings_json: &Path, hook_exe: &Path) -> bool {
     let Ok(Some(v)) = load(settings_json) else {
         return false;
@@ -130,4 +149,58 @@ pub fn hooks_installed(settings_json: &Path, hook_exe: &Path) -> bool {
             })
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_exe(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut b = b"MZ".to_vec();
+        b.extend(std::iter::repeat_n(1u8, 200));
+        std::fs::write(p, b).unwrap();
+    }
+
+    #[test]
+    fn reregister_moves_hooks_to_the_new_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join(".claude").join("settings.json");
+        let old = d.path().join("old").join("vtext-hook.exe");
+        let new = d.path().join("new").join("vtext-hook.exe");
+        fake_exe(&old);
+        fake_exe(&new);
+        install_hooks(&settings, &old).unwrap();
+        assert!(hooks_installed(&settings, &old));
+
+        assert!(reregister_hooks(&settings, &old, &new).unwrap());
+        assert!(hooks_installed(&settings, &new));
+        assert!(!hooks_installed(&settings, &old));
+        let raw = std::fs::read_to_string(&settings).unwrap();
+        assert!(raw.contains("new"), "{raw}");
+        assert!(!raw.contains("old"), "{raw}");
+        // Other settings keys survive.
+        assert!(raw.contains("\"hooks\""), "{raw}");
+
+        // Not installed for the old path: nothing to do.
+        assert!(!reregister_hooks(&settings, &old, &new).unwrap());
+        assert!(!reregister_hooks(&settings, &new, &new).unwrap());
+    }
+
+    #[test]
+    fn reregister_keeps_the_old_registration_when_the_new_exe_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join("settings.json");
+        let old = d.path().join("old").join("vtext-hook.exe");
+        let missing = d.path().join("missing").join("vtext-hook.exe");
+        fake_exe(&old);
+        install_hooks(&settings, &old).unwrap();
+        let before = std::fs::read_to_string(&settings).unwrap();
+
+        let e = reregister_hooks(&settings, &old, &missing).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        // The old registration is untouched: Claude Code still points at a real file.
+        assert!(hooks_installed(&settings, &old));
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), before);
+    }
 }

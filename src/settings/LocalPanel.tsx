@@ -3,8 +3,23 @@ import { api, errText, useEvent } from "../ipc";
 import type { LocalStatus } from "../ipc";
 import type { Strings } from "../i18n";
 
-/** Local tier status, plus the R2T2 license + download flow when files are missing. */
-export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDownload: boolean }) {
+/**
+ * Local tier status, plus the license + download flow when files are missing.
+ * `compact` keeps only what the download decision needs (license, progress):
+ * model names, ids and file paths never reach the UI.
+ */
+export default function LocalPanel({
+  t,
+  offerDownload,
+  beforeDownload,
+  compact = false,
+}: {
+  t: Strings;
+  offerDownload: boolean;
+  /** Persist pending settings (folders) before the download starts. */
+  beforeDownload?: () => Promise<boolean>;
+  compact?: boolean;
+}) {
   const [st, setSt] = useState<LocalStatus | null>(null);
   const [serverMsg, setServerMsg] = useState<{ key: string; message: string } | null>(null);
   const [license, setLicense] = useState<string | null>(null);
@@ -23,7 +38,7 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
   }, [refresh]);
 
   // Only missing *models* can be downloaded; a missing llama-server is a setting.
-  const needDownload = !!st && !!st.missing;
+  const needDownload = !!st && st.missing !== null;
   useEffect(() => {
     if (offerDownload && needDownload && license === null) {
       api.r2t2License().then(setLicense).catch((e) => setErr(errText(e)));
@@ -43,12 +58,14 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
       refresh();
     } else {
       setDl("failed");
-      setErr(d.message);
+      setErr(d.message === "download_failed" ? t.obDownloadFailed : d.message);
     }
   });
 
   const accept = async () => {
     setErr("");
+    // The chosen models folder must be saved first: the backend reads it.
+    if (beforeDownload && !(await beforeDownload())) return;
     setDl("running");
     try {
       await api.startDownload(true);
@@ -57,6 +74,9 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
       setErr(errText(e));
     }
   };
+
+  /** Functional labels: internal keys stay internal. */
+  const fileLabel = (key: string) => (key === "llm_gguf" ? t.modelCleanup : t.modelSpeech);
 
   if (!st) return <p className="muted">{t.loading}</p>;
 
@@ -70,25 +90,36 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
   const failed = state === "localState_failed";
   return (
     <div className="local-panel">
-      <div className="kv">
-        <span>{t.localTier}</span>
-        <b>
-          {st.tier === "gpu" ? t.tierGpu : st.tier === "gpu_small" ? t.tierGpuSmall : t.tierCpu} · {st.llm}
-        </b>
-      </div>
-      <div className="kv">
-        <span />
-        <span className={failed ? "bad" : st.ready ? "good" : ""}>
-          {t[state] as string}
-          {failed && serverMsg?.message ? `: ${serverMsg.message}` : ""}
-        </span>
-      </div>
-      {st.missing && (
-        <div className="kv">
-          <span>{t.localMissing}</span>
-          <span className="muted">{st.missing}</span>
-        </div>
+      {!compact && (
+        <>
+          <div className="kv">
+            <span>{t.localTier}</span>
+            <b>
+              {st.tier === "gpu" ? t.tierGpu : st.tier === "gpu_small" ? t.tierGpuSmall : t.tierCpu}
+            </b>
+          </div>
+          <div className="kv">
+            <span>{t.modelsDir}</span>
+            <span className="muted small">
+              {st.models_dir}
+              {st.models_dir_source === "dev" ? ` · ${t.modelsSource_dev}` : ""}
+            </span>
+          </div>
+          <div className="kv">
+            <span />
+            <span className={failed ? "bad" : st.ready ? "good" : ""}>
+              {t[state] as string}
+              {failed && serverMsg?.message ? `: ${serverMsg.message}` : ""}
+            </span>
+          </div>
+          {st.missing !== null && (
+            <div className="kv">
+              <span>{t.localMissingCount(st.missing)}</span>
+            </div>
+          )}
+        </>
       )}
+      {/* A missing llama-server is not downloadable: always tell the user. */}
       {st.server_missing && (
         <div className="kv">
           <span />
@@ -110,7 +141,7 @@ export default function LocalPanel({ t, offerDownload }: { t: Strings; offerDown
           {Object.entries(prog).map(([file, p]) => (
             <div key={file} className="progress-row">
               <span>
-                {file} {p.total ? `${Math.round((100 * p.done) / p.total)}%` : ""}
+                {fileLabel(file)} {p.total ? `${Math.round((100 * p.done) / p.total)}%` : ""}
               </span>
               <progress value={p.done} max={p.total || 1} />
             </div>

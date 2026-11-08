@@ -11,19 +11,22 @@ use vtext_core::hook_install::{hooks_installed, install_hooks, uninstall_hooks};
 use vtext_core::prompt::lang::Lang;
 
 use crate::backend::{
-    AppBackend, LocalRuntime, OPENAI_BASE, R2T2_LICENSE_TEXT, default_models_dir, download_plan,
-    resolve_model_set, run_downloads, validate_key,
+    AppBackend, LocalRuntime, MODELS_REQUIRED_BYTES, ModelsDirSource, OPENAI_BASE,
+    R2T2_LICENSE_TEXT, dev_models_present, download_plan, resolve_model_set, resolve_models_dir,
+    run_downloads, validate_key,
 };
 use crate::capture::AppContext;
 use crate::flow::{Backend, Controller, Deps, SystemClock, Ui};
 use crate::hookbin;
 use crate::hotkey::{self, HotkeyMsg};
 use crate::local::hardware::Tier;
-use crate::local::models::{models_for, record_acceptance};
-use crate::overlay::{self, DownloadProgress, SETTINGS_LABEL, UiEvent, Version};
+use crate::local::models::record_acceptance;
+use crate::overlay::{self, DownloadProgress, UiEvent, Version};
 use crate::platform::{Credentials, WindowHandle};
 use crate::recorder::RecorderThread;
-use crate::settings::{Mode, Settings, default_settings_path};
+use crate::settings::{
+    CloseAction, Mode, Settings, autostart_supported, default_settings_path, start_hidden,
+};
 use crate::tray;
 
 /// Emits events to all windows and drives the overlay window.
@@ -66,6 +69,8 @@ pub struct AppState {
     pub hotkey: Mutex<Option<String>>,
     /// Why the configured hotkey is not registered (localized), if it is not.
     pub hotkey_error: Mutex<Option<String>>,
+    /// Why autostart could not be registered (shown in Settings).
+    pub autostart_error: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -100,50 +105,184 @@ pub struct SettingsView {
     pub hotkey_registered: bool,
     /// Localized reason when it is not registered.
     pub hotkey_error: Option<String>,
+    /// Why autostart is not registered, when it could not be.
+    pub autostart_error: Option<String>,
+    /// Where the hook is installed (chosen folder or the default).
+    pub hook_dir_resolved: String,
+    /// Where models are downloaded (see `models_dir_source`).
+    pub models_dir_resolved: String,
+    /// "configured" | "default" | "dev".
+    pub models_dir_source: &'static str,
+    /// Free space a model download needs.
+    pub models_required_bytes: u64,
+    /// Hooks were moved to a newly chosen folder by this save.
+    pub hooks_reinstalled: bool,
 }
 
-fn view(state: &AppState) -> SettingsView {
+fn local_app_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+fn resolved_hook_dir(s: &Settings) -> PathBuf {
+    hookbin::resolve_hook_dir(s.hook_dir.as_deref(), local_app_data().as_deref())
+}
+
+fn resolved_models(s: &Settings) -> (PathBuf, ModelsDirSource) {
+    resolve_models_dir(s.models_dir.as_deref(), local_app_data().as_deref(), dev_models_present())
+}
+
+fn view(state: &AppState, hooks_reinstalled: bool) -> SettingsView {
+    let settings = state.snapshot();
+    let (models, source) = resolved_models(&settings);
     SettingsView {
-        settings: state.snapshot(),
+        hook_dir_resolved: resolved_hook_dir(&settings).display().to_string(),
+        models_dir_resolved: models.display().to_string(),
+        models_dir_source: source.as_str(),
+        models_required_bytes: MODELS_REQUIRED_BYTES,
+        hooks_reinstalled,
+        autostart_error: state
+            .autostart_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         resolved_lang: lang_str(state.lang()),
         hotkey_registered: state.hotkey.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
         hotkey_error: state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        settings,
     }
 }
 
 #[tauri::command]
 pub fn get_settings(state: tauri::State<'_, AppState>) -> SettingsView {
-    view(&state)
+    view(&state, false)
 }
 
+/// Enables/disables the Windows autostart entry. Debug builds refuse: their exe
+/// lives in `target\debug` and must not end up in the user's Run key.
+fn sync_autostart<R: Runtime>(app: &AppHandle<R>, enable: bool) -> Result<(), String> {
+    if enable && !autostart_supported(cfg!(debug_assertions)) {
+        return Err("autostart_dev_build".into());
+    }
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    let r = if enable { al.enable() } else { al.disable() };
+    r.map_err(|e| format!("autostart_failed: {e}"))
+}
+
+fn normalize_optional(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Saves settings. `models_dir_action`: None (ask when the old folder has
+/// models), `"keep_old"` or `"redownload"`.
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     settings: Settings,
+    models_dir_action: Option<String>,
 ) -> Result<SettingsView, String> {
     settings.validate()?;
     let old = state.snapshot();
     let mut new = settings;
+    new.hook_dir = normalize_optional(new.hook_dir);
+    new.models_dir = normalize_optional(new.models_dir);
     // Only start_download records a license acceptance.
     new.license = old.license.clone();
+    new.hotkey = hotkey::normalize(&new.hotkey)?;
+
+    let (old_models, _) = resolved_models(&old);
+    let (mut new_models, _) = resolved_models(&new);
+    let old_hook_dir = resolved_hook_dir(&old);
+    let new_hook_dir = resolved_hook_dir(&new);
+
+    // A folder change never moves gigabytes silently: make the user choose.
+    let mut models_dir_changed = old_models != new_models;
+    if crate::backend::models_dir_change_needs_choice(&old_models, &new_models) {
+        match models_dir_action.as_deref() {
+            Some("keep_old") => {
+                new.models_dir = old.models_dir.clone();
+                new_models = old_models.clone();
+                models_dir_changed = false;
+            }
+            Some("redownload") => {}
+            _ => return Err("models_dir_has_files".into()),
+        }
+    }
+
+    // Validate/create the chosen folders before saving anything.
+    crate::settings::ensure_dir_writable(&new_models).map_err(|e| format!("models_dir: {e}"))?;
+    let hook_dir_changed = old_hook_dir != new_hook_dir;
+    if hook_dir_changed {
+        crate::settings::ensure_dir_writable(&new_hook_dir)
+            .map_err(|e| format!("hook_dir: {e}"))?;
+        let new_exe = hookbin::exe_in(&new_hook_dir);
+        match hook_source() {
+            Some(src) => {
+                hookbin::stage(&src, &new_exe).map_err(|e| format!("hook_copy_failed: {e}"))?;
+            }
+            // No shipped hook and nothing installed yet: the setting alone is
+            // harmless; a later install reports the missing binary.
+            None if hookbin::is_exe(&new_exe) => {}
+            None if hooks_installed(&claude_settings_path(), &hookbin::exe_in(&old_hook_dir)) => {
+                return Err("hook_exe_missing".into());
+            }
+            None => {}
+        }
+    }
+
+    // Autostart is an OS side effect: roll it back rather than saving a toggle
+    // that does not match reality.
+    if new.autostart != old.autostart {
+        if let Err(e) = sync_autostart(&app, new.autostart) {
+            *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+            return Err(e);
+        }
+        *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    // Hooks may be moved to the newly chosen folder by the save closure below.
+    let mut hooks_reinstalled = false;
     {
         // Register (also retried when the earlier registration failed), then save;
         // a failed save restores the previous registration.
         let mut active = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
         let reg = hotkey::PluginRegistrar(&app);
-        let res = hotkey::apply(&reg, active.as_deref(), &new.hotkey, || {
-            new.save_to(&state.settings_path).map_err(|e| format!("save_failed: {e}"))
+        let save_path = state.settings_path.clone();
+        let old_for_rollback = old.clone();
+        let new_for_save = new.clone();
+        let old_exe = hookbin::exe_in(&old_hook_dir);
+        let new_exe = hookbin::exe_in(&new_hook_dir);
+        let reinstalled = &mut hooks_reinstalled;
+        let res = hotkey::apply(&reg, active.as_deref(), &new_for_save.hotkey, || {
+            new_for_save.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
+            if hook_dir_changed {
+                match vtext_core::hook_install::reregister_hooks(
+                    &claude_settings_path(),
+                    &old_exe,
+                    &new_exe,
+                ) {
+                    Ok(v) => *reinstalled = v,
+                    Err(e) => {
+                        // The old registration is untouched; restore the file too.
+                        let _ = old_for_rollback.save_to(&save_path);
+                        return Err(format!("hook_reregister_failed: {e}"));
+                    }
+                }
+            }
+            Ok(())
         });
         match res {
             Ok(h) => {
                 *active = Some(h);
                 *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                if let Some(t) = app.tray_by_id(tray::TRAY_ID) {
-                    let _ = t.set_tooltip(Some("vText"));
-                }
             }
             Err(e) => {
+                // The settings file was rolled back (hook re-registration
+                // failure) or never written; undo the autostart side effect too.
+                if new.autostart != old.autostart {
+                    let _ = sync_autostart(&app, old.autostart);
+                }
                 if e.starts_with("hotkey_unavailable") {
                     *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(hotkey::unavailable_message(state.lang(), &new.hotkey));
@@ -155,15 +294,20 @@ pub async fn save_settings(
     if new.mic != old.mic {
         state.recorder.set_device(new.mic.clone());
     }
-    // Leaving local mode, or new model files: drop the servers (restarted lazily).
+    // Leaving local mode or new model files: drop the servers.
     if (old.mode == Mode::Local && new.mode != Mode::Local) || new.model_urls != old.model_urls {
         state.local.stop();
     }
+    // A new models folder also needs fresh servers (they hold the old files).
+    if models_dir_changed {
+        state.local.set_models_dir(new_models.clone());
+    }
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = new.clone();
+    tray::set_tooltip(&app, &new.hotkey, new.mode, state.lang());
     if new.output_lang != old.output_lang {
         tray::set_lang(&app, state.lang());
     }
-    Ok(view(&state))
+    Ok(view(&state, hooks_reinstalled))
 }
 
 // ---- API key ----
@@ -194,7 +338,8 @@ pub async fn has_api_key(state: tauri::State<'_, AppState>) -> Result<bool, Stri
 #[derive(Serialize)]
 pub struct HooksStatus {
     pub installed: bool,
-    /// Installed hook path registered in Claude Code (`%LOCALAPPDATA%\vText\bin\vtext-hook.exe`).
+    /// Installed hook path registered in Claude Code (the chosen folder's
+    /// `vtext-hook.exe`, else `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`).
     pub hook_exe: String,
     /// A hook binary is available (installed copy or shipped with the app).
     pub hook_exe_found: bool,
@@ -219,8 +364,8 @@ fn hook_source() -> Option<PathBuf> {
     hookbin::find_source(exe.parent()?)
 }
 
-fn hooks_status() -> HooksStatus {
-    let (settings, exe) = (claude_settings_path(), hookbin::default_installed_path());
+fn hooks_status(s: &Settings) -> HooksStatus {
+    let (settings, exe) = (claude_settings_path(), hookbin::exe_in(&resolved_hook_dir(s)));
     HooksStatus {
         installed: hooks_installed(&settings, &exe),
         hook_exe: exe.display().to_string(),
@@ -229,10 +374,13 @@ fn hooks_status() -> HooksStatus {
     }
 }
 
-/// Copies the shipped hook to the stable per-user path (if newer) and
+/// Copies the shipped hook to the chosen (or default) folder when newer and
 /// registers that path in Claude Code's settings.json.
-fn do_install_hooks() -> Result<HooksStatus, String> {
-    let dest = hookbin::default_installed_path();
+fn do_install_hooks(state: &AppState) -> Result<HooksStatus, String> {
+    let s = state.snapshot();
+    let dir = resolved_hook_dir(&s);
+    crate::settings::ensure_dir_writable(&dir).map_err(|e| format!("hook_dir: {e}"))?;
+    let dest = hookbin::exe_in(&dir);
     match hook_source() {
         Some(src) => {
             hookbin::stage(&src, &dest).map_err(|e| format!("hook_copy_failed: {e}"))?;
@@ -241,36 +389,62 @@ fn do_install_hooks() -> Result<HooksStatus, String> {
         None => return Err("hook_exe_missing".into()),
     }
     install_hooks(&claude_settings_path(), &dest).map_err(|e| format!("install_failed: {e}"))?;
-    Ok(hooks_status())
+    Ok(hooks_status(&s))
 }
 
 #[tauri::command]
-pub fn install_claude_hooks() -> Result<HooksStatus, String> {
-    do_install_hooks()
+pub fn install_claude_hooks(state: tauri::State<'_, AppState>) -> Result<HooksStatus, String> {
+    do_install_hooks(&state)
 }
 
 #[tauri::command]
-pub fn uninstall_claude_hooks() -> Result<HooksStatus, String> {
+pub fn uninstall_claude_hooks(state: tauri::State<'_, AppState>) -> Result<HooksStatus, String> {
     uninstall_hooks(&claude_settings_path()).map_err(|e| format!("uninstall_failed: {e}"))?;
-    Ok(hooks_status())
+    Ok(hooks_status(&state.snapshot()))
 }
 
 #[tauri::command]
-pub fn claude_hooks_status() -> HooksStatus {
-    hooks_status()
+pub fn claude_hooks_status(state: tauri::State<'_, AppState>) -> HooksStatus {
+    hooks_status(&state.snapshot())
 }
 
 /// Tray "Install Claude Code hooks": install, report via the `hooks` event, open settings.
 pub fn install_hooks_from_tray<R: Runtime>(app: &AppHandle<R>) {
-    let ev = match do_install_hooks() {
-        Ok(s) => UiEvent::Hooks { installed: s.installed, message: String::new() },
-        Err(e) => {
-            eprintln!("vtext: {e}");
-            UiEvent::Hooks { installed: false, message: e }
-        }
+    let ev = match app.try_state::<AppState>() {
+        Some(st) => match do_install_hooks(&st) {
+            Ok(s) => UiEvent::Hooks { installed: s.installed, message: String::new() },
+            Err(e) => {
+                eprintln!("vtext: {e}");
+                UiEvent::Hooks { installed: false, message: e }
+            }
+        },
+        None => UiEvent::Hooks { installed: false, message: "app_state_missing".into() },
     };
     let _ = app.emit(ev.name(), ev.payload());
     overlay::show_settings(app);
+}
+
+/// Picks a folder with the native dialog; None when cancelled.
+#[tauri::command]
+pub async fn pick_folder(
+    app: AppHandle,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut b = app.dialog().file();
+    if let Some(t) = title.filter(|t| !t.is_empty()) {
+        b = b.set_title(t);
+    }
+    if let Some(d) = default_path.filter(|d| !d.is_empty()) {
+        b = b.set_directory(d);
+    }
+    b.pick_folder(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.map_err(|e| e.to_string())?;
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
 }
 
 // ---- sessions, overlay actions ----
@@ -325,25 +499,18 @@ pub async fn cancel(state: tauri::State<'_, AppState>) -> Result<(), String> {
 // ---- local mode ----
 
 #[derive(Serialize)]
-pub struct LocalFile {
-    pub key: &'static str,
-    pub path: String,
-    pub present: bool,
-}
-
-#[derive(Serialize)]
 pub struct LocalStatus {
-    /// "gpu" | "cpu".
+    /// "gpu" | "gpu_small" | "cpu".
     pub tier: &'static str,
-    /// Cleanup model for the tier.
-    pub llm: &'static str,
     pub models_dir: String,
-    /// Downloaded copies under `models_dir`.
-    pub files: Vec<LocalFile>,
+    /// "configured" | "default" | "dev".
+    pub models_dir_source: &'static str,
+    /// Free space a download needs.
+    pub models_required_bytes: u64,
     /// All files available (downloaded, or local dev sources) and llama-server found.
     pub ready: bool,
-    /// Missing model files (keys, comma separated): what a download would fetch.
-    pub missing: Option<String>,
+    /// How many model files a download would fetch (no names in the UI).
+    pub missing: Option<usize>,
     /// llama-server(.exe) path looked for, when it is not there (not downloadable:
     /// the user sets `server_dir`).
     pub server_missing: Option<String>,
@@ -360,12 +527,8 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
     let downloading = state.downloading.load(Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
         let tier = local.tier();
-        let dl = models_for(tier, Some(local.models_dir()), None);
-        let files = [("asr_gguf", dl.asr_gguf), ("asr_mmproj", dl.asr_mmproj), ("llm_gguf", dl.llm_gguf)]
-            .into_iter()
-            .map(|(key, p)| LocalFile { key, present: p.is_file(), path: p.display().to_string() })
-            .collect();
-        let resolved = resolve_model_set(tier, &s.model_urls, local.models_dir());
+        let (models_dir, source) = resolved_models(&s);
+        let resolved = resolve_model_set(tier, &s.model_urls, &models_dir);
         let missing = resolved.as_ref().err();
         LocalStatus {
             tier: match tier {
@@ -373,11 +536,11 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
                 Tier::GpuSmall => "gpu_small",
                 Tier::Cpu => "cpu",
             },
-            llm: crate::local::models::llm_label(tier),
-            models_dir: local.models_dir().display().to_string(),
-            files,
+            models_dir: models_dir.display().to_string(),
+            models_dir_source: source.as_str(),
+            models_required_bytes: MODELS_REQUIRED_BYTES,
             ready: resolved.is_ok(),
-            missing: missing.and_then(|m| m.models_list()),
+            missing: missing.map(|m| m.models.len()).filter(|n| *n > 0),
             server_missing: missing.and_then(|m| m.server.as_ref()).map(|p| p.display().to_string()),
             license_accepted: crate::local::models::license_accepted(&s.license, R2T2_LICENSE_TEXT),
             running: local.running(),
@@ -438,7 +601,8 @@ async fn prepare_download(
     let s = state.snapshot();
     let local = state.local.clone();
     let tier = tauri::async_runtime::spawn_blocking(move || local.tier()).await.map_err(|e| e.to_string())?;
-    download_plan(tier, &s.model_urls, state.local.models_dir(), &s.license)
+    let (models_dir, _) = resolved_models(&s);
+    download_plan(tier, &s.model_urls, &models_dir, &s.license)
 }
 
 // ---- lifecycle ----
@@ -450,10 +614,74 @@ pub fn quit<R: Runtime>(app: &AppHandle<R>) {
     app.exit(0);
 }
 
+/// Persists a "remember my choice" close action without touching other fields.
+fn remember_close_action<R: Runtime>(app: &AppHandle<R>, action: CloseAction) {
+    let Some(st) = app.try_state::<AppState>() else { return };
+    let mut s = st.snapshot();
+    if s.close_action == action {
+        return;
+    }
+    s.close_action = action;
+    if s.save_to(&st.settings_path).is_ok() {
+        *st.settings.write().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+}
+
+/// Window close button: hide, quit, or ask first. Our own `hide()` calls do not
+/// fire CloseRequested, so only real user closes reach here.
+fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>) {
+    let app = app.clone();
+    let win = w.clone();
+    w.on_window_event(move |e| {
+        let WindowEvent::CloseRequested { api, .. } = e else { return };
+        api.prevent_close();
+        let Some(st) = app.try_state::<AppState>() else {
+            let _ = win.hide();
+            return;
+        };
+        match st.snapshot().close_action {
+            CloseAction::Hide => {
+                let _ = win.hide();
+            }
+            CloseAction::Quit => quit(&app),
+            CloseAction::Ask => {
+                #[cfg(windows)]
+                let answer = crate::platform::windows::dialog::ask_close(
+                    win.hwnd().ok().map(|h| h.0 as isize),
+                    st.lang(),
+                );
+                #[cfg(not(windows))]
+                let answer: Option<(crate::settings::CloseChoice, bool)> = None;
+                match answer {
+                    Some((choice, remember)) => {
+                        if remember {
+                            let action = match choice {
+                                crate::settings::CloseChoice::Quit => CloseAction::Quit,
+                                crate::settings::CloseChoice::Hide => CloseAction::Hide,
+                            };
+                            remember_close_action(&app, action);
+                        }
+                        match choice {
+                            crate::settings::CloseChoice::Quit => quit(&app),
+                            crate::settings::CloseChoice::Hide => {
+                                let _ = win.hide();
+                            }
+                        }
+                    }
+                    None => {
+                        let _ = win.hide();
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let settings_path = default_settings_path().ok_or("APPDATA is not set")?;
     let settings = Settings::load_from(&settings_path);
+    let hidden = start_hidden(&std::env::args().collect::<Vec<_>>());
 
     let p = crate::platform::default_platform();
     let creds: Arc<dyn Credentials + Send + Sync> = Arc::from(p.credentials);
@@ -462,7 +690,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings.mic.clone(),
         crate::platform::windows::audio::CpalRecorder::new,
     ));
-    let local = Arc::new(LocalRuntime::new(default_models_dir()));
+    let (models_dir, _) = resolved_models(&settings);
+    let local = Arc::new(LocalRuntime::new(models_dir));
     {
         // Warm the tier cache (nvidia-smi can take seconds).
         let l = local.clone();
@@ -505,11 +734,30 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         hotkey_tx,
         hotkey: Mutex::new(None),
         hotkey_error: Mutex::new(None),
+        autostart_error: Mutex::new(None),
     });
 
     tray::build(&handle, backend.lang())?;
+    tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, backend.lang());
+
+    // Autostart is on by default. Register at this first real launch; a failure
+    // is reported in Settings and never blocks startup/onboarding.
+    {
+        let st = app.state::<AppState>();
+        let mut cur = st.snapshot();
+        if cur.autostart {
+            if let Err(e) = sync_autostart(&handle, true) {
+                eprintln!("vtext: autostart: {e}");
+                cur.autostart = false;
+                let _ = cur.save_to(&st.settings_path);
+                *st.settings.write().unwrap_or_else(|e| e.into_inner()) = cur;
+                *st.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+            }
+        }
+    }
+
     let reg = hotkey::PluginRegistrar(&handle);
-    let mut show_settings = !snapshot.onboarded;
+    let mut show_settings = !snapshot.onboarded && !hidden;
     match hotkey::Registrar::register(&reg, &snapshot.hotkey) {
         Ok(()) => {
             *app.state::<AppState>().hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.hotkey.clone());
@@ -527,19 +775,15 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let st = app.state::<AppState>();
             st.ui.emit(UiEvent::Status { key: "hotkey_unavailable".into(), message: msg.clone() });
             st.ui.emit(UiEvent::Error { message: msg });
-            show_settings = true;
+            // A hotkey problem must be visible on a real launch, but an
+            // autostart launch stays hidden (the tray tooltip still reports it).
+            show_settings |= !hidden;
         }
     }
 
-    // The settings window hides instead of closing: the app lives in the tray.
-    if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
-        let w2 = w.clone();
-        w.on_window_event(move |e| {
-            if let WindowEvent::CloseRequested { api, .. } = e {
-                api.prevent_close();
-                let _ = w2.hide();
-            }
-        });
+    // Closing any window hides it to the tray, asks, or quits (close_action).
+    for (_label, w) in app.webview_windows() {
+        install_close_handler(&handle, &w);
     }
     if show_settings {
         overlay::show_settings(&handle);

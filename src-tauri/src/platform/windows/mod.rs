@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod clipboard;
 pub mod credentials;
+pub mod dialog;
 pub mod focus;
 pub mod job;
 pub mod terminal_uia;

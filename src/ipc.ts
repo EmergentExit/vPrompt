@@ -14,20 +14,33 @@ export interface ModelUrls {
   server_dir: string;
 }
 
+export type CloseAction = "ask" | "hide" | "quit";
+export type ModelsDirSource = "configured" | "default" | "dev";
+
 export interface Settings {
   mode: Mode;
   output_lang: "auto" | "zh" | "en";
   hotkey: string;
   mic: string | null;
+  hook_dir: string | null;
+  models_dir: string | null;
   model_urls: ModelUrls;
   license: { accepted_at: string; license_sha256: string } | null;
   onboarded: boolean;
+  autostart: boolean;
+  close_action: CloseAction;
 }
 
 export interface SettingsView extends Settings {
   resolved_lang: Lang;
   hotkey_registered: boolean;
   hotkey_error?: string | null;
+  autostart_error?: string | null;
+  hook_dir_resolved: string;
+  models_dir_resolved: string;
+  models_dir_source: ModelsDirSource;
+  models_required_bytes: number;
+  hooks_reinstalled: boolean;
 }
 
 export interface HooksStatus {
@@ -48,12 +61,12 @@ export interface SessionInfo {
 
 export interface LocalStatus {
   tier: "gpu" | "gpu_small" | "cpu";
-  llm: string;
   models_dir: string;
-  files: { key: string; path: string; present: boolean }[];
+  models_dir_source: ModelsDirSource;
+  models_required_bytes: number;
   ready: boolean;
-  /** Missing model files (downloadable). */
-  missing: string | null;
+  /** How many model files are missing (downloadable). */
+  missing: number | null;
   /** llama-server path looked for, when missing (not downloadable: set server_dir). */
   server_missing: string | null;
   license_accepted: boolean;
@@ -115,7 +128,10 @@ export interface EventMap {
 
 export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
-  saveSettings: (settings: Settings) => invoke<SettingsView>("save_settings", { settings }),
+  saveSettings: (settings: Settings, modelsDirAction?: "keep_old" | "redownload") =>
+    invoke<SettingsView>("save_settings", { settings, modelsDirAction }),
+  pickFolder: (title: string, defaultPath: string) =>
+    invoke<string | null>("pick_folder", { title, defaultPath }),
   setApiKey: (key: string) => invoke<null>("set_api_key", { key }),
   hasApiKey: () => invoke<boolean>("has_api_key"),
   installHooks: () => invoke<HooksStatus>("install_claude_hooks"),

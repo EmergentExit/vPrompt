@@ -29,14 +29,28 @@ pub fn find_source(exe_dir: &Path) -> Option<PathBuf> {
     [SIDECAR_EXE, CARGO_EXE].iter().map(|n| exe_dir.join(n)).find(|p| is_exe(p))
 }
 
-/// `<local_app_data>\vText\bin\vtext-hook.exe`.
-pub fn installed_path(local_app_data: &Path) -> PathBuf {
-    local_app_data.join("vText").join("bin").join(INSTALLED_EXE)
+/// Folder the hook is copied to: the chosen folder, else
+/// `<local_app_data>\vText\bin`.
+pub fn resolve_hook_dir(configured: Option<&str>, local_app_data: Option<&Path>) -> PathBuf {
+    match configured.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => local_app_data
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("vText")
+            .join("bin"),
+    }
 }
 
-/// `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`.
-pub fn default_installed_path() -> PathBuf {
-    installed_path(&std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir))
+/// `vtext-hook.exe` inside `dir`.
+pub fn exe_in(dir: &Path) -> PathBuf {
+    dir.join(INSTALLED_EXE)
+}
+
+/// `<local_app_data>\vText\bin\vtext-hook.exe`.
+#[cfg(test)]
+pub fn installed_path(local_app_data: &Path) -> PathBuf {
+    exe_in(&resolve_hook_dir(None, Some(local_app_data)))
 }
 
 fn needs_copy(src: &Path, dest: &Path) -> bool {
@@ -81,6 +95,15 @@ mod tests {
         let mut b = b"MZ".to_vec();
         b.extend(std::iter::repeat_n(tag, 200));
         std::fs::write(p, b).unwrap();
+    }
+
+    #[test]
+    fn hook_dir_defaults_to_local_app_data_and_honours_a_choice() {
+        let lad = Path::new(r"C:\Users\u\AppData\Local");
+        assert_eq!(resolve_hook_dir(None, Some(lad)), lad.join("vText").join("bin"));
+        assert_eq!(resolve_hook_dir(Some("  "), Some(lad)), lad.join("vText").join("bin"));
+        assert_eq!(resolve_hook_dir(Some(r"D:\tools\vtext"), Some(lad)), Path::new(r"D:\tools\vtext"));
+        assert_eq!(exe_in(Path::new(r"D:\tools\vtext")), Path::new(r"D:\tools\vtext").join(INSTALLED_EXE));
     }
 
     #[test]

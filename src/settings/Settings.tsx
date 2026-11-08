@@ -1,16 +1,29 @@
 import { useEffect, useState } from "react";
-import { api, errText, saveErrorText } from "../ipc";
+import { api, errText } from "../ipc";
 import type { Settings as SettingsData, SettingsView } from "../ipc";
 import { tr } from "../i18n";
+import { backendErrorText, gb } from "../errors";
 import Onboarding from "../onboarding/Onboarding";
 import ApiKeyForm from "./ApiKeyForm";
+import FolderField from "./FolderField";
 import HooksPanel from "./HooksPanel";
 import HotkeyBanner from "./HotkeyBanner";
 import HotkeyField from "./HotkeyField";
 import LocalPanel from "./LocalPanel";
 
 function toData(v: SettingsView): SettingsData {
-  const { resolved_lang: _l, hotkey_registered: _r, hotkey_error: _e, ...rest } = v;
+  const {
+    resolved_lang: _l,
+    hotkey_registered: _r,
+    hotkey_error: _e,
+    autostart_error: _ae,
+    hook_dir_resolved: _hd,
+    models_dir_resolved: _md,
+    models_dir_source: _ms,
+    models_required_bytes: _mb,
+    hooks_reinstalled: _hr,
+    ...rest
+  } = v;
   return rest;
 }
 
@@ -18,6 +31,7 @@ export default function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<SettingsData | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [loadErr, setLoadErr] = useState("");
 
   const apply = (v: SettingsView) => {
@@ -40,15 +54,48 @@ export default function Settings() {
   const setUrl = (k: keyof SettingsData["model_urls"], v: string) =>
     setDraft({ ...draft, model_urls: { ...draft.model_urls, [k]: v } });
 
-  const save = async () => {
+  const persist = async (
+    action?: "keep_old" | "redownload",
+    silent = false,
+  ): Promise<SettingsView | null> => {
     setMsg(null);
+    setConflict(false);
     try {
-      apply(await api.saveSettings(draft));
-      setMsg({ ok: true, text: t.saved });
+      const v = await api.saveSettings(draft, action);
+      apply(v);
+      if (!silent) {
+        setMsg({ ok: true, text: v.hooks_reinstalled ? `${t.saved}\n${t.hooksReregistered}` : t.saved });
+      }
+      return v;
     } catch (e) {
-      setMsg({ ok: false, text: saveErrorText(e, t.hotkeyUnavailableSave) });
+      if (errText(e) === "models_dir_has_files") {
+        setConflict(true);
+        return null;
+      }
+      setMsg({ ok: false, text: backendErrorText(e, t, t.hotkeyUnavailableSave) });
+      return null;
     }
   };
+
+  const keepOld = async () => {
+    const d = { ...draft, models_dir: view.models_dir };
+    setDraft(d);
+    setConflict(false);
+    setMsg(null);
+    try {
+      apply(await api.saveSettings(d));
+      setMsg({ ok: true, text: t.saved });
+    } catch (e) {
+      setMsg({ ok: false, text: backendErrorText(e, t, t.hotkeyUnavailableSave) });
+    }
+  };
+
+  const sourceLabel =
+    view.models_dir_source === "dev"
+      ? t.modelsSource_dev
+      : view.models_dir_source === "configured"
+        ? t.modelsSource_configured
+        : t.modelsSource_default;
 
   return (
     <div className="page">
@@ -67,7 +114,13 @@ export default function Settings() {
             {t.modeLocal}
           </label>
         </div>
-        {draft.mode === "local" && <LocalPanel t={t} offerDownload />}
+        {draft.mode === "local" && (
+          <LocalPanel
+            t={t}
+            offerDownload
+            beforeDownload={async () => (await persist(undefined, true)) !== null}
+          />
+        )}
       </section>
 
       <section>
@@ -86,7 +139,12 @@ export default function Settings() {
 
       <section>
         <label>{t.hotkey}</label>
-        <HotkeyField value={draft.hotkey} onChange={(v) => set("hotkey", v)} t={t} />
+        <div className="row">
+          <HotkeyField value={draft.hotkey} onChange={(v) => set("hotkey", v)} t={t} />
+          <button type="button" onClick={() => set("hotkey", "Ctrl+Shift+Space")}>
+            {t.restoreDefault}
+          </button>
+        </div>
         {view.hotkey_registered && draft.hotkey === view.hotkey && <span className="good small"> {t.hotkeyOk}</span>}
       </section>
 
@@ -101,22 +159,78 @@ export default function Settings() {
       </section>
 
       <section>
+        <label>{t.dirs}</label>
+        <FolderField
+          t={t}
+          label={t.hookDir}
+          value={draft.hook_dir}
+          resolved={view.hook_dir_resolved}
+          hint={t.hookDirHelp}
+          onChange={(v) => set("hook_dir", v)}
+        />
+        <FolderField
+          t={t}
+          label={t.modelsDir}
+          value={draft.models_dir}
+          resolved={view.models_dir_resolved}
+          hint={`${t.modelsSpace(gb(view.models_required_bytes))} · ${sourceLabel}`}
+          onChange={(v) => set("models_dir", v)}
+        />
+        {conflict && (
+          <div className="license">
+            <p className="bad pre-line">{t.modelsDirConflict}</p>
+            <div className="row">
+              <button type="button" onClick={keepOld}>
+                {t.keepOldLocation}
+              </button>
+              <button type="button" className="primary" onClick={() => persist("redownload")}>
+                {t.redownload}
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section>
         <label>{t.hooks}</label>
         <HooksPanel t={t} />
       </section>
 
+      <section>
+        <label className="row">
+          <input type="checkbox" checked={draft.autostart} onChange={(e) => set("autostart", e.target.checked)} />
+          {t.autostart}
+        </label>
+        <p className="muted small">{t.autostartHelp}</p>
+        {view.autostart_error && (
+          <p className="bad small">{backendErrorText(view.autostart_error, t, t.hotkeyUnavailableSave)}</p>
+        )}
+      </section>
+
+      <section>
+        <label>{t.closeAction}</label>
+        <select value={draft.close_action} onChange={(e) => set("close_action", e.target.value as SettingsData["close_action"])}>
+          <option value="ask">{t.closeAsk}</option>
+          <option value="hide">{t.closeHide}</option>
+          <option value="quit">{t.closeQuit}</option>
+        </select>
+        <p className="muted small">{t.closeActionHelp}</p>
+      </section>
+
       <details>
         <summary>{t.advanced}</summary>
-        {(Object.keys(draft.model_urls) as (keyof SettingsData["model_urls"])[]).map((k) => (
-          <div key={k} className="url-row">
-            <span className="muted small">{k === "server_dir" ? t.serverDirLabel : k}</span>
-            <input value={draft.model_urls[k]} onChange={(e) => setUrl(k, e.target.value)} />
-          </div>
-        ))}
+        {/* Model source paths stay internal: users only see functional text. */}
+        <div className="url-row">
+          <span className="muted small">{t.serverDirLabel}</span>
+          <input
+            value={draft.model_urls.server_dir}
+            onChange={(e) => setUrl("server_dir", e.target.value)}
+          />
+        </div>
       </details>
 
       <div className="actions">
-        <button className="primary" onClick={save}>
+        <button className="primary" onClick={() => persist()}>
           {t.save}
         </button>
         {msg && <span className={"pre-line " + (msg.ok ? "good" : "bad")}>{msg.text}</span>}

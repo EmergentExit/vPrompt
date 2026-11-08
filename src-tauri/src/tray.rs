@@ -6,8 +6,26 @@ use tauri::{AppHandle, Runtime};
 use vtext_core::prompt::lang::Lang;
 
 use crate::overlay::show_settings;
+use crate::settings::Mode;
 
 pub const TRAY_ID: &str = "vtext";
+
+/// Tooltip with the active hotkey and mode, visible without opening Settings.
+pub fn tooltip_text(hotkey: &str, mode: Mode, lang: Lang) -> String {
+    match (lang, mode) {
+        (Lang::Zh, Mode::Local) => format!("vText · 按住 {hotkey} 说话 · 本地模式"),
+        (Lang::Zh, Mode::Cloud) => format!("vText · 按住 {hotkey} 说话 · 云端模式"),
+        (Lang::En, Mode::Local) => format!("vText · Hold {hotkey} to talk · Local mode"),
+        (Lang::En, Mode::Cloud) => format!("vText · Hold {hotkey} to talk · Cloud mode"),
+    }
+}
+
+/// Updates the tray tooltip after a settings change.
+pub fn set_tooltip<R: Runtime>(app: &AppHandle<R>, hotkey: &str, mode: Mode, lang: Lang) {
+    if let Some(t) = app.tray_by_id(TRAY_ID) {
+        let _ = t.set_tooltip(Some(tooltip_text(hotkey, mode, lang)));
+    }
+}
 
 pub fn labels(lang: Lang) -> [&'static str; 3] {
     match lang {
@@ -65,5 +83,19 @@ mod tests {
     fn menu_labels_zh_en() {
         assert_eq!(labels(Lang::Zh), ["设置", "安装 Claude Code 插件", "退出"]);
         assert_eq!(labels(Lang::En), ["Settings", "Install Claude Code hooks", "Quit"]);
+    }
+
+    #[test]
+    fn tooltip_shows_hotkey_and_mode() {
+        assert_eq!(
+            tooltip_text("Ctrl+Shift+Space", Mode::Cloud, Lang::Zh),
+            "vText · 按住 Ctrl+Shift+Space 说话 · 云端模式"
+        );
+        assert_eq!(
+            tooltip_text("Ctrl+Shift+Space", Mode::Local, Lang::En),
+            "vText · Hold Ctrl+Shift+Space to talk · Local mode"
+        );
+        assert!(tooltip_text("F5", Mode::Local, Lang::Zh).contains("本地模式"));
+        assert!(tooltip_text("F5", Mode::Cloud, Lang::En).contains("Cloud mode"));
     }
 }

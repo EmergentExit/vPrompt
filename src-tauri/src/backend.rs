@@ -119,14 +119,20 @@ pub struct MissingFiles {
 impl MissingFiles {
     /// Missing model keys, comma separated; None when all models are there (then
     /// no license / download should be offered).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn models_list(&self) -> Option<String> {
         (!self.models.is_empty()).then(|| self.models.join(", "))
     }
 
+    /// User-facing text: counts only, never internal keys or file names.
     pub fn message(&self, lang: Lang) -> String {
         let mut parts = Vec::new();
-        if let Some(list) = self.models_list() {
-            parts.push(format!("{}: {list}", overlay::models_missing(lang)));
+        if !self.models.is_empty() {
+            let base = overlay::models_missing(lang);
+            parts.push(match lang {
+                Lang::Zh => format!("{base}（{} 个）", self.models.len()),
+                Lang::En => format!("{base} ({})", self.models.len()),
+            });
         }
         if let Some(exe) = &self.server {
             parts.push(format!("{} ({})", overlay::llama_server_missing(lang), exe.display()));
@@ -162,13 +168,83 @@ pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Res
     if missing.is_empty() && server.is_none() { Ok(set) } else { Err(MissingFiles { models: missing, server }) }
 }
 
-/// `%LOCALAPPDATA%\vText\models`.
-pub fn default_models_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
+/// Free space shown before a download: ASR + mmproj + the largest cleanup LLM
+/// (~6.3 GiB on disk), plus headroom for the `.part` file.
+pub const MODELS_REQUIRED_BYTES: u64 = 7 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelsDirSource {
+    /// The user chose a folder in Settings.
+    Configured,
+    /// `%LOCALAPPDATA%\vText\models`.
+    Default,
+    /// The dev model folder, used when the default folder is absent.
+    Dev,
+}
+
+impl ModelsDirSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelsDirSource::Configured => "configured",
+            ModelsDirSource::Default => "default",
+            ModelsDirSource::Dev => "dev",
+        }
+    }
+}
+
+/// `<local_app_data>\vText\models` (or the temp dir when it is unset).
+pub fn default_models_dir_in(local_app_data: Option<&Path>) -> PathBuf {
+    local_app_data
+        .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir)
         .join("vText")
         .join("models")
+}
+
+/// The dev model folder (`E:\项目\工具\models` in this project's setup).
+pub fn dev_models_dir() -> PathBuf {
+    PathBuf::from(crate::local::models::DEV_MODELS_DIR)
+}
+
+/// Whether the validated dev model files are present on this machine.
+pub fn dev_models_present() -> bool {
+    let u = ModelUrls::default();
+    source_path(&u.asr_gguf).is_some_and(|p| p.is_file())
+}
+
+/// Where downloaded models go, and why. A chosen folder always wins; without
+/// one, `%LOCALAPPDATA%\vText\models` is used, falling back to the dev folder
+/// only when that default folder does not exist yet and the dev files do.
+pub fn resolve_models_dir(
+    configured: Option<&str>,
+    local_app_data: Option<&Path>,
+    dev_present: bool,
+) -> (PathBuf, ModelsDirSource) {
+    if let Some(dir) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        return (PathBuf::from(dir), ModelsDirSource::Configured);
+    }
+    let default = default_models_dir_in(local_app_data);
+    if !default.is_dir() && dev_present {
+        (dev_models_dir(), ModelsDirSource::Dev)
+    } else {
+        (default, ModelsDirSource::Default)
+    }
+}
+
+/// A changed folder needs an explicit choice when the old one holds models and
+/// the new one does not (nothing is moved: keeping or re-downloading is asked).
+pub fn models_dir_change_needs_choice(old_dir: &Path, new_dir: &Path) -> bool {
+    old_dir != new_dir && models_present(old_dir) && !models_present(new_dir)
+}
+
+/// Any `.gguf` file directly in `dir` (i.e. models were downloaded there).
+pub fn models_present(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+        })
+    })
 }
 
 /// Runs the planned downloads in order, emitting `download` progress (throttled).
@@ -190,7 +266,12 @@ pub async fn run_downloads(plan: Vec<PlannedDownload>, ui: Arc<dyn Ui>) -> Resul
                 }));
             }
         };
-        download(&p.url, &p.dest, None, progress).await.map_err(|e| format!("{key}: {e}"))?;
+        if let Err(e) = download(&p.url, &p.dest, None, progress).await {
+            // URLs and source paths can name model files: keep them in the log,
+            // show only a functional code in the UI.
+            eprintln!("vtext: download {key} failed: {e}");
+            return Err("download_failed".into());
+        }
     }
     Ok(())
 }
@@ -237,7 +318,8 @@ struct LocalInner {
 pub struct LocalRuntime {
     inner: Arc<Mutex<LocalInner>>,
     tier: Arc<OnceLock<Tier>>,
-    models_dir: PathBuf,
+    /// Changeable from Settings; servers are stopped when it changes.
+    models_dir: Mutex<PathBuf>,
     starter: Arc<Starter>,
 }
 
@@ -272,12 +354,22 @@ fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) ->
 
 impl LocalRuntime {
     pub fn new(models_dir: PathBuf) -> Self {
-        Self { inner: Arc::default(), tier: Arc::default(), models_dir, starter: Arc::new(start_servers) }
+        Self {
+            inner: Arc::default(),
+            tier: Arc::default(),
+            models_dir: Mutex::new(models_dir),
+            starter: Arc::new(start_servers),
+        }
     }
 
     #[cfg(test)]
     fn with_starter(tier: Tier, starter: Arc<Starter>) -> Self {
-        let rt = Self { inner: Arc::default(), tier: Arc::default(), models_dir: PathBuf::new(), starter };
+        let rt = Self {
+            inner: Arc::default(),
+            tier: Arc::default(),
+            models_dir: Mutex::new(PathBuf::new()),
+            starter,
+        };
         let _ = rt.tier.set(tier);
         rt
     }
@@ -303,8 +395,20 @@ impl LocalRuntime {
         *self.tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()))
     }
 
-    pub fn models_dir(&self) -> &Path {
-        &self.models_dir
+    pub fn models_dir(&self) -> PathBuf {
+        lock(&self.models_dir).clone()
+    }
+
+    /// Points the runtime at another models folder. Running servers keep the
+    /// old files open, so they are stopped; the next use starts from `dir`.
+    pub fn set_models_dir(&self, dir: PathBuf) {
+        let mut g = lock(&self.models_dir);
+        if *g == dir {
+            return;
+        }
+        *g = dir;
+        drop(g);
+        self.stop();
     }
 
     /// True while both servers are up (a crashed one is noticed here, and restarted
@@ -356,7 +460,7 @@ impl LocalRuntime {
         ui.emit(UiEvent::Status { key: "local_starting".into(), message: overlay::local_starting(lang).into() });
         let inner = self.inner.clone();
         let tier = self.tier.clone();
-        let models_dir = self.models_dir.clone();
+        let models_dir = self.models_dir();
         let starter = self.starter.clone();
         std::thread::Builder::new()
             .name("vtext-local-start".into())
@@ -602,7 +706,7 @@ mod tests {
         assert_eq!(e.models_list(), None);
         let en = e.message(Lang::En);
         assert!(en.starts_with("llama-server not found"), "{en}");
-        assert!(en.contains("Settings") && en.contains("server_dir"), "{en}");
+        assert!(en.contains("Settings") && en.contains("Advanced"), "{en}");
         assert!(!en.contains("model files"), "{en}");
         let zh = e.message(Lang::Zh);
         assert!(zh.contains("llama-server") && zh.contains("设置"), "{zh}");
@@ -610,12 +714,13 @@ mod tests {
         let err = start_servers(Tier::Gpu, &u, &models, Lang::En).err().unwrap();
         assert_eq!(err, en);
 
-        // Models missing too: both are listed, models first.
+        // Models missing too: both are mentioned, but only as counts.
         std::fs::remove_file(d.path().join("src-gemma.gguf")).unwrap();
         let e = resolve_model_set(Tier::Gpu, &u, &models).unwrap_err();
         assert_eq!(e.models_list().as_deref(), Some("llm_gguf"));
         let en = e.message(Lang::En);
-        assert!(en.contains("llm_gguf") && en.contains("llama-server not found"), "{en}");
+        assert!(en.contains("(1)") && en.contains("llama-server not found"), "{en}");
+        assert!(!en.contains("llm_gguf") && !en.contains("gguf"), "{en}");
     }
 
     #[test]
@@ -623,6 +728,114 @@ mod tests {
         assert_eq!(CLOUD_ASR_MODEL, "gpt-4o-transcribe");
         assert_eq!(CLOUD_LLM_MODEL, "gpt-6-luna");
         assert_eq!(CLOUD_REASONING, "none");
+    }
+
+    #[test]
+    fn models_dir_resolves_default_choice_and_dev_fallback() {
+        let lad = Path::new(r"C:\Users\u\AppData\Local");
+        let d = tempfile::tempdir().unwrap();
+        // Unset + missing default + no dev files: the per-user default.
+        let (p, src) = resolve_models_dir(None, Some(lad), false);
+        assert_eq!(p, lad.join("vText").join("models"));
+        assert_eq!(src, ModelsDirSource::Default);
+        // Unset + missing default + dev files present: the dev folder.
+        let (p, src) = resolve_models_dir(None, Some(lad), true);
+        assert_eq!(p, dev_models_dir());
+        assert_eq!(src, ModelsDirSource::Dev);
+        // An existing default folder wins over the dev fallback.
+        let default_dir = d.path().join("vText").join("models");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        let (p, src) = resolve_models_dir(None, Some(&d.path().join("")), true);
+        assert_eq!(p, d.path().join("vText").join("models"));
+        assert_eq!(src, ModelsDirSource::Default);
+        // A chosen folder always wins.
+        let chosen = d.path().join("elsewhere");
+        let (p, src) = resolve_models_dir(Some(chosen.to_str().unwrap()), Some(lad), true);
+        assert_eq!(p, chosen);
+        assert_eq!(src, ModelsDirSource::Configured);
+        let (p, _) = resolve_models_dir(Some("  "), Some(lad), false);
+        assert_eq!(p, lad.join("vText").join("models"));
+    }
+
+    #[test]
+    fn models_present_finds_gguf_files_only() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!models_present(d.path()));
+        std::fs::write(d.path().join("notes.txt"), b"x").unwrap();
+        assert!(!models_present(d.path()));
+        std::fs::write(d.path().join("gemma.gguf"), b"x").unwrap();
+        assert!(models_present(d.path()));
+    }
+
+    #[test]
+    fn changing_a_folder_with_models_asks_first() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("old");
+        let new = d.path().join("new");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        // Nothing downloaded yet: no choice.
+        assert!(!models_dir_change_needs_choice(&old, &new));
+        assert!(!models_dir_change_needs_choice(&old, &old));
+        std::fs::write(old.join("gemma.gguf"), b"x").unwrap();
+        // Old folder has models, new one does not.
+        assert!(models_dir_change_needs_choice(&old, &new));
+        // New folder already has them: nothing to ask.
+        std::fs::write(new.join("gemma.gguf"), b"x").unwrap();
+        assert!(!models_dir_change_needs_choice(&old, &new));
+    }
+
+    #[test]
+    fn custom_models_dir_is_used_by_the_download_plan() {
+        let d = tempfile::tempdir().unwrap();
+        let custom = d.path().join("D-drive").join("vtext-models");
+        let u = urls(d.path());
+        let mut lic = None;
+        record_acceptance(&mut lic, R2T2_LICENSE_TEXT, 1);
+        let plan = download_plan(Tier::Cpu, &u, &custom, &lic).unwrap();
+        assert!(!plan.is_empty());
+        for p in &plan {
+            assert!(p.dest.starts_with(&custom), "{:?} not under {custom:?}", p.dest);
+        }
+        assert!(plan[0].dest.ends_with("r2t2-Q4_K_M.gguf"));
+    }
+
+    #[test]
+    fn required_free_space_is_stated() {
+        assert_eq!(MODELS_REQUIRED_BYTES, 7 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn missing_files_message_names_no_models_or_paths() {
+        let e = MissingFiles {
+            models: vec!["asr_gguf".into(), "llm_gguf".into()],
+            server: Some(PathBuf::from(r"E:\tools\llama-server.exe")),
+        };
+        for lang in [Lang::En, Lang::Zh] {
+            let m = e.message(lang);
+            for banned in ["gguf", "asr_", "llm_", "Gemma", "Qwen", "R2T2", "r2t2"] {
+                assert!(!m.contains(banned), "{banned} leaked in {m}");
+            }
+            // The server is a tool path, not a model file; it may be shown.
+            assert!(m.contains("llama-server"), "{m}");
+        }
+        let en = e.message(Lang::En);
+        assert!(en.contains("(2)"), "{en}");
+    }
+
+    #[tokio::test]
+    async fn download_failures_do_not_expose_model_file_names() {
+        let d = tempfile::tempdir().unwrap();
+        let plan = vec![PlannedDownload {
+            key: "llm_gguf",
+            url: d.path().join("secret-gemma-Q4.gguf").to_string_lossy().into(),
+            dest: d.path().join("dest.gguf"),
+            r2t2: false,
+        }];
+        let ui = Arc::new(crate::flow::tests::FakeUi::default());
+        let e = run_downloads(plan, ui).await.unwrap_err();
+        assert_eq!(e, "download_failed");
+        assert!(!e.contains("gguf") && !e.contains("gemma"), "{e}");
     }
 
     #[tokio::test]

@@ -49,6 +49,8 @@ export function hotkeyFromEvent(e: KeyboardEvent): string | null {
   return [...mods, key].join("+");
 }
 
+const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
+
 export default function HotkeyField({
   value,
   onChange,
@@ -59,24 +61,38 @@ export default function HotkeyField({
   t: Strings;
 }) {
   const [capturing, setCapturing] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   return (
-    <input
-      className={"hotkey-input" + (capturing ? " capturing" : "")}
-      readOnly
-      value={capturing ? t.hotkeyCapturing : value}
-      title={t.hotkeyCapture}
-      onFocus={() => setCapturing(true)}
-      onBlur={() => setCapturing(false)}
-      onKeyDown={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === "Escape") return (e.currentTarget as HTMLInputElement).blur();
-        const hk = hotkeyFromEvent(e);
-        if (hk) {
-          onChange(hk);
-          (e.currentTarget as HTMLInputElement).blur();
-        }
-      }}
-    />
+    <div>
+      <input
+        className={"hotkey-input" + (capturing ? " capturing" : "")}
+        readOnly
+        value={capturing ? t.hotkeyCapturing : value}
+        title={t.hotkeyCapture}
+        onFocus={() => {
+          setCapturing(true);
+          setInvalid(false);
+        }}
+        onBlur={() => setCapturing(false)}
+        onKeyDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "Escape") {
+            setInvalid(false);
+            return (e.currentTarget as HTMLInputElement).blur();
+          }
+          const hk = hotkeyFromEvent(e);
+          if (hk) {
+            setInvalid(false);
+            onChange(hk);
+            (e.currentTarget as HTMLInputElement).blur();
+          } else if (!MODIFIER_KEYS.has(e.key)) {
+            // A real key that is not a valid hotkey (bare letter/digit).
+            setInvalid(true);
+          }
+        }}
+      />
+      {invalid && <p className="bad small">{t.hotkeyInvalid}</p>}
+    </div>
   );
 }

@@ -183,18 +183,30 @@ impl LlamaServer {
         let start = Instant::now();
         loop {
             if let Some(st) = server.child.try_wait().map_err(|e| e.to_string())? {
-                return Err(format!(
-                    "llama-server exited early ({st}):\n{}",
+                // The log can contain model file names: keep it in the log,
+                // give the UI only the status and the log path.
+                eprintln!(
+                    "vtext: llama-server exited early ({st}); {}:\n{}",
+                    server.log_path.display(),
                     log_tail(&server.log_path)
+                );
+                return Err(format!(
+                    "llama-server exited early ({st}); log: {}",
+                    server.log_path.display()
                 ));
             }
             if health_ok(port) {
                 return Ok(server);
             }
             if start.elapsed() >= timeout {
-                return Err(format!(
-                    "llama-server not ready after {timeout:?}:\n{}",
+                eprintln!(
+                    "vtext: llama-server not ready after {timeout:?}; {}:\n{}",
+                    server.log_path.display(),
                     log_tail(&server.log_path)
+                );
+                return Err(format!(
+                    "llama-server not ready after {timeout:?}; log: {}",
+                    server.log_path.display()
                 ));
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -210,15 +222,22 @@ impl LlamaServer {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// None while the process runs and accepts connections; otherwise what happened
-    /// (exit status and log tail, or "not answering").
+    /// None while the process runs and accepts connections; otherwise what
+    /// happened. The log tail can contain model file names, so it is logged
+    /// here and never returned (the UI only sees the log path).
     pub fn dead_reason(&mut self) -> Option<String> {
         match self.child.try_wait() {
-            Ok(Some(st)) => Some(format!(
-                "llama-server exited ({st}), log {}:\n{}",
-                self.log_path.display(),
-                log_tail(&self.log_path)
-            )),
+            Ok(Some(st)) => {
+                eprintln!(
+                    "vtext: llama-server exited ({st}); {}:\n{}",
+                    self.log_path.display(),
+                    log_tail(&self.log_path)
+                );
+                Some(format!(
+                    "llama-server exited ({st}), log: {}",
+                    self.log_path.display()
+                ))
+            }
             Err(e) => Some(format!("llama-server: {e}")),
             Ok(None) => {
                 let addr = ([127, 0, 0, 1], self.port).into();

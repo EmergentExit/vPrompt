@@ -57,15 +57,6 @@ impl ModelUrls {
     }
 }
 
-/// Display name of the cleanup LLM for `tier`.
-pub fn llm_label(tier: Tier) -> &'static str {
-    match tier {
-        Tier::Gpu => "Gemma 4 E4B",
-        Tier::GpuSmall => "Gemma 4 E2B",
-        Tier::Cpu => "Qwen3.5-2B",
-    }
-}
-
 /// Real download sources (not defaults yet: the R2T2 HF repo does not exist).
 pub const HF_GEMMA_GPU_LLM: &str =
     "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf";
@@ -76,6 +67,9 @@ pub const HF_QWEN_CPU_LLM: &str =
 // R2T2 (ASR): TODO once the Hugging Face repo is published.
 
 pub const DEV_SERVER_DIR: &str = r"E:\项目\工具\bin\llama-b12129";
+/// Dev model root; used as a display/fallback folder when the per-user default
+/// does not exist yet (see `backend::resolve_models_dir`).
+pub const DEV_MODELS_DIR: &str = r"E:\项目\工具\models";
 pub const DEV_GEMMA: &str =
     r"E:\项目\工具\models\unsloth__gemma-4-E4B-it-GGUF\gemma-4-E4B-it-Q4_K_M.gguf";
 pub const DEV_GEMMA_E2B: &str =
@@ -148,9 +142,6 @@ mod tests {
         assert_eq!(s.llm_gguf, Path::new("m").join("gemma-4-E2B-it-Q4_K_M.gguf"));
         let u = ModelUrls::default();
         assert!(u.llm_for(Tier::GpuSmall).contains("gemma-4-E2B"));
-        assert_eq!(llm_label(Tier::GpuSmall), "Gemma 4 E2B");
-        assert_eq!(llm_label(Tier::Gpu), "Gemma 4 E4B");
-        assert_eq!(llm_label(Tier::Cpu), "Qwen3.5-2B");
         // Settings saved before the field existed get the default.
         let old: ModelUrls = serde_json::from_str(r#"{"llm_gguf_cpu": "x"}"#).unwrap();
         assert_eq!(old.llm_gguf_gpu_small, ModelUrls::default().llm_gguf_gpu_small);

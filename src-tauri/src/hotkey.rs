@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{
+    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+};
 
 use crate::app::AppState;
 use crate::flow::Controller;
@@ -65,6 +67,58 @@ pub fn spawn_worker(c: Arc<Controller>) -> mpsc::Sender<HotkeyMsg> {
 
 pub fn parse(hotkey: &str) -> Result<Shortcut, String> {
     hotkey.trim().parse::<Shortcut>().map_err(|e| format!("invalid_hotkey: {e}"))
+}
+
+/// UI name of a key code ("A", "1", "F5", "Space", "Up").
+fn key_name(code: Code) -> String {
+    let s = code.to_string();
+    if let Some(rest) = s.strip_prefix("Key").filter(|r| r.len() == 1) {
+        return rest.to_string();
+    }
+    if let Some(rest) = s.strip_prefix("Digit").filter(|r| r.len() == 1) {
+        return rest.to_string();
+    }
+    match s.as_str() {
+        "ArrowUp" => "Up",
+        "ArrowDown" => "Down",
+        "ArrowLeft" => "Left",
+        "ArrowRight" => "Right",
+        other => other,
+    }
+    .to_string()
+}
+
+fn is_fkey(name: &str) -> bool {
+    name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n))
+}
+
+/// Canonical form stored in Settings, e.g. `Ctrl+Shift+Space`. Rejects empty
+/// input, modifier-only combinations and bare letter/digit keys (those would
+/// swallow normal typing); F-keys may stand alone.
+pub fn normalize(hotkey: &str) -> Result<String, String> {
+    if hotkey.trim().is_empty() {
+        return Err("hotkey_empty".into());
+    }
+    let sc = parse(hotkey)?;
+    let key = key_name(sc.key);
+    if sc.mods.is_empty() && !is_fkey(&key) {
+        return Err("hotkey_needs_modifier".into());
+    }
+    let mut parts = Vec::new();
+    if sc.mods.contains(Modifiers::CONTROL) {
+        parts.push("Ctrl");
+    }
+    if sc.mods.contains(Modifiers::ALT) {
+        parts.push("Alt");
+    }
+    if sc.mods.contains(Modifiers::SHIFT) {
+        parts.push("Shift");
+    }
+    if sc.mods.contains(Modifiers::SUPER) {
+        parts.push("Super");
+    }
+    parts.push(&key);
+    Ok(parts.join("+"))
 }
 
 /// OS hotkey registration (the global-shortcut plugin; a fake in tests).
@@ -150,6 +204,29 @@ mod tests {
         let b = parse("ctrl+shift+space").unwrap();
         assert_eq!(a, b);
         assert!(parse("Ctrl+Alt+Nope").is_err());
+    }
+
+    #[test]
+    fn normalize_gives_the_canonical_form() {
+        assert_eq!(normalize("ctrl+shift+space").unwrap(), "Ctrl+Shift+Space");
+        assert_eq!(normalize("ALT+F4").unwrap(), "Alt+F4");
+        assert_eq!(normalize("super+keya").unwrap(), "Super+A");
+        assert_eq!(normalize("control+digit1").unwrap(), "Ctrl+1");
+        assert_eq!(normalize("ctrl+alt+shift+arrowup").unwrap(), "Ctrl+Alt+Shift+Up");
+        assert_eq!(normalize(crate::settings::DEFAULT_HOTKEY).unwrap(), crate::settings::DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn normalize_rejects_empty_modifier_only_and_bare_keys() {
+        assert_eq!(normalize("").unwrap_err(), "hotkey_empty");
+        assert_eq!(normalize("  ").unwrap_err(), "hotkey_empty");
+        assert!(normalize("Ctrl+Shift").is_err());
+        assert!(normalize("Ctrl").is_err());
+        assert_eq!(normalize("a").unwrap_err(), "hotkey_needs_modifier");
+        assert_eq!(normalize("1").unwrap_err(), "hotkey_needs_modifier");
+        // F-keys may stand alone.
+        assert_eq!(normalize("F5").unwrap(), "F5");
+        assert!(normalize("Ctrl+Alt+Nope").is_err());
     }
 
     /// Records calls; hotkeys in `taken` cannot be registered.

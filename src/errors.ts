@@ -1,0 +1,24 @@
+import type { Strings } from "./i18n";
+import { errText } from "./ipc";
+
+/** Inline, localized text for the backend's folder / autostart / hotkey codes. */
+export function backendErrorText(e: unknown, t: Strings, hotkeyUnavailableSave: string): string {
+  const s = errText(e);
+  if (s.startsWith("hotkey_unavailable")) return `${hotkeyUnavailableSave}\n${s}`;
+  if (s.startsWith("hotkey_empty") || s.startsWith("hotkey_needs_modifier")) return t.hotkeyInvalid;
+  if (s === "models_dir_has_files") return t.modelsDirConflict;
+  if (s.includes("folder_is_file")) return t.folderErrIsFile;
+  if (s.includes("folder_not_writable")) return t.folderErrNotWritable;
+  if (s.includes("folder_create_failed")) return t.folderErrCreateFailed;
+  if (s.includes("folder_is_empty")) return t.folderErrEmpty;
+  if (s.startsWith("hook_reregister_failed")) return `${t.folderErrHookReregister}\n${s}`;
+  if (s === "hook_exe_missing") return t.folderErrHookMissing;
+  if (s === "autostart_dev_build") return t.autostartDevBuild;
+  if (s.startsWith("autostart_failed")) return `${t.autostartFailed}${s}`;
+  return s;
+}
+
+/** "6.3" from a byte count, one decimal. */
+export function gb(bytes: number): string {
+  return (bytes / (1024 * 1024 * 1024)).toFixed(1);
+}
