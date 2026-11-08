@@ -115,16 +115,18 @@ impl HotwordMatcher {
         // Exact (separator/case-insensitive) matches first.
         let text = join_split_vocab(text, &self.hotwords);
         let mut all = self.hits(&text);
-        // Stable sort: score desc, then a hit that only re-spells the source (no rewrite), then span
-        // length desc. Homophones tie on score ('test' and 'dist' both key to TST); rewriting a word
-        // that already spells some hotword ('test' -> 'test_') to a different homophone changes the
-        // meaning for nothing.
+        // Stable sort: score desc, then span length desc (a longer equal-score join such as
+        // "test case" -> `testcase` beats the exact inner word `test`), then a hit that only
+        // re-spells the source (no rewrite). Homophones tie on score ('test' and 'dist' both key to
+        // TST); rewriting a word that already spells some hotword ('test' -> 'test_') to a different
+        // homophone changes the meaning for nothing. The s08 spans tie at 4 chars, so the
+        // re-spelling preference still decides there.
         all.sort_by(|a, b| {
             b.0.score
                 .partial_cmp(&a.0.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| scored_same(&b.0.source, &b.0.hotword).cmp(&scored_same(&a.0.source, &a.0.hotword)))
                 .then((b.0.end - b.0.start).cmp(&(a.0.end - a.0.start)))
+                .then_with(|| scored_same(&b.0.source, &b.0.hotword).cmp(&scored_same(&a.0.source, &a.0.hotword)))
         });
         let mut chosen: Vec<(Hit, bool)> = Vec::new();
         for (hit, ascii_only) in all {
@@ -181,5 +183,15 @@ mod tests {
         let m = HotwordMatcher::new(&vocab(&["pipeline"]), 0.85, 0.6);
         let r = m.apply("pipe line 的输出");
         assert_eq!(r.text, "pipeline 的输出");
+    }
+
+    /// A longer equal-score join must win over an exact inner word: `test` is already spelled
+    /// correctly, but "test case" is the hotword `testcase`.
+    #[test]
+    fn longer_equal_score_join_wins_over_an_exact_inner_word() {
+        let m = HotwordMatcher::new(&vocab(&["test", "testcase"]), 0.85, 0.6);
+        assert_eq!(m.apply("跑一下test case").text, "跑一下testcase");
+        let m = HotwordMatcher::new(&vocab(&["User", "username"]), 0.85, 0.6);
+        assert_eq!(m.apply("看一下user name").text, "看一下username");
     }
 }

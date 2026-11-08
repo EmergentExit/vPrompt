@@ -145,7 +145,13 @@ async fn main() {
     let asr: Box<dyn Asr> = Box::new(RecordingAsr { inner: asr, log: asr_log.clone() });
     let rec_log = Arc::new(Mutex::new((String::new(), Vec::new())));
     let llm: Box<dyn ChatStream> = Box::new(Recording { inner: llm, log: rec_log.clone(), prompt_out: arg(&args, "--prompt-out") });
-    let u = Utterance { wav, context, lang: Lang::Zh, cloud };
+    // Local runs emulate the app's GpuSmall tier (the 6 GB test machine).
+    let local_turn_chars = if cloud {
+        vtext_core::context::vocab::TURN_CHARS
+    } else {
+        vtext_core::context::vocab::LOCAL_TURN_CHARS
+    };
+    let u = Utterance { wav, context, lang: Lang::Zh, cloud, local_turn_chars };
     let (tx, mut rx) = mpsc::channel(256);
     let t0 = Instant::now(); // "release": the WAV is loaded, the pipeline starts now
     let producer = run(u, asr.as_ref(), llm.as_ref(), tx);

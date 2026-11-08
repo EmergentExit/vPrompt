@@ -69,7 +69,13 @@ impl ChatStream for FakeLlm {
 }
 
 fn utt(ctx: Option<CapturedContext>, cloud: bool) -> Utterance {
-    Utterance { wav: vec![1, 2, 3], context: ctx, lang: Lang::Zh, cloud }
+    Utterance {
+        wav: vec![1, 2, 3],
+        context: ctx,
+        lang: Lang::Zh,
+        cloud,
+        local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+    }
 }
 
 async fn collect(u: Utterance, asr: &FakeAsr, llm: &FakeLlm) -> Vec<PipelineEvent> {
@@ -412,6 +418,37 @@ async fn local_prompt_keeps_context_names_in_refs() {
 }
 
 #[tokio::test]
+async fn local_turn_budget_reaches_the_prompt() {
+    use vtext_core::context::claude::Turn;
+    use vtext_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
+    let ctx = CapturedContext {
+        session: Some(SessionContext {
+            recent_turns: vec![Turn { role: "assistant".into(), text: "B".repeat(3000) }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let system_for = |chars: usize| {
+        let ctx = ctx.clone();
+        async move {
+            let llm = FakeLlm::chunks(&["{}"]);
+            let u = Utterance {
+                wav: vec![1, 2, 3],
+                context: Some(ctx),
+                lang: Lang::Zh,
+                cloud: false,
+                local_turn_chars: chars,
+            };
+            collect(u, &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+            // The <context> block lives in the final user message, not the system message.
+            llm.seen.lock().unwrap().last().unwrap().content.clone()
+        }
+    };
+    assert_eq!(system_for(LOCAL_TURN_CHARS).await.matches('B').count(), 400);
+    assert_eq!(system_for(TURN_CHARS).await.matches('B').count(), 1500);
+}
+
+#[tokio::test]
 async fn hyphenated_file_slug_is_not_a_name() {
     // `ab-report.md` is a document slug; "ab report" (a command the user said) is left alone.
     let ctx = CapturedContext {
@@ -469,6 +506,14 @@ fn long_repeating_unit_is_a_loop() {
     assert!(looping(&format!("{}{}", "x".repeat(500), unit.repeat(10))));
     // Twice is not a loop: the periodic tail is too short.
     assert!(!looping(&unit.repeat(2)));
+}
+
+#[test]
+fn punctuation_only_periodic_output_is_not_a_loop() {
+    use vtext_core::pipeline::looping;
+    // A long Markdown table separator row is periodic but punctuation-only: legitimate content.
+    let row = "|---|---|---|---|---|\n";
+    assert!(!looping(&row.repeat(80)));
 }
 
 #[test]

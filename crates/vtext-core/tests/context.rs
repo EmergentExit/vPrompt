@@ -240,13 +240,17 @@ fn prompt_context_truncates() {
 }
 
 #[test]
-fn local_prompt_context_uses_shorter_turns() {
+fn local_prompt_context_uses_the_callers_turn_budget() {
     // Small local models copy the names they see in the agent reply into the task body; a shorter
-    // turn keeps fewer context-only names in front of them (measured: suspect 3/12 -> 2/12).
+    // turn keeps fewer context-only names in front of them (GpuSmall: suspect 3/12 -> 2/12).
+    // The >= 8 GB GPU tier keeps the cloud-sized budget, so the value is the caller's choice.
+    use vtext_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
     let turn = vtext_core::context::claude::Turn { role: "assistant".into(), text: "B".repeat(3000) };
     let s = SessionContext { recent_turns: vec![turn], ..Default::default() };
-    let c = prompt_context_local(Some(&s), None, "");
+    let c = prompt_context_local(Some(&s), None, "", LOCAL_TURN_CHARS);
     assert_eq!(c.agent_recent.matches('B').count(), 400);
+    let c = prompt_context_local(Some(&s), None, "", TURN_CHARS);
+    assert_eq!(c.agent_recent.matches('B').count(), 1500);
     let d = prompt_context(Some(&s), None, "");
     assert_eq!(d.agent_recent.matches('B').count(), 1500);
 }

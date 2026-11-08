@@ -135,7 +135,11 @@ pub fn numbers_said_readings(text: &str) -> HashSet<String> {
             i += 1;
         }
         let run = &chars[s..i];
-        if run.len() >= 2 && run.iter().all(|&c| cn_digit(c).is_some()) {
+        // Positional ("二零二六" -> 2026) only for runs that read as a digit string: three or more
+        // digits, or any run containing 零/〇. Two plain digits are an approximation pair ("三四" =
+        // 3 or 4), and reading them as 34 would let a model hide an invented number.
+        let has_zero = run.iter().any(|&c| c == '零' || c == '〇');
+        if (run.len() >= 3 || has_zero) && run.iter().all(|&c| cn_digit(c).is_some()) {
             let digits: String = run.iter().map(|&c| char::from_digit(cn_digit(c).unwrap() as u32, 10).unwrap()).collect();
             out.insert(norm_num(&digits));
         }
@@ -191,4 +195,33 @@ pub fn bare_numbers(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Approximation pairs ("三四个", "七八个") are two numbers, never their concatenation.
+    #[test]
+    fn approximation_pairs_are_not_concatenated() {
+        let r = numbers_said_readings("三四个文件");
+        assert!(r.contains("3") && r.contains("4"), "{r:?}");
+        assert!(!r.contains("34"), "invented 34 hidden: {r:?}");
+        let r = numbers_said_readings("七八个");
+        assert!(r.contains("7") && r.contains("8"), "{r:?}");
+        assert!(!r.contains("78"), "invented 78 hidden: {r:?}");
+        let r = numbers_said_readings("五六十行");
+        assert!(r.contains("50") && r.contains("60"), "{r:?}");
+        assert!(!r.contains("56") && !r.contains("510"), "{r:?}");
+    }
+
+    /// Positional reading stays for spelled-out digit strings: long runs, or any run with 零/〇.
+    #[test]
+    fn positional_reading_of_long_or_zero_runs() {
+        assert!(numbers_said_readings("二零二六").contains("2026"));
+        assert!(numbers_said_readings("一零四").contains("104"));
+        assert!(numbers_said_readings("二零").contains("20"));
+        // Two digits without 零 are an approximation pair, not a two-digit number.
+        assert!(!numbers_said_readings("三四").contains("34"));
+    }
 }

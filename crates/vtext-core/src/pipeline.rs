@@ -42,6 +42,9 @@ pub struct Utterance {
     pub lang: Lang,
     /// True when text leaves the machine: context strings are redacted first.
     pub cloud: bool,
+    /// Chars of each recent agent turn in the prompt when `cloud` is false (the app picks it per
+    /// hardware tier: `LOCAL_TURN_CHARS` for GpuSmall/Cpu, `TURN_CHARS` for the GPU tier).
+    pub local_turn_chars: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -125,7 +128,7 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
 
     let mut pc = match &u.context {
         Some(c) if u.cloud => prompt_context(c.session.as_ref(), c.git.as_ref(), &c.terminal),
-        Some(c) => prompt_context_local(c.session.as_ref(), c.git.as_ref(), &c.terminal),
+        Some(c) => prompt_context_local(c.session.as_ref(), c.git.as_ref(), &c.terminal, u.local_turn_chars),
         None => PromptContext::default(),
     };
     if u.cloud {
@@ -217,12 +220,17 @@ const LOOP_UNIT: usize = 200;
 
 /// True when the last `LOOP_TAIL` chars are one unit of at most `LOOP_UNIT` chars repeated
 /// (at least 4.5 times at the 200-char limit, more for shorter units): the model is stuck in a loop.
+/// A punctuation-only unit is never a loop: a Markdown table separator row repeated across the tail
+/// is legitimate content.
 pub fn looping(raw: &str) -> bool {
     let tail: Vec<char> = raw.chars().rev().take(LOOP_TAIL).collect();
     if tail.len() < LOOP_TAIL {
         return false;
     }
-    (1..=LOOP_UNIT).any(|p| (0..LOOP_TAIL - p).all(|i| tail[i] == tail[i + p]))
+    (1..=LOOP_UNIT).any(|p| {
+        tail[..p].iter().any(|c| c.is_alphanumeric())
+            && (0..LOOP_TAIL - p).all(|i| tail[i] == tail[i + p])
+    })
 }
 
 /// Broken JSON whose `clean` and `structured` strings are both complete (the reply broke later, in

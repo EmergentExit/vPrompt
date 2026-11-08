@@ -6,10 +6,11 @@ use super::terminal::{terminal_names, terminal_tail};
 use crate::PromptContext;
 
 const RECENT_TURNS: usize = 3;
-const TURN_CHARS: usize = 1500;
+/// Chars of each recent agent turn in the struct prompt for the cloud / >= 8 GB GPU tier.
+pub const TURN_CHARS: usize = 1500;
 /// Small local models copy context names into the task body; a shorter agent turn keeps fewer
-/// context-only names in front of them (e2e: suspect 3/12 -> 2/12, clean names 28/30 unchanged).
-const LOCAL_TURN_CHARS: usize = 400;
+/// context-only names in front of them (e2e on GpuSmall: suspect 3/12 -> 2/12, clean names 28/30).
+pub const LOCAL_TURN_CHARS: usize = 400;
 const ERROR_CHARS: usize = 3000;
 /// Git file names, and git function names, among the hotwords: they come first and must
 /// not push the session's names out of the 60-word ASR prompt.
@@ -99,9 +100,15 @@ pub fn prompt_context(s: Option<&SessionContext>, g: Option<&GitContext>, termin
     prompt_context_with(s, g, terminal, TURN_CHARS)
 }
 
-/// The same context for the local model, with shorter agent turns (see `LOCAL_TURN_CHARS`).
-pub fn prompt_context_local(s: Option<&SessionContext>, g: Option<&GitContext>, terminal: &str) -> PromptContext {
-    prompt_context_with(s, g, terminal, LOCAL_TURN_CHARS)
+/// The same context for a local model, with the caller's agent-turn budget (`LOCAL_TURN_CHARS`
+/// for GpuSmall/Cpu, `TURN_CHARS` for the >= 8 GB GPU tier).
+pub fn prompt_context_local(
+    s: Option<&SessionContext>,
+    g: Option<&GitContext>,
+    terminal: &str,
+    turn_chars: usize,
+) -> PromptContext {
+    prompt_context_with(s, g, terminal, turn_chars)
 }
 
 fn prompt_context_with(

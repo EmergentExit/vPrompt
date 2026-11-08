@@ -35,6 +35,17 @@ pub fn detect_tier(nvidia_smi_csv: Option<&str>) -> Tier {
     }
 }
 
+/// Chars of each recent agent turn in the struct prompt for this tier. The short budget was
+/// measured on GpuSmall (and the CPU tier is smaller still); the >= 8 GB GPU tier keeps the
+/// cloud-sized context because it cannot be measured on a 6 GB machine.
+pub fn context_turn_chars(tier: Tier) -> usize {
+    use vtext_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
+    match tier {
+        Tier::Gpu => TURN_CHARS,
+        Tier::GpuSmall | Tier::Cpu => LOCAL_TURN_CHARS,
+    }
+}
+
 /// Runs nvidia-smi (hidden window, 5 s timeout). None on any failure.
 pub fn query_nvidia_smi() -> Option<String> {
     let mut cmd = Command::new("nvidia-smi");
@@ -90,5 +101,14 @@ mod tests {
         assert_eq!(detect_tier(Some("4096\n8192\n")), Tier::Gpu);
         assert_eq!(detect_tier(Some("2048\n6144\n")), Tier::GpuSmall);
         assert_eq!(detect_tier(Some("garbage")), Tier::Cpu);
+    }
+
+    #[test]
+    fn context_turn_chars_per_tier() {
+        // The short turns are only for the models measured with them (GpuSmall and CPU); the
+        // spec's >= 8 GB GPU tier keeps the cloud-sized context.
+        assert_eq!(context_turn_chars(Tier::Gpu), 1500);
+        assert_eq!(context_turn_chars(Tier::GpuSmall), 400);
+        assert_eq!(context_turn_chars(Tier::Cpu), 400);
     }
 }

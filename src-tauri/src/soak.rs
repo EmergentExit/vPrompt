@@ -88,7 +88,13 @@ async fn soak_real_servers() {
                     }
                     let wav = std::fs::read(wav_dir.join(format!("{clip}.wav"))).unwrap();
                     let (asr, llm) = (LlamaAsr::new(u.asr), LlamaChat::new(u.llm));
-                    let utt = Utterance { wav, context: Some(ctx.clone()), lang: Lang::Zh, cloud: false };
+                    let utt = Utterance {
+                        wav,
+                        context: Some(ctx.clone()),
+                        lang: Lang::Zh,
+                        cloud: false,
+                        local_turn_chars: crate::local::hardware::context_turn_chars(rt.tier()),
+                    };
                     let (tx, mut rx) = mpsc::channel(256);
                     let t1 = Instant::now();
                     let producer = run(utt, &asr, &llm, tx);

@@ -443,11 +443,18 @@ impl Backend for AppBackend {
                     asr: Arc::new(OpenAiAsr::new(&self.openai_base, key.clone(), CLOUD_ASR_MODEL)),
                     llm: Arc::new(OpenAiChat::new(&self.openai_base, key, CLOUD_LLM_MODEL, CLOUD_REASONING)),
                     cloud: true,
+                    local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
                 })
             }
             Mode::Local => {
                 let u = self.local.ensure(urls, ui, lang).await?;
-                Ok(Clients { asr: Arc::new(LlamaAsr::new(u.asr)), llm: Arc::new(LlamaChat::new(u.llm)), cloud: false })
+                let local_turn_chars = crate::local::hardware::context_turn_chars(self.local.tier());
+                Ok(Clients {
+                    asr: Arc::new(LlamaAsr::new(u.asr)),
+                    llm: Arc::new(LlamaChat::new(u.llm)),
+                    cloud: false,
+                    local_turn_chars,
+                })
             }
         }
     }

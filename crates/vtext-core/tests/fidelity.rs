@@ -172,6 +172,16 @@ fn list_markers_are_not_additions() {
 }
 
 #[test]
+fn cjk_after_a_dot_is_a_marker_but_a_year_is_not_stripped() {
+    // "1.提交" is a numbered item with no space.
+    let out = check(TEXT, TEXT, "## 要求\n1.提交按钮没反应", &[], &PromptContext::default());
+    assert!(out.additions.is_empty(), "{:?}", out.additions);
+    // "2026." is a year followed by a period, not a list marker: keep checking the number.
+    let out = check(TEXT, TEXT, "## 背景\n2026. 年的计划", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["2026"]);
+}
+
+#[test]
 fn adjacent_numerals_accept_both_digits() {
     let said = "提交按钮点了没反应，大概三四个文件有问题，另外有五六十行重复，你看一下 LoginForm.vue";
     for (body, want) in [
@@ -182,6 +192,17 @@ fn adjacent_numerals_accept_both_digits() {
         let out = check(said, said, body, &[], &PromptContext::default());
         assert_eq!(out.additions, want, "{body}");
     }
+}
+
+#[test]
+fn approximation_pair_does_not_hide_an_invented_concatenation() {
+    let said = "提交按钮点了没反应，大概三四个文件有问题，你看一下 LoginForm.vue";
+    // "三四个" means 3 or 4; writing 34 is an invented number and must stay an addition.
+    let out = check(said, said, "## 问题\n大概 34 个文件有问题，看 @LoginForm.vue", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["34"]);
+    let said = "提交按钮点了没反应，大概七八个文件有问题，你看一下 LoginForm.vue";
+    let out = check(said, said, "## 问题\n大概 78 个文件有问题，看 @LoginForm.vue", &[], &PromptContext::default());
+    assert_eq!(out.additions, vec!["78"]);
 }
 
 #[test]

@@ -82,6 +82,8 @@ pub struct Clients {
     pub llm: Arc<dyn ChatStream>,
     /// True when audio and text leave the machine (context gets redacted).
     pub cloud: bool,
+    /// Chars of each recent agent turn in the local prompt (see `Utterance::local_turn_chars`).
+    pub local_turn_chars: usize,
 }
 
 #[async_trait]
@@ -578,7 +580,13 @@ impl Controller {
                 return;
             }
         };
-        let u = Utterance { wav: wav.as_ref().clone(), context, lang, cloud: clients.cloud };
+        let u = Utterance {
+            wav: wav.as_ref().clone(),
+            context,
+            lang,
+            cloud: clients.cloud,
+            local_turn_chars: clients.local_turn_chars,
+        };
         let (tx, mut rx) = mpsc::channel(64);
         let run = pipeline::run(u, clients.asr.as_ref(), clients.llm.as_ref(), tx);
         let me = &self;
@@ -877,7 +885,12 @@ pub(crate) mod tests {
         }
         async fn clients(&self, _ui: Arc<dyn Ui>) -> Result<Clients, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Clients { asr: self.asr.clone(), llm: self.llm.clone(), cloud: false })
+            Ok(Clients {
+                asr: self.asr.clone(),
+                llm: self.llm.clone(),
+                cloud: false,
+                local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+            })
         }
     }
 

@@ -481,21 +481,40 @@ fn fidelity_additions(clean: &str, transcript: &str, structured: &str, known: &[
     out
 }
 
+/// CJK ideograph ranges (the check is only for list-marker boundaries).
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+}
+
+/// Byte length of a leading list marker (`1.`, `2)`, `3）`, `4、`), if any. Only 1–2 digits count:
+/// `2026.` is a year followed by a period, not a list number. `.` is a marker before whitespace, a
+/// CJK character or the end of the line, but not before a digit (a decimal such as `3.5`).
+fn list_marker_len(body: &str) -> Option<usize> {
+    let digits = body.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 2 {
+        return None;
+    }
+    let rest = &body[digits..];
+    let m = rest.chars().next()?;
+    if !matches!(m, '.' | ')' | '）' | '、') {
+        return None;
+    }
+    let after = &rest[m.len_utf8()..];
+    if m == '.' && !(after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || is_cjk(c))) {
+        return None;
+    }
+    Some(digits + m.len_utf8())
+}
+
 /// The text without list markers the model writes at line start (`1.`, `2)`, `3）`, `4、`):
 /// numbering is formatting, not a number the speaker said.
 fn strip_list_markers(text: &str) -> String {
     text.lines()
         .map(|line| {
             let body = line.trim_start();
-            let digits = body.chars().take_while(|c| c.is_ascii_digit()).count();
-            let rest = &body[digits..];
-            match rest.chars().next() {
-                Some(m @ ('.' | ')' | '）' | '、'))
-                    if digits > 0 && (m != '.' || rest[1..].starts_with(char::is_whitespace)) =>
-                {
-                    &rest[m.len_utf8()..]
-                }
-                _ => line,
+            match list_marker_len(body) {
+                Some(n) => &body[n..],
+                None => line,
             }
         })
         .collect::<Vec<_>>()
