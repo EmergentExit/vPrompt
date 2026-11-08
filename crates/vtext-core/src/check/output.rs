@@ -314,10 +314,14 @@ pub fn postprocess_struct(text: &str, raw: &str, known: &[String], context: &Pro
     let mut refs = refs;
     let short = clean.chars().filter(|c| !c.is_whitespace()).count() < SHORT_INPUT_CHARS;
     if short || structured.is_empty() {
-        // Short inputs are pasted as the clean text.
+        // Short inputs are pasted as the clean text (clean-only structured
+        // rule). Refs are still kept when the speaker referred to something:
+        // "还是那个报错" is exactly the short, reference-heavy case.
         structured = clean.clone();
         template = "none".to_string();
-        refs.clear();
+        if !crate::refs::has_deictic_cue(text) {
+            refs.clear();
+        }
     }
     let refs = filter_refs(refs, context, text, &clean);
     let additions = find_additions(&clean, &structured, known);

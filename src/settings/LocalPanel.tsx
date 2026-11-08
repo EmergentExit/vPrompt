@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errText, useEvent } from "../ipc";
 import type { LocalStatus } from "../ipc";
 import type { Strings } from "../i18n";
+import { backendErrorText } from "../errors";
 
 /**
  * Local tier status, plus the license + download flow when files are missing.
@@ -58,7 +59,7 @@ export default function LocalPanel({
       refresh();
     } else {
       setDl("failed");
-      setErr(d.message === "download_failed" ? t.obDownloadFailed : d.message);
+      setErr(backendErrorText(d.message, t, t.hotkeyUnavailableSave));
     }
   });
 
@@ -71,7 +72,7 @@ export default function LocalPanel({
       await api.startDownload(true);
     } catch (e) {
       setDl("");
-      setErr(errText(e));
+      setErr(backendErrorText(e, t, t.hotkeyUnavailableSave));
     }
   };
 

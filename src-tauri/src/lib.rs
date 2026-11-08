@@ -21,7 +21,11 @@ mod tray;
 pub fn run() {
     logging::init_default();
     logging::install_panic_hook();
+    // Managed before setup (and before any webview can call a command).
+    let (state, ui_slot) = app::build_state::<tauri::Wry>()
+        .expect("vText state (APPDATA must be set)");
     tauri::Builder::default()
+        .manage(state)
         // Must be the first plugin: a second launch exits quietly and asks the
         // running instance to show its Settings window.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -34,7 +38,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(hotkey::plugin())
-        .setup(app::setup)
+        .setup(move |app| app::setup(app, ui_slot.clone()))
         .invoke_handler(tauri::generate_handler![
             app::get_settings,
             app::save_settings,

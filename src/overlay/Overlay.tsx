@@ -106,18 +106,19 @@ export default function Overlay() {
   const canClean = !!out || cleanDone;
   const choose = useCallback(
     (v: "structured" | "clean" | "preferred") => {
+      if (updating) return; // never copy the stale result while an edit applies
       if (v === "clean" ? !canClean : !canStructured) return;
       api.choose(v).catch((e) => setError(errText(e)));
     },
-    [canStructured, canClean],
+    [canStructured, canClean, updating],
   );
   const cancel = useCallback(() => {
     api.cancel().catch((e) => setError(errText(e)));
   }, []);
 
   const startEdit = (pane: Pane) => {
-    if (editing || updating) return;
-    if (pane === "clean" ? !canClean : !canStructured) return;
+    // Editing needs a finished result (the model may still be streaming).
+    if (!out || editing || updating) return;
     setDraft(pane === "clean" ? clean : structured);
     setEditing(pane);
     setCleanNote("");
@@ -148,7 +149,9 @@ export default function Overlay() {
       setStructured(r.out.structured);
       setCleanNote(r.clean_unmatched ? t.cleanUnmatched : "");
     } catch (e) {
-      setError(errText(e));
+      // A late result for an utterance that was replaced is ignored quietly.
+      const msg = errText(e);
+      if (!msg.includes("utterance changed")) setError(msg);
     } finally {
       window.clearTimeout(busyTimer.current);
       setUpdating(false);
@@ -157,6 +160,11 @@ export default function Overlay() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // While the structured pane says 更新中… no key may copy or cancel.
+      if (updating) {
+        if (e.key === "Enter" || e.key === "Escape") e.preventDefault();
+        return;
+      }
       if (editing) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -179,7 +187,7 @@ export default function Overlay() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [choose, cancel, menu, editing, cancelEdit, confirmEdit]);
+  }, [choose, cancel, menu, editing, updating, cancelEdit, confirmEdit]);
 
   useEffect(() => () => window.clearTimeout(busyTimer.current), []);
 

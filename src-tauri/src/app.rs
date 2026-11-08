@@ -29,28 +29,43 @@ use crate::settings::{
 };
 use crate::tray;
 
-/// Emits events to all windows and drives the overlay window.
-pub struct TauriUi<R: Runtime> {
-    pub app: AppHandle<R>,
+/// Emits events to all windows and drives the overlay window. The handle is
+/// filled in at the start of `setup`; before that every call is a no-op, so a
+/// command that arrives before setup finishes cannot panic.
+pub struct LazyUi<R: Runtime> {
+    slot: Arc<OnceLock<AppHandle<R>>>,
 }
 
-impl<R: Runtime> Ui for TauriUi<R> {
+impl<R: Runtime> LazyUi<R> {
+    pub fn new() -> (Arc<Self>, Arc<OnceLock<AppHandle<R>>>) {
+        let slot = Arc::new(OnceLock::new());
+        (Arc::new(Self { slot: slot.clone() }), slot)
+    }
+}
+
+impl<R: Runtime> Ui for LazyUi<R> {
     fn emit(&self, ev: UiEvent) {
-        let _ = self.app.emit(ev.name(), ev.payload());
+        if let Some(app) = self.slot.get() {
+            let _ = app.emit(ev.name(), ev.payload());
+        }
     }
     fn show_overlay(&self, focus: bool) {
-        overlay::show_overlay(&self.app, focus);
+        if let Some(app) = self.slot.get() {
+            overlay::show_overlay(app, focus);
+        }
     }
     fn hide_overlay(&self) {
-        overlay::hide_overlay(&self.app);
+        if let Some(app) = self.slot.get() {
+            overlay::hide_overlay(app);
+        }
     }
     fn owns_window(&self, h: WindowHandle) -> bool {
         h.0 != 0
-            && self
-                .app
-                .webview_windows()
-                .values()
-                .any(|w| w.hwnd().map(|x| x.0 as isize == h.0).unwrap_or(false))
+            && self.slot.get().is_some_and(|app| {
+                app.webview_windows()
+                    .values()
+                    .any(|w| w.hwnd().map(|x| x.0 as isize == h.0).unwrap_or(false))
+            })
     }
 }
 
@@ -860,23 +875,13 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
     });
 }
 
-pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = app.handle().clone();
-    let settings_path = default_settings_path().ok_or("APPDATA is not set")?;
+/// Builds everything that does not need an `AppHandle`. Called from `lib.rs`
+/// before `.setup()`, so `get_settings` and the other first-call commands have
+/// managed state as soon as the webview exists. The UI slot is filled at the
+/// start of `setup`.
+pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>>), String> {
+    let settings_path = default_settings_path().ok_or_else(|| "APPDATA is not set".to_string())?;
     let settings = Settings::load_from(&settings_path);
-    let argv: Vec<String> = std::env::args().collect();
-    let hidden = start_hidden(&argv);
-    crate::logging::info(&crate::logging::start_line(
-        &argv,
-        match settings.mode {
-            Mode::Cloud => "cloud",
-            Mode::Local => "local",
-        },
-        &settings.hotkey,
-        hidden,
-        settings.autostart,
-    ));
-
     let p = crate::platform::default_platform();
     let creds: Arc<dyn Credentials + Send + Sync> = Arc::from(p.credentials);
     let clock = Arc::new(SystemClock);
@@ -894,7 +899,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     let settings = Arc::new(RwLock::new(settings));
-    let ui: Arc<dyn Ui> = Arc::new(TauriUi { app: handle.clone() });
+    let (ui, slot) = LazyUi::<R>::new();
+    let ui: Arc<dyn Ui> = ui;
     let backend = Arc::new(AppBackend {
         settings: settings.clone(),
         creds: creds.clone(),
@@ -914,23 +920,47 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tauri::async_runtime::handle().inner().clone(),
     );
     let hotkey_tx = hotkey::spawn_worker(controller.clone());
-    let snapshot = settings.read().unwrap_or_else(|e| e.into_inner()).clone();
-    app.manage(AppState {
-        settings,
-        settings_path,
-        controller,
-        backend: backend.clone(),
-        creds,
-        local,
-        recorder,
-        ui,
-        downloading: Arc::new(AtomicBool::new(false)),
-        hotkey_tx,
-        hotkey: Mutex::new(None),
-        hotkey_error: Mutex::new(None),
-        autostart_error: Mutex::new(None),
-        vram_mib: Arc::new(OnceLock::new()),
-    });
+    Ok((
+        AppState {
+            settings,
+            settings_path,
+            controller,
+            backend: backend.clone(),
+            creds,
+            local,
+            recorder,
+            ui,
+            downloading: Arc::new(AtomicBool::new(false)),
+            hotkey_tx,
+            hotkey: Mutex::new(None),
+            hotkey_error: Mutex::new(None),
+            autostart_error: Mutex::new(None),
+            vram_mib: Arc::new(OnceLock::new()),
+        },
+        slot,
+    ))
+}
+
+pub fn setup<R: Runtime>(
+    app: &mut tauri::App<R>,
+    ui_slot: Arc<OnceLock<AppHandle<R>>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    // Commands can already have run before setup; attach the UI handle now.
+    let _ = ui_slot.set(handle.clone());
+    let snapshot = app.state::<AppState>().snapshot();
+    let argv: Vec<String> = std::env::args().collect();
+    let hidden = start_hidden(&argv);
+    crate::logging::info(&crate::logging::start_line(
+        &argv,
+        match snapshot.mode {
+            Mode::Cloud => "cloud",
+            Mode::Local => "local",
+        },
+        &snapshot.hotkey,
+        hidden,
+        snapshot.autostart,
+    ));
 
     // VRAM gates the local setup; resolve the saved preference once (background,
     // nvidia-smi can take seconds) so the status/download commands do not block.
@@ -957,8 +987,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Claude Code integration is invisible: install/repair silently, log only.
     auto_install_hooks(&app.state::<AppState>());
 
-    tray::build(&handle, backend.lang())?;
-    tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, backend.lang());
+    let lang = app.state::<AppState>().lang();
+    tray::build(&handle, lang)?;
+    tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, lang);
 
     // Autostart is on by default. Register at this first real launch; a failure
     // is reported in Settings and never blocks startup/onboarding.
@@ -984,7 +1015,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             // Not silent: the reason goes to the settings window (shown now,
             // also via get_settings.hotkey_error), the tray tooltip and an event.
             eprintln!("vtext: hotkey {}: {e}", snapshot.hotkey);
-            let msg = hotkey::unavailable_message(backend.lang(), &snapshot.hotkey);
+            let msg = hotkey::unavailable_message(lang, &snapshot.hotkey);
             *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
             if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
                 let _ = t.set_tooltip(Some(format!("vText: {msg}")));
@@ -1063,6 +1094,38 @@ mod ui_text {
         for banned in ["Gemma", "Qwen", "R2T2"] {
             assert!(!src.contains(banned), "panel copy contains {banned}");
         }
+    }
+}
+
+#[cfg(test)]
+mod before_setup {
+    use super::*;
+
+    /// Commands can arrive before `.setup()`; the UI handle is still empty then.
+    #[test]
+    fn lazy_ui_calls_before_the_handle_are_noops() {
+        let (ui, slot) = LazyUi::<tauri::Wry>::new();
+        assert!(slot.get().is_none());
+        ui.emit(UiEvent::Error { message: "early".into() });
+        ui.show_overlay(true);
+        ui.hide_overlay();
+        assert!(!ui.owns_window(WindowHandle(1)));
+    }
+
+    /// Regression: the whole `AppState` (and thus the settings view a command
+    /// reads) exists before setup; previously it was only managed at the end of
+    /// setup, so early commands failed with "state not managed".
+    #[test]
+    fn state_and_settings_work_before_setup_runs() {
+        let (state, slot) = build_state::<tauri::Wry>().expect("state");
+        assert!(slot.get().is_none(), "setup has not attached the UI yet");
+        let v = view(&state);
+        assert!(!v.models_dir_resolved.is_empty());
+        assert!(v.models_required_bytes > 0);
+        assert!(v.resolved_lang == "zh" || v.resolved_lang == "en", "{}", v.resolved_lang);
+        // First-call commands touch these fields; the snapshot must be real.
+        assert!(!state.snapshot().hotkey.is_empty());
+        assert!(state.settings_path.ends_with("settings.json"));
     }
 }
 

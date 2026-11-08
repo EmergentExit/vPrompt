@@ -70,10 +70,13 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
     if (v) onDone(v);
   };
 
-  const keepOldAndFinish = async () => {
-    setModelsDir(cur.models_dir);
-    const v = await persist(true, undefined, cur.models_dir);
-    if (v) onDone(v);
+  /// Resolves a models-folder conflict and retries the pending save; on the
+  /// last step that save is the Finish.
+  const resolveConflict = async (action?: "redownload") => {
+    const override = action ? undefined : cur.models_dir;
+    if (!action) setModelsDir(cur.models_dir);
+    const v = await persist(step === STEPS, action, override);
+    if (v && step === STEPS) onDone(v);
   };
 
   const sourceLabel =
@@ -166,19 +169,6 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             hint={`${t.modelsSpace(gb(cur.models_required_bytes))} · ${sourceLabel}`}
             onChange={setModelsDir}
           />
-          {dirConflict && (
-            <div className="license">
-              <p className="bad pre-line">{t.modelsDirConflict}</p>
-              <div className="row">
-                <button type="button" onClick={keepOldAndFinish}>
-                  {t.keepOldLocation}
-                </button>
-                <button type="button" className="primary" onClick={() => finish("redownload")}>
-                  {t.redownload}
-                </button>
-              </div>
-            </div>
-          )}
           {mode === "local" && (
             <LocalPanel
               t={t}
@@ -188,6 +178,22 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             />
           )}
         </section>
+      )}
+
+      {/* The folder conflict can surface on any step (e.g. after going Back
+          from the last step), so the choice is always reachable. */}
+      {dirConflict && (
+        <div className="license">
+          <p className="bad pre-line">{t.modelsDirConflict}</p>
+          <div className="row">
+            <button type="button" onClick={() => resolveConflict()}>
+              {t.keepOldLocation}
+            </button>
+            <button type="button" className="primary" onClick={() => resolveConflict("redownload")}>
+              {t.redownload}
+            </button>
+          </div>
+        </div>
       )}
 
       {err && <p className="bad pre-line">{err}</p>}

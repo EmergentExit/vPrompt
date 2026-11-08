@@ -69,8 +69,10 @@ fn context_block_appended() {
         if vtext_core::refs::has_deictic_cue(text) {
             assert!(extra.contains("refs") && extra.contains(verbatim), "{extra}");
         } else {
-            // No reference to resolve: no refs instruction and no refs format.
-            assert!(!extra.contains("refs"), "{extra}");
+            // No reference to resolve: the schema still requires refs, so it
+            // must be an empty array; no verbatim-quote instruction.
+            assert!(extra.contains("\"refs\": []"), "{extra}");
+            assert!(!extra.contains(verbatim), "{extra}");
         }
         assert!(extra.contains(only_transcript), "{extra}");
         assert!(extra.contains(resolve), "{extra}");

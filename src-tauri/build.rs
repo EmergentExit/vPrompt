@@ -17,5 +17,24 @@ fn ensure_hook_sidecar() {
 
 fn main() {
     ensure_hook_sidecar();
-    tauri_build::build()
+    // Every binary (app and test harnesses) needs the Common-Controls v6
+    // activation dependency: muda/rfd import TaskDialogIndirect at load time.
+    // tauri-build's resource manifest only reaches bins and would duplicate the
+    // resource on test binaries, so link one manifest into all targets instead.
+    #[cfg(windows)]
+    {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("app.manifest");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    }
+    #[cfg(windows)]
+    let attributes = tauri_build::Attributes::new().windows_attributes(
+        tauri_build::WindowsAttributes::new_without_app_manifest().window_icon_path("icons/icon.ico"),
+    );
+    #[cfg(not(windows))]
+    let attributes = tauri_build::Attributes::default();
+    if let Err(e) = tauri_build::try_build(attributes) {
+        panic!("tauri-build failed: {e:#}");
+    }
 }

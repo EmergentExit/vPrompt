@@ -53,61 +53,120 @@ fn tokens(text: &str) -> Vec<Tok> {
     out
 }
 
-/// The differing word positions when `old` -> `new` is substitutions only
-/// (same token count, at most ~20% of the words changed). None means the edit
-/// is structural (words added/removed/reordered).
-fn substitutions(old: &str, new: &str) -> Option<Vec<(String, String)>> {
+/// One word/character-span replacement from the clean edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubEdit {
+    from: String,
+    to: String,
+    /// Byte offset of the changed span in the old text.
+    start: usize,
+}
+
+/// Boundary-safe occurrences of `needle` in `hay`. Word boundaries only apply
+/// when the needle starts/ends with an ASCII word character.
+fn find_all(hay: &str, needle: &str) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let first = needle.chars().next().expect("non-empty");
+    let last = needle.chars().last().expect("non-empty");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while from < hay.len() {
+        let Some(k) = hay[from..].find(needle) else { break };
+        let pos = from + k;
+        let before = hay[..pos].chars().next_back();
+        let after = hay[pos + needle.len()..].chars().next();
+        let start_ok = !is_word_char(first) || before.map_or(true, |c| !is_word_char(c));
+        let end_ok = !is_word_char(last) || after.map_or(true, |c| !is_word_char(c));
+        if start_ok && end_ok {
+            out.push(pos);
+        }
+        from = pos + needle.len().max(1);
+    }
+    out
+}
+
+/// The edits when `old` -> `new` is substitutions only (same token count, at
+/// most ~20% of the words changed). None means structural. Contiguous changed
+/// characters are grouped into one span (the CJK "登录" -> "注册" case).
+fn substitutions(old: &str, new: &str) -> Option<Vec<SubEdit>> {
     let a = tokens(old);
     let b = tokens(new);
     if a.len() != b.len() {
         return None;
     }
-    let subs: Vec<(String, String)> = a
-        .iter()
-        .zip(&b)
-        .filter(|(x, y)| x.text != y.text)
-        .map(|(x, y)| (x.text.clone(), y.text.clone()))
-        .collect();
+    let mut edits: Vec<SubEdit> = Vec::new();
+    let mut i = 0;
+    while i < a.len() {
+        if a[i].text == b[i].text {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut j = i + 1;
+        while j < a.len()
+            && a[j].text != b[j].text
+            && a[j].start == a[j - 1].end
+            && b[j].start == b[j - 1].end
+        {
+            j += 1;
+        }
+        edits.push(SubEdit {
+            from: old[a[start].start..a[j - 1].end].to_string(),
+            to: new[b[start].start..b[j - 1].end].to_string(),
+            start: a[start].start,
+        });
+        i = j;
+    }
     // Repeating the same replacement (a name used twice) counts once.
-    let unique: std::collections::HashSet<&(String, String)> = subs.iter().collect();
+    let unique: std::collections::HashSet<(&str, &str)> =
+        edits.iter().map(|e| (e.from.as_str(), e.to.as_str())).collect();
     let allowed = (a.len() / MAX_SUB_SHARE).max(1);
     if unique.len() > allowed {
         return None;
     }
-    Some(subs)
+    Some(edits)
 }
 
-/// Applies the word substitutions from `old` -> `new` to `target`. Some with
-/// the new target when every changed word was found there, None when the diff
-/// is structural or a changed word has no target (the caller regenerates).
+/// Applies the substitutions from `old` -> `new` to `target`, at the same
+/// ordinal occurrence(s). Some with the new target; None when the diff is
+/// structural, a changed word has no target, or the occurrence counts differ
+/// (the caller re-runs the structuring pass).
 pub fn apply_substitutions(old: &str, new: &str, target: &str) -> Option<String> {
-    let subs = substitutions(old, new)?;
-    if subs.is_empty() {
+    let edits = substitutions(old, new)?;
+    if edits.is_empty() {
         return Some(target.to_string());
     }
-    // One entry per replaced word; a name used twice must only be found once.
-    let mut pairs: Vec<(&str, &str)> = Vec::new();
-    for (from, to) in &subs {
-        if !pairs.iter().any(|(f, _)| *f == from.as_str()) {
-            pairs.push((from.as_str(), to.as_str()));
+    let mut plans: Vec<(usize, usize, String)> = Vec::new();
+    for e in &edits {
+        let old_matches = find_all(old, &e.from);
+        if old_matches.is_empty() {
+            return None;
         }
+        // Which occurrence (0-based) of this text the edit changed.
+        let ordinal = old_matches.iter().filter(|p| **p < e.start).count();
+        let target_matches = find_all(target, &e.from);
+        // A different occurrence count means the positional mapping is unsafe.
+        if target_matches.len() != old_matches.len() {
+            return None;
+        }
+        let off = *target_matches.get(ordinal)?;
+        plans.push((off, e.from.len(), e.to.clone()));
     }
-    let mut hits = vec![false; pairs.len()];
+    plans.sort_by_key(|(off, _, _)| *off);
     let mut out = String::with_capacity(target.len());
     let mut last = 0;
-    for t in tokens(target) {
-        out.push_str(&target[last..t.start]);
-        match pairs.iter().enumerate().find(|(_, (from, _))| *from == t.text) {
-            Some((i, (_, to))) => {
-                hits[i] = true;
-                out.push_str(to);
-            }
-            None => out.push_str(&t.text),
+    for (off, len, to) in plans {
+        if off < last {
+            return None; // overlapping edits: not safe to map
         }
-        last = t.end;
+        out.push_str(&target[last..off]);
+        out.push_str(&to);
+        last = off + len;
     }
     out.push_str(&target[last..]);
-    hits.iter().all(|h| *h).then_some(out)
+    Some(out)
 }
 
 /// Result of confirming an edit in the clean pane.
@@ -192,6 +251,26 @@ mod tests {
     }
 
     #[test]
+    fn only_the_edited_occurrence_is_replaced() {
+        assert_eq!(
+            apply_substitutions("foo 和 foo", "foo 和 bar", "foo / foo"),
+            Some("foo / bar".to_string())
+        );
+        // Ordinal mismatch (one occurrence edited, two in the target) is unsafe.
+        assert_eq!(apply_substitutions("foo 和 bar", "baz 和 bar", "foo / foo"), None);
+    }
+
+    #[test]
+    fn cjk_contiguous_name_is_one_span() {
+        assert_eq!(
+            apply_substitutions("用登录页", "用注册页", "进入登录页"),
+            Some("进入注册页".to_string())
+        );
+        // Two target occurrences for one old occurrence: regenerate.
+        assert_eq!(apply_substitutions("用登录页", "用注册页", "登录页和登录页"), None);
+    }
+
+    #[test]
     fn structural_or_unmappable_edits_return_none() {
         // Words added: structural.
         assert_eq!(apply_substitutions("把 foo 改名", "把 foo 立刻改名", "foo"), None);
@@ -207,7 +286,7 @@ mod tests {
     fn clean_edit_substitutes_structured_and_matching_refs() {
         let o = out(
             "用 LoginForm 组件",
-            "## 任务\n用 LoginForm 组件\n## 涉及文件\nLoginForm.vue",
+            "## 任务\n用 LoginForm 组件",
             vec![
                 Ref { source: RefSource::Agent, text: "LoginForm 需要登录态".into() },
                 Ref { source: RefSource::Terminal, text: "npm ERR! E404".into() },
@@ -223,6 +302,13 @@ mod tests {
             }
             CleanSync::Regenerate => panic!("expected substitutions"),
         }
+        // The structured pane has two occurrences for one edited word: the
+        // positional mapping is unsafe, so regenerate.
+        let o = out("用 LoginForm 组件", "用 LoginForm 组件\nLoginForm.vue", vec![]);
+        assert_eq!(
+            sync_after_clean_edit("用 LoginForm 组件", "用 LoginPage 组件", &o),
+            CleanSync::Regenerate
+        );
     }
 
     #[test]

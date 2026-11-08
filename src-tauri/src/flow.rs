@@ -199,6 +199,8 @@ struct State {
     context: Option<CapturedContext>,
     cloud: bool,
     local_turn_chars: usize,
+    /// An edit is being applied; copying must not use the stale result.
+    edit_busy: bool,
 }
 
 /// Which overlay pane the user edited.
@@ -275,6 +277,7 @@ impl Controller {
                 context: None,
                 cloud: false,
                 local_turn_chars: 0,
+                edit_busy: false,
             }),
         })
     }
@@ -295,6 +298,19 @@ impl Controller {
     /// pass. Returns the new result and whether the clean pane had no matching
     /// text (the quiet note in the UI).
     pub async fn apply_edit(&self, pane: EditPane, text: String) -> Result<(StructOut, bool), String> {
+        {
+            let mut st = lock(&self.st);
+            if st.edit_busy {
+                return Err("edit: another edit is in progress".into());
+            }
+            st.edit_busy = true;
+        }
+        let r = self.apply_edit_inner(pane, text).await;
+        lock(&self.st).edit_busy = false;
+        r
+    }
+
+    async fn apply_edit_inner(&self, pane: EditPane, text: String) -> Result<(StructOut, bool), String> {
         let text = text.trim_end().to_string();
         if text.trim().is_empty() {
             return Err("edit: empty text".into());
@@ -334,6 +350,10 @@ impl Controller {
                         clients.llm.as_ref(),
                     )
                     .await?;
+                    // The user's edited clean is authoritative; take only the
+                    // structured part (and refs) from the model.
+                    let mut o = o;
+                    o.clean = text.clone();
                     (o, false)
                 }
             },
@@ -503,6 +523,10 @@ impl Controller {
             let st = lock(&self.st);
             if st.phase != Phase::Processing {
                 return Err("nothing to copy".into());
+            }
+            // While an edit is being applied, copying would use the stale text.
+            if st.edit_busy {
+                return Err("edit: in progress".into());
             }
             // Enter: the structured version, unless the fidelity check marked it suspect.
             let v = match &st.results.done {
@@ -1001,6 +1025,24 @@ pub(crate) mod tests {
             n: usize,
         ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.stream(m, s, n).await
+        }
+    }
+
+    /// Delays the stream so a concurrent edit/copy can be observed.
+    pub struct SlowChat {
+        pub inner: Arc<dyn ChatStream>,
+        pub delay: Duration,
+    }
+    #[async_trait]
+    impl ChatStream for SlowChat {
+        async fn stream(
+            &self,
+            m: &[ChatMessage],
+            s: &Value,
+            n: usize,
+        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+            tokio::time::sleep(self.delay).await;
             self.inner.stream(m, s, n).await
         }
     }
@@ -1561,14 +1603,48 @@ pub(crate) mod tests {
         let before = llm.calls.load(Ordering::SeqCst);
         let old = r.c.last_result().unwrap();
         // Words added: not a substitution.
-        let (out, unmatched) = r
-            .c
-            .apply_edit(EditPane::Clean, format!("{} 顺便看看日志", old.clean))
-            .await
-            .unwrap();
+        let edited = format!("{} 顺便看看日志", old.clean);
+        let (out, unmatched) = r.c.apply_edit(EditPane::Clean, edited.clone()).await.unwrap();
         assert!(!unmatched);
         assert_eq!(llm.calls.load(Ordering::SeqCst), before + 1, "regenerating must call the model once");
         assert_eq!(out.fallback, None);
+        // The model returned its own clean (the old one); the user's edit wins.
+        assert_eq!(out.clean, edited, "the edited clean must stay authoritative");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn copy_and_concurrent_edits_are_blocked_while_updating() {
+        let llm = Arc::new(SlowChat { inner: Arc::new(FakeChat), delay: Duration::from_millis(150) });
+        let r = rig_full(
+            FakeCtx::new(vec![session("s1", "a")]),
+            FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false),
+            llm,
+        );
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let old = r.c.last_result().unwrap();
+        let edited = format!("{} 再补充一点", old.clean);
+        let c = r.c.clone();
+        let edited2 = edited.clone();
+        let task = tokio::spawn(async move { c.apply_edit(EditPane::Clean, edited2).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Copy during "更新中…" must not use the stale result.
+        let c2 = r.c.clone();
+        let err = tokio::task::spawn_blocking(move || c2.choose(Version::Clean))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("in progress"), "{err}");
+        // A second edit is rejected instead of racing.
+        let c3 = r.c.clone();
+        let err = c3.apply_edit(EditPane::Clean, edited.clone()).await.unwrap_err();
+        assert!(err.contains("another edit"), "{err}");
+
+        let (out, _) = task.await.unwrap().unwrap();
+        assert_eq!(out.clean, edited);
+        r.c.choose(Version::Clean).unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some(edited.as_str()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

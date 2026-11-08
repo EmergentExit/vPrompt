@@ -13,6 +13,7 @@ export function backendErrorText(e: unknown, t: Strings, hotkeyUnavailableSave: 
     return t.hotkeyInvalid;
   if (s === "models_dir_has_files") return t.modelsDirConflict;
   if (s === "already_downloading") return t.alreadyDownloading;
+  if (s === "download_failed") return t.obDownloadFailed;
   if (s.startsWith("log_dir_failed")) return t.logDirFailed;
   if (s.includes("folder_is_file")) return t.folderErrIsFile;
   if (s.includes("folder_not_writable")) return t.folderErrNotWritable;

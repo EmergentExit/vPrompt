@@ -168,6 +168,19 @@ fn repeated_refs_are_deduped() {
 }
 
 #[test]
+fn short_cue_utterance_keeps_refs() {
+    // "还是那个报错" is shorter than SHORT_INPUT_CHARS but is exactly the
+    // reference-heavy case refs exist for.
+    let text = "还是那个报错";
+    let ctx = PromptContext { terminal_tail: "npm ERR! code E404".into(), ..Default::default() };
+    let raw = r###"{"clean":"还是那个报错","structured":"## 任务\n还是那个报错","template":"bug","refs":[{"source":"terminal","text":"npm ERR! code E404"}]}"###;
+    let out = postprocess_struct(text, raw, &[], &ctx);
+    assert_eq!(out.template, "none", "short inputs stay clean-only");
+    assert_eq!(out.structured, out.clean);
+    assert_eq!(out.refs.len(), 1, "{:?}", out.refs);
+}
+
+#[test]
 fn fallback_has_no_refs() {
     let ctx = PromptContext { agent_recent: "q".into(), ..Default::default() };
     let out = postprocess_struct("abc", "not json", &[], &ctx);

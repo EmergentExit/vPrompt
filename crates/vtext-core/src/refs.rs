@@ -12,10 +12,12 @@ const ZH_CUES: [&str; 12] = [
     "上一条", "前面",
 ];
 
-/// English equivalents (matched as whole words/phrases).
-const EN_CUES: [&str; 12] = [
-    "that", "those", "the one", "just now", "earlier", "above", "same one", "last one", "last time",
-    "what i changed", "that error", "this error",
+/// English equivalents. Bare "that"/"those" are ordinary English; a deictic
+/// noun phrase is required.
+const EN_CUES: [&str; 17] = [
+    "the one", "that one", "that file", "that error", "that function", "that change", "that line",
+    "that code", "that message", "that part", "those files", "those lines", "those changes",
+    "just now", "earlier", "same one", "last time",
 ];
 
 /// True when the utterance refers to earlier context. "报错" alone is not a
@@ -73,6 +75,7 @@ mod tests {
             "上面说的那个",
             "我改的这里",
             "that error again",
+            "look at that file",
             "fix the one above",
             "just now it failed",
         ] {
@@ -83,6 +86,7 @@ mod tests {
             "这里报错了请修复一下并补充测试",
             "add a happy path test for the parser",
             "the batch process should log errors",
+            "that build is slow but fine",
         ] {
             assert!(!has_deictic_cue(text), "{text}");
         }

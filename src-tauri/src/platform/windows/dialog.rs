@@ -1,10 +1,11 @@
 //! Native close-confirmation dialog (Windows TaskDialog): Quit / Hide with a
 //! "remember my choice" verification checkbox.
 
-use windows::core::{BOOL, HSTRING, PCWSTR};
+use windows::core::{BOOL, HSTRING, HRESULT, PCWSTR, s, w};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
-    TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
+    TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
     TDF_POSITION_RELATIVE_TO_WINDOW,
 };
 
@@ -13,6 +14,24 @@ use vtext_core::prompt::lang::Lang;
 
 const ID_QUIT: i32 = 101;
 const ID_HIDE: i32 = 102;
+
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut BOOL,
+) -> HRESULT;
+
+/// `TaskDialogIndirect` is exported by comctl32 v6 (activated by the app
+/// manifest). Resolve it at runtime: importing it would make any binary
+/// without that manifest (unit tests, tools) fail to load.
+unsafe fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+    let lib = unsafe { LoadLibraryW(w!("comctl32.dll")) }.ok()?;
+    let p = unsafe { GetProcAddress(lib, s!("TaskDialogIndirect")) }?;
+    // SAFETY: the symbol has this signature; comctl32 stays loaded for the
+    // process lifetime (the handle is intentionally not freed).
+    Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, TaskDialogIndirectFn>(p) })
+}
 
 /// Shows the dialog and returns the choice plus whether "remember" was ticked.
 /// None when the dialog was cancelled or could not be shown (caller hides).
@@ -57,10 +76,11 @@ pub fn ask_close(parent: Option<isize>, lang: Lang) -> Option<(CloseChoice, bool
     cfg.nDefaultButton = ID_HIDE;
     let mut pressed = 0i32;
     let mut verified = BOOL(0);
-    let ok = unsafe {
-        TaskDialogIndirect(&cfg, Some(&mut pressed), None, Some(&mut verified))
+    let f = unsafe { task_dialog_indirect() }?;
+    let hr = unsafe {
+        f(&cfg, &mut pressed, std::ptr::null_mut(), &mut verified)
     };
-    if ok.is_err() {
+    if hr.0 < 0 {
         return None;
     }
     let choice = match pressed {
