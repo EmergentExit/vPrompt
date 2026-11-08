@@ -35,6 +35,8 @@ pub const CONTEXT_GRACE: Duration = Duration::from_millis(300);
 pub const PICK_CONTEXT_WAIT: Duration = Duration::from_secs(5);
 /// The overlay stays up this long after "copied".
 pub const HIDE_AFTER_COPY: Duration = Duration::from_millis(600);
+/// The onboarding mic test is stopped after this long, even if the window stays open.
+pub const MIC_TEST_MAX: Duration = Duration::from_secs(30);
 
 // ---- injected dependencies ----
 
@@ -57,6 +59,10 @@ impl Clock for SystemClock {
 /// dedicated thread that owns the non-Send cpal stream).
 pub trait AudioSource: Send + Sync {
     fn start(&self) -> Result<(), String>;
+    /// Level meter only, no sample buffering (onboarding mic test).
+    fn start_level_only(&self) -> Result<(), String> {
+        self.start()
+    }
     fn stop(&self) -> Result<Captured, String>;
     fn level(&self) -> f32;
 }
@@ -212,6 +218,35 @@ struct State {
     transcript_at: Option<Instant>,
     clean_at: Option<Instant>,
     tier: &'static str,
+    mic_test_started: Option<Instant>,
+}
+
+/// One INFO line per utterance, with no transcript/clean text:
+/// asr_ms = release→Transcript, clean_ms = Transcript→CleanDone ("na" if the
+/// model never closed the clean field), done_ms = release→Done.
+pub(crate) fn utterance_line(
+    mode: &str,
+    tier: &str,
+    asr_ms: u128,
+    clean_ms: Option<u128>,
+    done_ms: u128,
+    out: &StructOut,
+) -> String {
+    let clean = clean_ms.map(|n| n.to_string()).unwrap_or_else(|| "na".into());
+    format!(
+        "utterance: mode={mode} tier={tier} asr_ms={asr_ms} clean_ms={clean} done_ms={done_ms} fallback={} refs={} suspect={}",
+        out.fallback.map(|f| f.as_str()).unwrap_or("none"),
+        out.refs.len(),
+        out.suspect
+    )
+}
+
+/// Clears `edit_busy` even on an error/early return (RAII).
+struct EditBusy<'a>(&'a Mutex<State>);
+impl Drop for EditBusy<'_> {
+    fn drop(&mut self) {
+        lock(self.0).edit_busy = false;
+    }
 }
 
 /// Which overlay pane the user edited.
@@ -295,6 +330,7 @@ impl Controller {
                 transcript_at: None,
                 clean_at: None,
                 tier: "unknown",
+                mic_test_started: None,
             }),
         })
     }
@@ -322,9 +358,8 @@ impl Controller {
             }
             st.edit_busy = true;
         }
-        let r = self.apply_edit_inner(pane, text).await;
-        lock(&self.st).edit_busy = false;
-        r
+        let _guard = EditBusy(&self.st);
+        self.apply_edit_inner(pane, text).await
     }
 
     async fn apply_edit_inner(&self, pane: EditPane, text: String) -> Result<(StructOut, bool), String> {
@@ -536,7 +571,19 @@ impl Controller {
 
     /// Called every ~50 ms: level meter while listening, auto-stop after MAX_HOLD.
     pub fn tick(self: &Arc<Self>) {
-        if lock(&self.st).mic_test {
+        let (mic, expired) = {
+            let st = lock(&self.st);
+            let expired = st.mic_test_started.is_some_and(|t| {
+                self.d.clock.now().saturating_duration_since(t) >= MIC_TEST_MAX
+            });
+            (st.mic_test, expired)
+        };
+        if mic && expired {
+            crate::logging::warn("mic test timed out; stopping and releasing the recorder");
+            self.stop_mic_test();
+            return;
+        }
+        if mic {
             self.d.ui.emit(UiEvent::Listening { level: self.d.recorder.level() });
             return;
         }
@@ -567,11 +614,13 @@ impl Controller {
                 return Err("mic_test_busy".into());
             }
         }
-        if let Err(e) = self.d.recorder.start() {
+        if let Err(e) = self.d.recorder.start_level_only() {
             crate::logging::warn(&format!("mic test start failed: {e}"));
             return Err(overlay::mic_unavailable(self.d.backend.lang()).into());
         }
-        lock(&self.st).mic_test = true;
+        let mut st = lock(&self.st);
+        st.mic_test = true;
+        st.mic_test_started = Some(self.d.clock.now());
         Ok(())
     }
 
@@ -582,6 +631,7 @@ impl Controller {
             let mut st = lock(&self.st);
             let a = st.mic_test;
             st.mic_test = false;
+            st.mic_test_started = None;
             a
         };
         if active {
@@ -819,51 +869,65 @@ impl Controller {
     }
 
     /// Store and forward a pipeline event; false when `seq` is stale.
+    /// Logging happens after the state lock is released.
     fn record(&self, seq: u64, ev: PipelineEvent) -> bool {
-        let mut st = lock(&self.st);
-        if st.seq != seq {
-            return false;
+        let mut log_line: Option<(&'static str, String)> = None;
+        {
+            let mut st = lock(&self.st);
+            if st.seq != seq {
+                return false;
+            }
+            match &ev {
+                PipelineEvent::CleanDone(t) => {
+                    st.results.clean_done = Some(t.clone());
+                    st.clean_at.get_or_insert_with(|| self.d.clock.now());
+                }
+                PipelineEvent::Done(o) => {
+                    st.results.done = Some(o.clone());
+                    let now = self.d.clock.now();
+                    let asr_ms = match (st.transcript_at, st.released_at) {
+                        (Some(t), Some(r)) => t.saturating_duration_since(r).as_millis(),
+                        _ => 0,
+                    };
+                    let clean_ms = match (st.clean_at, st.transcript_at) {
+                        (Some(c), Some(t)) => Some(c.saturating_duration_since(t).as_millis()),
+                        _ => None,
+                    };
+                    let done_ms = st
+                        .released_at
+                        .map(|r| now.saturating_duration_since(r).as_millis())
+                        .unwrap_or(0);
+                    log_line = Some((
+                        "INFO",
+                        utterance_line(
+                            if st.cloud { "cloud" } else { "local" },
+                            st.tier,
+                            asr_ms,
+                            clean_ms,
+                            done_ms,
+                            o,
+                        ),
+                    ));
+                }
+                PipelineEvent::Transcript(t) => {
+                    st.transcript = t.clone();
+                    st.transcript_at = Some(self.d.clock.now());
+                }
+                PipelineEvent::Failed(m) => {
+                    log_line = Some((
+                        "WARN",
+                        format!(
+                            "utterance failed: mode={} tier={} error={m}",
+                            if st.cloud { "cloud" } else { "local" },
+                            st.tier
+                        ),
+                    ));
+                }
+                PipelineEvent::CleanPartial(_) | PipelineEvent::StructuredPartial(_) => {}
+            }
         }
-        match &ev {
-            PipelineEvent::CleanDone(t) => {
-                st.results.clean_done = Some(t.clone());
-                st.clean_at.get_or_insert_with(|| self.d.clock.now());
-            }
-            PipelineEvent::Done(o) => {
-                st.results.done = Some(o.clone());
-                let now = self.d.clock.now();
-                let asr_ms = match (st.transcript_at, st.released_at) {
-                    (Some(t), Some(r)) => t.saturating_duration_since(r).as_millis(),
-                    _ => 0,
-                };
-                let clean_ms = match (st.clean_at, st.transcript_at) {
-                    (Some(c), Some(t)) => c.saturating_duration_since(t).as_millis(),
-                    _ => 0,
-                };
-                let done_ms =
-                    st.released_at.map(|r| now.saturating_duration_since(r).as_millis()).unwrap_or(0);
-                // No transcript or clean text in the log: diagnostics only.
-                crate::logging::info(&format!(
-                    "utterance: mode={} tier={} asr_ms={asr_ms} clean_ms={clean_ms} done_ms={done_ms} fallback={} refs={} suspect={}",
-                    if st.cloud { "cloud" } else { "local" },
-                    st.tier,
-                    o.fallback.map(|f| f.as_str()).unwrap_or("none"),
-                    o.refs.len(),
-                    o.suspect
-                ));
-            }
-            PipelineEvent::Transcript(t) => {
-                st.transcript = t.clone();
-                st.transcript_at = Some(self.d.clock.now());
-            }
-            PipelineEvent::Failed(m) => {
-                crate::logging::warn(&format!(
-                    "utterance failed: mode={} tier={} error={m}",
-                    if st.cloud { "cloud" } else { "local" },
-                    st.tier
-                ));
-            }
-            PipelineEvent::CleanPartial(_) | PipelineEvent::StructuredPartial(_) => {}
+        if let Some((level, msg)) = log_line {
+            crate::logging::log(level, &msg);
         }
         self.d.ui.emit(UiEvent::Pipeline(ev));
         true
@@ -918,6 +982,7 @@ pub(crate) mod tests {
     pub struct FakeRec {
         pub started: AtomicUsize,
         pub stopped: AtomicUsize,
+        pub level_only_starts: AtomicUsize,
         pub samples: Mutex<Vec<f32>>,
         pub fail_start: AtomicBool,
     }
@@ -928,6 +993,10 @@ pub(crate) mod tests {
             }
             self.started.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+        fn start_level_only(&self) -> Result<(), String> {
+            self.level_only_starts.fetch_add(1, Ordering::SeqCst);
+            self.start()
         }
         fn stop(&self) -> Result<Captured, String> {
             self.stopped.fetch_add(1, Ordering::SeqCst);
@@ -1362,6 +1431,58 @@ pub(crate) mod tests {
         hold(&r, Duration::from_millis(1200)).await;
         wait_until("Done", 5, || r.ui.has_done()).await;
         assert_eq!(r.rec.started.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mic_test_is_level_only_and_times_out() {
+        let r = rig();
+        r.c.set_hotkey_enabled(false);
+        r.c.start_mic_test().unwrap();
+        assert_eq!(r.rec.level_only_starts.load(Ordering::SeqCst), 1);
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        // Buffered samples are not grown by the fake; the real recorder skips
+        // them in this mode. The hard timeout releases the microphone.
+        r.clock.advance(MIC_TEST_MAX + Duration::from_secs(1));
+        r.c.tick();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 1, "timed-out test releases the recorder");
+        // The mic can be tested again afterwards (state was cleared).
+        r.c.start_mic_test().unwrap();
+        assert_eq!(r.rec.level_only_starts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn utterance_line_has_fields_and_no_text() {
+        use vtext_core::check::output::Fallback;
+        let out = StructOut {
+            clean: "SECRET clean words".into(),
+            structured: "SECRET structured words".into(),
+            template: "task".into(),
+            refs: Vec::new(),
+            fallback: None,
+            additions: Vec::new(),
+            drops: Vec::new(),
+            suspect: false,
+        };
+        let line = utterance_line("local", "gpu_small", 120, None, 340, &out);
+        assert!(line.starts_with("utterance:"), "{line}");
+        for field in [
+            "mode=local",
+            "tier=gpu_small",
+            "asr_ms=120",
+            "clean_ms=na",
+            "done_ms=340",
+            "fallback=none",
+            "refs=0",
+            "suspect=false",
+        ] {
+            assert!(line.contains(field), "{field} missing: {line}");
+        }
+        assert!(!line.contains("SECRET"), "no transcript/clean text: {line}");
+        let line = utterance_line("cloud", "cloud", 1, Some(2), 3, &out);
+        assert!(line.contains("clean_ms=2"), "{line}");
+        let mut fb = out;
+        fb.fallback = Some(Fallback::Ratio);
+        assert!(utterance_line("local", "cpu", 0, None, 0, &fb).contains("fallback=ratio"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

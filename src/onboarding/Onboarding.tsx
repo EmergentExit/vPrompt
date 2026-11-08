@@ -104,7 +104,9 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
     <div className="page">
       <h1>{t.obTitle}</h1>
       <p className="muted">{t.obStep(step, STEPS)}</p>
-      <HotkeyBanner t={t} registered={cur.hotkey_registered} error={cur.hotkey_error} />
+      {/* The hotkey is intentionally not registered during onboarding: only a
+          real registration error should show the unavailable banner. */}
+      {cur.hotkey_error && <HotkeyBanner t={t} registered={false} error={cur.hotkey_error} />}
 
       {step === 1 && (
         <section>

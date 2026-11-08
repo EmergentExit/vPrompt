@@ -92,6 +92,14 @@ fn log_tail(p: &Path) -> String {
     String::from_utf8_lossy(&data[start..]).into_owned()
 }
 
+/// The tail as its own log entry (the caller logs reason + path on the line before).
+fn log_tail_entry(p: &Path) {
+    let tail = log_tail(p);
+    if !tail.trim().is_empty() {
+        crate::logging::warn(&format!("llama-server log {}:\n{tail}", p.display()));
+    }
+}
+
 /// Server logs kept per app run: `%LOCALAPPDATA%\vText\logs`.
 pub fn server_log_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
@@ -177,7 +185,7 @@ impl LlamaServer {
         let child = cmd.spawn().map_err(|e| format!("spawn {}: {e}", exe.display()))?;
         // Dies with the app even on a crash (Drop only covers clean exits).
         if let Err(e) = crate::platform::tie_child_to_app(&child) {
-            eprintln!("vtext: llama-server not tied to the app: {e}");
+            crate::logging::warn(&format!("llama-server not tied to the app: {e}"));
         }
         // From here on, Drop kills the child on any early return.
         let pid = child.id();
@@ -192,11 +200,11 @@ impl LlamaServer {
             if let Some(st) = server.child.try_wait().map_err(|e| e.to_string())? {
                 // The log can contain model file names: keep it in the log,
                 // give the UI only the status and the log path.
-                eprintln!(
-                    "vtext: llama-server exited early ({st}); {}:\n{}",
-                    server.log_path.display(),
-                    log_tail(&server.log_path)
-                );
+                crate::logging::warn(&format!(
+                    "llama-server exited early ({st}); log: {}",
+                    server.log_path.display()
+                ));
+                log_tail_entry(&server.log_path);
                 return Err(format!(
                     "llama-server exited early ({st}); log: {}",
                     server.log_path.display()
@@ -206,11 +214,11 @@ impl LlamaServer {
                 return Ok(server);
             }
             if start.elapsed() >= timeout {
-                eprintln!(
-                    "vtext: llama-server not ready after {timeout:?}; {}:\n{}",
-                    server.log_path.display(),
-                    log_tail(&server.log_path)
-                );
+                crate::logging::warn(&format!(
+                    "llama-server not ready after {timeout:?}; log: {}",
+                    server.log_path.display()
+                ));
+                log_tail_entry(&server.log_path);
                 return Err(format!(
                     "llama-server not ready after {timeout:?}; log: {}",
                     server.log_path.display()
@@ -235,11 +243,11 @@ impl LlamaServer {
     pub fn dead_reason(&mut self) -> Option<String> {
         match self.child.try_wait() {
             Ok(Some(st)) => {
-                eprintln!(
-                    "vtext: llama-server exited ({st}); {}:\n{}",
-                    self.log_path.display(),
-                    log_tail(&self.log_path)
-                );
+                crate::logging::warn(&format!(
+                    "llama-server exited ({st}); log: {}",
+                    self.log_path.display()
+                ));
+                log_tail_entry(&self.log_path);
                 Some(format!(
                     "llama-server exited ({st}), log: {}",
                     self.log_path.display()

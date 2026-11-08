@@ -1,6 +1,6 @@
 //! cpal-based recorder (default input device or one selected by name).
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -14,6 +14,9 @@ pub struct CpalRecorder {
     stream: Option<cpal::Stream>,
     buf: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
+    /// Level-meter mode: the callback updates the level but never grows `buf`
+    /// (the onboarding mic test can run for a while without unbounded memory).
+    level_only: Arc<AtomicBool>,
     rate: u32,
     channels: u16,
 }
@@ -26,6 +29,7 @@ impl CpalRecorder {
             stream: None,
             buf: Arc::new(Mutex::new(Vec::new())),
             level: Arc::new(AtomicU32::new(0)),
+            level_only: Arc::new(AtomicBool::new(false)),
             rate: 0,
             channels: 0,
         }
@@ -53,6 +57,7 @@ fn build<T>(
     cfg: &cpal::StreamConfig,
     buf: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
+    level_only: Arc<AtomicBool>,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample,
@@ -66,18 +71,20 @@ where
                 let rms = (conv.iter().map(|x| x * x).sum::<f32>() / conv.len() as f32).sqrt();
                 level.store(rms.min(1.0).to_bits(), Ordering::Relaxed);
             }
-            if let Ok(mut b) = buf.lock() {
-                b.extend_from_slice(&conv);
+            if !level_only.load(Ordering::Relaxed) {
+                if let Ok(mut b) = buf.lock() {
+                    b.extend_from_slice(&conv);
+                }
             }
         },
-        |e| eprintln!("audio stream error: {e}"),
+        |e| crate::logging::warn(&format!("audio stream error: {e}")),
         None,
     )
     .map_err(|e| err("build input stream", e))
 }
 
-impl Recorder for CpalRecorder {
-    fn start(&mut self) -> Result<()> {
+impl CpalRecorder {
+    fn start_mode(&mut self, level_only: bool) -> Result<()> {
         if self.stream.is_some() {
             return Ok(());
         }
@@ -91,16 +98,31 @@ impl Recorder for CpalRecorder {
         self.channels = cfg.channels;
         self.buf.lock().unwrap().clear();
         self.level.store(0, Ordering::Relaxed);
-        let (b, l) = (self.buf.clone(), self.level.clone());
+        // Level-only mode must never grow the sample buffer.
+        self.level_only.store(level_only, Ordering::Relaxed);
+        if level_only {
+            self.buf.lock().unwrap().shrink_to_fit();
+        }
+        let (b, l, lo) = (self.buf.clone(), self.level.clone(), self.level_only.clone());
         let stream = match fmt {
-            SampleFormat::F32 => build::<f32>(&dev, &cfg, b, l)?,
-            SampleFormat::I16 => build::<i16>(&dev, &cfg, b, l)?,
-            SampleFormat::U16 => build::<u16>(&dev, &cfg, b, l)?,
+            SampleFormat::F32 => build::<f32>(&dev, &cfg, b, l, lo)?,
+            SampleFormat::I16 => build::<i16>(&dev, &cfg, b, l, lo)?,
+            SampleFormat::U16 => build::<u16>(&dev, &cfg, b, l, lo)?,
             other => return Err(PlatformError(format!("unsupported sample format {other:?}"))),
         };
         stream.play().map_err(|e| err("start stream", e))?;
         self.stream = Some(stream);
         Ok(())
+    }
+}
+
+impl Recorder for CpalRecorder {
+    fn start(&mut self) -> Result<()> {
+        self.start_mode(false)
+    }
+
+    fn start_level_only(&mut self) -> Result<()> {
+        self.start_mode(true)
     }
 
     fn stop(&mut self) -> Result<Captured> {

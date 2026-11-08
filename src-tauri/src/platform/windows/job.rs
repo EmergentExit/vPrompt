@@ -82,7 +82,12 @@ impl Drop for KillOnCloseJob {
 /// before the process exits). None if Windows refused to create it.
 pub fn app_job() -> Option<&'static KillOnCloseJob> {
     static JOB: OnceLock<Option<KillOnCloseJob>> = OnceLock::new();
-    JOB.get_or_init(|| KillOnCloseJob::new().map_err(|e| eprintln!("vtext: {e}")).ok()).as_ref()
+    JOB.get_or_init(|| {
+        KillOnCloseJob::new()
+            .map_err(|e| crate::logging::warn(&format!("job object: {e}")))
+            .ok()
+    })
+    .as_ref()
 }
 
 /// Makes `child` die with this process.

@@ -14,6 +14,7 @@ const LEVEL_POLL: Duration = Duration::from_millis(30);
 
 enum Cmd {
     Start(mpsc::Sender<Result<(), String>>),
+    StartLevelOnly(mpsc::Sender<Result<(), String>>),
     Stop(mpsc::Sender<Result<Captured, String>>),
     SetDevice(Option<String>),
 }
@@ -42,6 +43,11 @@ impl RecorderThread {
                     match rx.recv_timeout(LEVEL_POLL) {
                         Ok(Cmd::Start(reply)) => {
                             let r = rec.start().map_err(|e| e.to_string());
+                            active = r.is_ok();
+                            let _ = reply.send(r);
+                        }
+                        Ok(Cmd::StartLevelOnly(reply)) => {
+                            let r = rec.start_level_only().map_err(|e| e.to_string());
                             active = r.is_ok();
                             let _ = reply.send(r);
                         }
@@ -85,6 +91,9 @@ impl RecorderThread {
 impl AudioSource for RecorderThread {
     fn start(&self) -> Result<(), String> {
         self.call(Cmd::Start)
+    }
+    fn start_level_only(&self) -> Result<(), String> {
+        self.call(Cmd::StartLevelOnly)
     }
     fn stop(&self) -> Result<Captured, String> {
         self.call(Cmd::Stop)

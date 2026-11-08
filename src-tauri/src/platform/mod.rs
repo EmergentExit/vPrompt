@@ -42,6 +42,10 @@ pub struct WindowHandle(pub isize);
 
 pub trait Recorder {
     fn start(&mut self) -> Result<()>;
+    /// Level meter only: samples are not buffered (onboarding mic test).
+    fn start_level_only(&mut self) -> Result<()> {
+        self.start()
+    }
     /// Stops capturing and returns everything captured since `start()`.
     fn stop(&mut self) -> Result<Captured>;
     /// Recent RMS level, 0..1.

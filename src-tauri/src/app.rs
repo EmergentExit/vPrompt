@@ -852,6 +852,8 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
                     "{} window={label}",
                     crate::logging::reason::WINDOW_HIDE
                 ));
+                // Hiding the onboarding window must release the microphone.
+                st.controller.stop_mic_test();
                 let _ = win.hide();
             }
             // A legacy remembered "quit" still asks: only an explicit Quit
@@ -891,6 +893,7 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
                                     "{} window={label}",
                                     crate::logging::reason::WINDOW_HIDE
                                 ));
+                                st.controller.stop_mic_test();
                                 let _ = win.hide();
                             }
                         }
@@ -899,6 +902,7 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
                         crate::logging::info(&format!(
                             "dialog cancelled, hiding window={label}"
                         ));
+                        st.controller.stop_mic_test();
                         let _ = win.hide();
                     }
                 }
@@ -1024,7 +1028,12 @@ pub fn setup<R: Runtime>(
 
     let lang = app.state::<AppState>().lang();
     tray::build(&handle, lang)?;
-    tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, lang);
+    if snapshot.onboarded {
+        tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, lang);
+    } else if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
+        // Do not advertise "hold the hotkey" before onboarding registers it.
+        let _ = t.set_tooltip(Some("vText"));
+    }
 
     // Autostart is on by default. Register at this first real launch; a failure
     // is reported in Settings and never blocks startup/onboarding.
@@ -1117,6 +1126,18 @@ mod ui_text {
         // The hook is invisible: no hook copy in the UI tables at all.
         assert!(!tables.contains("钩子"), "UI string mentions the hook");
         assert!(!tables.to_lowercase().contains("hook"), "UI string mentions the hook");
+    }
+
+    /// Onboarding must not claim the hotkey is unavailable just because it is
+    /// deliberately not registered yet.
+    #[test]
+    fn onboarding_hides_the_unavailable_hotkey_banner() {
+        let src = include_str!("../../src/onboarding/Onboarding.tsx");
+        let banner = src
+            .lines()
+            .find(|l| l.contains("<HotkeyBanner"))
+            .expect("banner usage");
+        assert!(banner.contains("cur.hotkey_error &&"), "banner must be error-only: {banner}");
     }
 
     /// The license body (the only place a model name may appear) is behind a
