@@ -134,7 +134,12 @@ export default function LocalPanel({
         <div className="license">
           <h3>{t.obLicenseTitle}</h3>
           <p className="muted">{t.obLicenseHelp}</p>
-          <pre className="license-text">{license ?? t.loading}</pre>
+          {/* Collapsed by default: the legal body names the model and must not
+              be visible during normal use. Uncontrolled = session-only state. */}
+          <details className="license-details">
+            <summary>{t.licenseShow}</summary>
+            <pre className="license-text">{license ?? t.loading}</pre>
+          </details>
           <button className="primary" disabled={!license || dl === "running" || st.downloading} onClick={accept}>
             {t.obAccept}
           </button>

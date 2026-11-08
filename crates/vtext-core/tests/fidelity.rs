@@ -93,7 +93,7 @@ fn context_only_name_in_body_is_suspect_but_kept() {
 
 #[test]
 fn same_name_in_refs_passes() {
-    let said = "提交按钮点了没反应，你帮我看一下为什么，别改样式，改完跑一下测试";
+    let said = "刚才那个报错：提交按钮点了没反应，你帮我看一下为什么，别改样式，改完跑一下测试";
     let ctx = PromptContext { agent_recent: "the bug is in parseHeader, it drops the cookie".into(), ..Default::default() };
     let refs = serde_json::json!([{"source": "agent", "text": "the bug is in parseHeader, it drops the cookie"}]);
     let out = check_refs(said, said, "## 任务\n修复提交没反应的问题", &["parseHeader"], &ctx, refs);

@@ -187,13 +187,22 @@ fn source_len(url: &str) -> u64 {
     source_path(url).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0)
 }
 
-/// Download size per setup, from the model file list.
+/// Measured sizes of the three setups, used when the sources are URLs (their
+/// size is unknown locally). Bytes: ~6.3 / ~4.5 / ~2.8 GiB.
+pub const TIER_ESTIMATE_BYTES: [u64; 3] = [6_727_000_000, 4_856_000_000, 3_030_000_000];
+
+/// Download size per setup, from the model file list; falls back to the
+/// per-tier estimate when the sources are URLs (the line always shows).
 pub fn tier_sizes(urls: &ModelUrls) -> TierSizes {
     let shared = source_len(&urls.asr_gguf) + source_len(&urls.asr_mmproj);
+    let pick = |llm: u64, estimate: u64| {
+        let n = shared + llm;
+        if n == 0 { estimate } else { n }
+    };
     TierSizes {
-        gpu: shared + source_len(&urls.llm_gguf_gpu),
-        gpu_small: shared + source_len(&urls.llm_gguf_gpu_small),
-        cpu: shared + source_len(&urls.llm_gguf_cpu),
+        gpu: pick(source_len(&urls.llm_gguf_gpu), TIER_ESTIMATE_BYTES[0]),
+        gpu_small: pick(source_len(&urls.llm_gguf_gpu_small), TIER_ESTIMATE_BYTES[1]),
+        cpu: pick(source_len(&urls.llm_gguf_cpu), TIER_ESTIMATE_BYTES[2]),
     }
 }
 
@@ -870,9 +879,10 @@ mod tests {
             tier_sizes(&u),
             TierSizes { gpu: 115, gpu_small: 75, cpu: 35 }
         );
-        // Unknown sources (URLs) contribute 0.
+        // Unknown sources (URLs) fall back to the per-tier estimates.
         let d2 = tempfile::tempdir().unwrap();
-        assert_eq!(tier_sizes(&urls(d2.path())), TierSizes::default());
+        let e = tier_sizes(&urls(d2.path()));
+        assert_eq!([e.gpu, e.gpu_small, e.cpu], TIER_ESTIMATE_BYTES, "sizes must always show");
     }
 
     #[test]

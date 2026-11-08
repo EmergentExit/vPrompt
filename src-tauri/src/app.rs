@@ -205,6 +205,21 @@ fn sync_autostart<R: Runtime>(app: &AppHandle<R>, enable: bool) -> Result<(), St
     r.map_err(|e| format!("autostart_failed: {e}"))
 }
 
+/// Startup variant: no registry write when the entry is already enabled.
+fn ensure_autostart<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    match al.is_enabled() {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => return Err(format!("autostart_failed: {e}")),
+    }
+    if !autostart_supported(cfg!(debug_assertions)) {
+        return Err("autostart_dev_build".into());
+    }
+    al.enable().map_err(|e| format!("autostart_failed: {e}"))
+}
+
 fn normalize_optional(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -267,8 +282,12 @@ async fn save_settings_inner(
         }
     }
 
-    // Validate/create the chosen folders before saving anything.
-    crate::settings::ensure_dir_writable(&new_models).map_err(|e| format!("models_dir: {e}"))?;
+    // Validate/create a chosen folder only when it changed: a folder on a
+    // disconnected drive must not block saving the hotkey or other settings.
+    if models_dir_changed {
+        crate::settings::ensure_dir_writable(&new_models)
+            .map_err(|e| format!("models_dir: {e}"))?;
+    }
     let hook_dir_changed = old_hook_dir != new_hook_dir;
     if hook_dir_changed {
         crate::settings::ensure_dir_writable(&new_hook_dir)
@@ -288,14 +307,14 @@ async fn save_settings_inner(
         }
     }
 
-    // Autostart is an OS side effect: roll it back rather than saving a toggle
-    // that does not match reality.
+    // Autostart is an OS side effect. A failure keeps the user's intent (the
+    // toggle stays as chosen) and is retried on the next launch; the error is
+    // shown in Settings but never blocks the rest of the save.
     if new.autostart != old.autostart {
-        if let Err(e) = sync_autostart(&app, new.autostart) {
-            *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
-            return Err(e);
+        match sync_autostart(&app, new.autostart) {
+            Ok(()) => *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = None,
+            Err(e) => *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e),
         }
-        *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     {
@@ -595,6 +614,29 @@ pub async fn cancel(state: tauri::State<'_, AppState>) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string());
     logged("cancel", r)
+}
+
+/// Confirms an overlay pane edit; the other pane is synced (or regenerated).
+#[tauri::command]
+pub async fn apply_edit(
+    state: tauri::State<'_, AppState>,
+    pane: String,
+    text: String,
+) -> Result<serde_json::Value, String> {
+    let pane = crate::flow::EditPane::parse(&pane).ok_or_else(|| "unknown_pane".to_string());
+    let r = match pane {
+        Ok(pane) => {
+            let c = state.controller.clone();
+            c.apply_edit(pane, text).await.map(|(out, unmatched)| {
+                serde_json::json!({
+                    "out": overlay::struct_out_json(&out),
+                    "clean_unmatched": unmatched,
+                })
+            })
+        }
+        Err(e) => Err(e),
+    };
+    logged("apply_edit", r)
 }
 
 // ---- local mode ----
@@ -922,13 +964,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // is reported in Settings and never blocks startup/onboarding.
     {
         let st = app.state::<AppState>();
-        let mut cur = st.snapshot();
+        let cur = st.snapshot();
         if cur.autostart {
-            if let Err(e) = sync_autostart(&handle, true) {
-                eprintln!("vtext: autostart: {e}");
-                cur.autostart = false;
-                let _ = cur.save_to(&st.settings_path);
-                *st.settings.write().unwrap_or_else(|e| e.into_inner()) = cur;
+            if let Err(e) = ensure_autostart(&handle) {
+                crate::logging::warn(&format!("autostart: {e}"));
                 *st.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
             }
         }
@@ -1006,6 +1045,24 @@ mod ui_text {
         // The hook is invisible: no hook copy in the UI tables at all.
         assert!(!tables.contains("钩子"), "UI string mentions the hook");
         assert!(!tables.to_lowercase().contains("hook"), "UI string mentions the hook");
+    }
+
+    /// The license body (the only place a model name may appear) is behind a
+    /// closed disclosure; the default view shows only functional copy.
+    #[test]
+    fn license_body_is_collapsed_by_default() {
+        let src = include_str!("../../src/settings/LocalPanel.tsx");
+        assert!(!src.contains("<details open"), "the disclosure must start closed");
+        let details = src.find("<details").expect("license disclosure");
+        let body = src.find("license-text").expect("license body");
+        let title = src.find("obLicenseTitle").expect("license summary");
+        let accept = src.find("obAccept").expect("accept button");
+        assert!(title < details && details < body, "body nested in the disclosure");
+        assert!(body < accept, "accept stays outside the body");
+        // Static panel copy has no model name; the body is runtime license text.
+        for banned in ["Gemma", "Qwen", "R2T2"] {
+            assert!(!src.contains(banned), "panel copy contains {banned}");
+        }
     }
 }
 

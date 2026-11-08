@@ -61,6 +61,76 @@ fn keep_clean(words: &[String]) -> Vec<String> {
     words.iter().filter(|w| !is_secret_like(w)).cloned().collect()
 }
 
+/// Prompt inputs for a re-structuring pass after a structural edit, mirroring
+/// what `run` builds from the captured context.
+pub fn prompt_inputs(
+    context: Option<&CapturedContext>,
+    cloud: bool,
+    local_turn_chars: usize,
+) -> (Vec<String>, PromptContext, Vec<String>, bool) {
+    let ctx = context.map(|c| if cloud { redact_context(c) } else { c.clone() });
+    let mut hotwords = match &ctx {
+        Some(c) => context_vocab(c.session.as_ref(), c.git.as_ref(), &c.terminal, &c.project_vocab),
+        None => vec![],
+    };
+    if cloud {
+        hotwords.retain(|w| !is_secret_like(w));
+    }
+    let mut pc = match &ctx {
+        Some(c) if cloud => prompt_context(c.session.as_ref(), c.git.as_ref(), &c.terminal),
+        Some(c) => prompt_context_local(c.session.as_ref(), c.git.as_ref(), &c.terminal, local_turn_chars),
+        None => PromptContext::default(),
+    };
+    if cloud {
+        pc = PromptContext {
+            agent_recent: redact(&pc.agent_recent),
+            terminal_tail: redact(&pc.terminal_tail),
+            git_summary: redact(&pc.git_summary),
+        };
+    }
+    let mut vocab: Vec<String> = hotwords.iter().take(PROMPT_VOCAB).cloned().collect();
+    if cloud {
+        vocab.retain(|w| !is_secret_like(w));
+    }
+    (vocab, pc, hotwords, context.is_some())
+}
+
+/// Re-runs the structuring pass for an edited clean text (structural edit).
+/// Same structuring stage as `run`, without ASR.
+pub async fn restructure(
+    text: &str,
+    vocab: &[String],
+    lang: Lang,
+    pc: &PromptContext,
+    has_context: bool,
+    strict_context: bool,
+    llm: &dyn ChatStream,
+) -> Result<StructOut, String> {
+    let msgs = build_struct_messages_with(text, vocab, lang, has_context.then_some(pc), strict_context);
+    let schema = struct_schema(true);
+    let deadline = Instant::now() + LLM_DEADLINE;
+    let mut raw = String::new();
+    let started = tokio::time::timeout_at(deadline, llm.stream(&msgs, &schema, text.chars().count())).await;
+    let Ok(Ok(mut stream)) = started else {
+        return Err("restructure: model stream failed".into());
+    };
+    loop {
+        let item = tokio::time::timeout_at(deadline, stream.next()).await;
+        let Ok(Some(Ok(chunk))) = item else { break };
+        raw.push_str(&chunk);
+        if looping(&raw) {
+            break;
+        }
+    }
+    let mut out = postprocess_struct(text, &raw, vocab, pc);
+    if out.fallback == Some(Fallback::BadJson) {
+        if let Some(salvaged) = salvage(&raw) {
+            out = postprocess_struct(text, &salvaged, vocab, pc);
+        }
+    }
+    Ok(out)
+}
+
 /// The context as it may leave the machine: every text redacted, every name list
 /// stripped of secret-like entries.
 pub fn redact_context(c: &CapturedContext) -> CapturedContext {

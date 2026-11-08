@@ -46,6 +46,7 @@ pub fn run() {
             app::list_sessions,
             app::pick_session,
             app::choose,
+            app::apply_edit,
             app::cancel,
             app::local_status,
             app::start_download,

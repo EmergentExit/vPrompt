@@ -4,8 +4,9 @@ use super::lang::Lang;
 use crate::PromptContext;
 
 /// Bump on every prompt change (part of the cache key). d1 = s4 + context block;
-/// d2 = plus the strict context rule for local models.
-pub const PROMPT_VERSION: &str = "d2";
+/// d2 = plus the strict context rule for local models; d3 = refs only requested
+/// when the transcript has a deictic cue.
+pub const PROMPT_VERSION: &str = "d3";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -26,6 +27,9 @@ const RULES_EN: &str = include_str!("s4/rules_en.md");
 const TAIL: &str = include_str!("s4/tail.md");
 const CONTEXT_ZH: &str = include_str!("s4/context_zh.md");
 const CONTEXT_EN: &str = include_str!("s4/context_en.md");
+/// Same context rules without the refs instruction (no reference in the utterance).
+const CONTEXT_NOREFS_ZH: &str = include_str!("s4/context_norefs_zh.md");
+const CONTEXT_NOREFS_EN: &str = include_str!("s4/context_norefs_en.md");
 /// Extra context rule for small local models, which copy context names into the task body.
 const CONTEXT_LOCAL_ZH: &str = include_str!("s4/context_local_zh.md");
 const CONTEXT_LOCAL_EN: &str = include_str!("s4/context_local_en.md");
@@ -119,14 +123,19 @@ pub fn build_struct_messages_with(
     strict_context: bool,
 ) -> Vec<ChatMessage> {
     let block = ctx.and_then(context_block);
+    let wants_refs = crate::refs::has_deictic_cue(text);
     let mut sys = system(lang);
     if block.is_some() {
         sys.push_str("\n\n");
-        sys.push_str(match lang {
-            Lang::Zh => CONTEXT_ZH,
-            Lang::En => CONTEXT_EN,
+        sys.push_str(match (lang, wants_refs) {
+            (Lang::Zh, true) => CONTEXT_ZH,
+            (Lang::En, true) => CONTEXT_EN,
+            (Lang::Zh, false) => CONTEXT_NOREFS_ZH,
+            (Lang::En, false) => CONTEXT_NOREFS_EN,
         });
-        if strict_context {
+        // The strict "context names go only into refs" rule makes no sense
+        // when refs were not requested.
+        if strict_context && wants_refs {
             sys.push('\n');
             sys.push_str(match lang {
                 Lang::Zh => CONTEXT_LOCAL_ZH,

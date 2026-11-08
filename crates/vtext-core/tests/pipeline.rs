@@ -405,7 +405,9 @@ async fn local_prompt_keeps_context_names_in_refs() {
         let ctx = ctx.clone();
         async move {
             let llm = FakeLlm::chunks(&["{}"]);
-            collect(utt(Some(ctx), cloud), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+            // A deictic cue makes the prompt request refs (and the local strict rule).
+            let heard = format!("还是那个报错：{TRANSCRIPT}");
+            collect(utt(Some(ctx), cloud), &FakeAsr(Ok(heard)), &llm).await;
             let seen = llm.seen.lock().unwrap().clone();
             seen[0].content.clone()
         }

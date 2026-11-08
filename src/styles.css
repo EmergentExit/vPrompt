@@ -49,6 +49,16 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 .tier-option.disabled { opacity: 0.55; }
 .tier-option > span { flex: 1; }
 .progress-row progress { flex: 1; }
+.license-details { margin: 8px 0; }
+.license-details > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.ov-pane-body { flex: 1; min-height: 0; display: flex; cursor: text; }
+.ov-edit {
+  flex: 1; min-height: 0; width: 100%; resize: none; box-sizing: border-box;
+  border: 1px solid #5b8def; border-radius: 4px; background: #1b1e24; color: #e6e6e6;
+  font: 13px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif; padding: 4px;
+}
+.ov-edit-actions { flex: none; display: flex; gap: 6px; margin-top: 4px; }
+.ov-edit-actions button { padding: 2px 8px; font-size: 11px; }
 .url-row { display: flex; flex-direction: column; margin: 8px 0; }
 .url-row input { width: 100%; }
 details { margin: 12px 0; }

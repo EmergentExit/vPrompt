@@ -17,6 +17,7 @@ use vtext_core::client::openai_asr::Asr;
 use vtext_core::context::claude::SessionContext;
 use vtext_core::context::current::{SessionRef, pick_current};
 use vtext_core::context::git::GitContext;
+use vtext_core::edit::{CleanSync, StructuredSync, sync_after_clean_edit, sync_after_structured_edit};
 use vtext_core::pipeline::{self, CapturedContext, PipelineEvent, Utterance};
 use vtext_core::prompt::lang::Lang;
 
@@ -192,6 +193,29 @@ struct State {
     lang: Lang,
     results: Results,
     manual: Option<(String, SystemTime)>,
+    /// Hotword-fixed transcript of the shown utterance (fidelity re-checks).
+    transcript: String,
+    /// Context captured for it (structural edit re-structuring).
+    context: Option<CapturedContext>,
+    cloud: bool,
+    local_turn_chars: usize,
+}
+
+/// Which overlay pane the user edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditPane {
+    Clean,
+    Structured,
+}
+
+impl EditPane {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "clean" => Some(EditPane::Clean),
+            "structured" => Some(EditPane::Structured),
+            _ => None,
+        }
+    }
 }
 
 pub struct Controller {
@@ -247,6 +271,10 @@ impl Controller {
                 lang: Lang::Zh,
                 results: Results::default(),
                 manual: None,
+                transcript: String::new(),
+                context: None,
+                cloud: false,
+                local_turn_chars: 0,
             }),
         })
     }
@@ -260,6 +288,81 @@ impl Controller {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn last_result(&self) -> Option<StructOut> {
         lock(&self.st).results.done.clone()
+    }
+
+    /// Applies a confirmed edit of one pane and syncs the other. A substitution
+    /// edit is mapped directly; a structural clean edit re-runs the structuring
+    /// pass. Returns the new result and whether the clean pane had no matching
+    /// text (the quiet note in the UI).
+    pub async fn apply_edit(&self, pane: EditPane, text: String) -> Result<(StructOut, bool), String> {
+        let text = text.trim_end().to_string();
+        if text.trim().is_empty() {
+            return Err("edit: empty text".into());
+        }
+        let (seq, old, lang, context, transcript, cloud, turn_chars) = {
+            let _op = lock(&self.ops);
+            let st = lock(&self.st);
+            if st.phase != Phase::Processing {
+                return Err("edit: nothing on screen".into());
+            }
+            let old = st.results.done.clone().ok_or_else(|| "edit: result not finished".to_string())?;
+            (st.seq, old, st.lang, st.context.clone(), st.transcript.clone(), st.cloud, st.local_turn_chars)
+        };
+        let (mut out, unmatched) = match pane {
+            EditPane::Clean => match sync_after_clean_edit(&old.clean, &text, &old) {
+                CleanSync::Substituted { structured, refs } => {
+                    let mut o = old.clone();
+                    o.clean = text;
+                    o.structured = structured;
+                    o.refs = refs;
+                    (o, false)
+                }
+                CleanSync::Regenerate => {
+                    let clients = self.d.backend.clients(self.d.ui.clone()).await?;
+                    let (vocab, pc, _, has_ctx) = pipeline::prompt_inputs(
+                        context.as_ref(),
+                        clients.cloud,
+                        clients.local_turn_chars,
+                    );
+                    let o = pipeline::restructure(
+                        &text,
+                        &vocab,
+                        lang,
+                        &pc,
+                        has_ctx,
+                        !clients.cloud,
+                        clients.llm.as_ref(),
+                    )
+                    .await?;
+                    (o, false)
+                }
+            },
+            EditPane::Structured => match sync_after_structured_edit(&old.structured, &text, &old.clean) {
+                StructuredSync::Substituted(clean) => {
+                    let mut o = old.clone();
+                    o.clean = clean;
+                    o.structured = text;
+                    (o, false)
+                }
+                StructuredSync::Unmappable => {
+                    let mut o = old.clone();
+                    o.structured = text;
+                    (o, true)
+                }
+            },
+        };
+        let (_, _, known, _) = pipeline::prompt_inputs(context.as_ref(), cloud, turn_chars);
+        out = vtext_core::check::output::enforce_fidelity(out, &transcript, &known);
+        {
+            let _op = lock(&self.ops);
+            let mut st = lock(&self.st);
+            if st.seq != seq || st.phase != Phase::Processing {
+                return Err("edit: utterance changed".into());
+            }
+            st.results.done = Some(out.clone());
+            st.results.clean_done = Some(out.clean.clone());
+        }
+        Ok((out, unmatched))
     }
 
     /// Recent sessions and the id of the current one (manual pick honoured).
@@ -582,11 +685,18 @@ impl Controller {
         };
         let u = Utterance {
             wav: wav.as_ref().clone(),
-            context,
+            context: context.clone(),
             lang,
             cloud: clients.cloud,
             local_turn_chars: clients.local_turn_chars,
         };
+        {
+            let mut st = lock(&self.st);
+            st.context = context;
+            st.cloud = clients.cloud;
+            st.local_turn_chars = clients.local_turn_chars;
+            st.transcript.clear();
+        }
         let (tx, mut rx) = mpsc::channel(64);
         let run = pipeline::run(u, clients.asr.as_ref(), clients.llm.as_ref(), tx);
         let me = &self;
@@ -609,8 +719,8 @@ impl Controller {
         match &ev {
             PipelineEvent::CleanDone(t) => st.results.clean_done = Some(t.clone()),
             PipelineEvent::Done(o) => st.results.done = Some(o.clone()),
-            PipelineEvent::Transcript(_)
-            | PipelineEvent::CleanPartial(_)
+            PipelineEvent::Transcript(t) => st.transcript = t.clone(),
+            PipelineEvent::CleanPartial(_)
             | PipelineEvent::StructuredPartial(_)
             | PipelineEvent::Failed(_) => {}
         }
@@ -869,6 +979,29 @@ pub(crate) mod tests {
             let parts: Vec<vtext_core::client::Result<String>> =
                 chars.chunks(12).map(|c| Ok(c.iter().collect::<String>())).collect();
             Ok(futures::stream::iter(parts).boxed())
+        }
+    }
+
+    /// Counts structuring calls (an edit may re-run the pass).
+    pub struct CountingChat {
+        pub inner: Arc<dyn ChatStream>,
+        pub calls: AtomicUsize,
+    }
+    impl CountingChat {
+        pub fn new(inner: Arc<dyn ChatStream>) -> Arc<Self> {
+            Arc::new(Self { inner, calls: AtomicUsize::new(0) })
+        }
+    }
+    #[async_trait]
+    impl ChatStream for CountingChat {
+        async fn stream(
+            &self,
+            m: &[ChatMessage],
+            s: &Value,
+            n: usize,
+        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.stream(m, s, n).await
         }
     }
 
@@ -1396,4 +1529,73 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || c.choose(Version::Preferred)).await.unwrap().unwrap();
         assert_eq!(copied_version(&r), Some(Version::Structured));
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_edit_substitution_syncs_structured_and_copy_uses_it() {
+        let r = rig();
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let old = r.c.last_result().unwrap();
+        assert!(old.clean.contains("foo"), "{:?}", old.clean);
+        let edited = old.clean.replace("foo", "baz");
+        let (out, unmatched) = r.c.apply_edit(EditPane::Clean, edited.clone()).await.unwrap();
+        assert!(!unmatched);
+        assert_eq!(out.clean, edited);
+        assert!(out.structured.contains("baz"), "{:?}", out.structured);
+        assert!(!out.structured.contains("foo"), "{:?}", out.structured);
+        // Copy uses the edited text currently shown.
+        r.c.choose(Version::Clean).unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some(edited.as_str()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn structural_clean_edit_reruns_the_structuring_pass() {
+        let llm = CountingChat::new(Arc::new(FakeChat));
+        let r = rig_full(
+            FakeCtx::new(vec![session("s1", "a")]),
+            FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false),
+            llm.clone(),
+        );
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let before = llm.calls.load(Ordering::SeqCst);
+        let old = r.c.last_result().unwrap();
+        // Words added: not a substitution.
+        let (out, unmatched) = r
+            .c
+            .apply_edit(EditPane::Clean, format!("{} 顺便看看日志", old.clean))
+            .await
+            .unwrap();
+        assert!(!unmatched);
+        assert_eq!(llm.calls.load(Ordering::SeqCst), before + 1, "regenerating must call the model once");
+        assert_eq!(out.fallback, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn structured_edit_syncs_clean_or_reports_unmappable() {
+        let r = rig();
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let old = r.c.last_result().unwrap();
+
+        // Substitution: structured foo -> baz updates the clean pane.
+        let (out, unmatched) = r
+            .c
+            .apply_edit(EditPane::Structured, old.structured.replace("foo", "baz"))
+            .await
+            .unwrap();
+        assert!(!unmatched);
+        assert!(out.clean.contains("baz"), "{:?}", out.clean);
+
+        // Structured-only wording cannot be mapped: clean stays, note flag set.
+        let before = r.c.last_result().unwrap().clean;
+        let (out, unmatched) = r
+            .c
+            .apply_edit(EditPane::Structured, format!("{}\n- 额外要求：加导出按钮", before))
+            .await
+            .unwrap();
+        assert!(unmatched);
+        assert_eq!(out.clean, before);
+    }
+
 }

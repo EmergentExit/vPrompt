@@ -26,7 +26,13 @@ export default function TierPicker({
   value: LocalTierPref;
   onChange: (v: LocalTierPref) => void;
 }) {
-  const selected = value === "auto" ? bestTier(vramMib) : value;
+  const runnable = (p: LocalTierPref) =>
+    p === "cpu" ||
+    (p === "gpu" && vramMib >= GPU_FULL_MIN_MIB) ||
+    (p === "gpu_small" && vramMib >= GPU_SMALL_MIN_MIB);
+  // A stored choice that cannot run shows the best runnable one (the backend
+  // uses the same fallback).
+  const selected = value === "auto" || !runnable(value) ? bestTier(vramMib) : value;
   const opts = [
     {
       pref: "gpu" as const,

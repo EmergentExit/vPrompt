@@ -4,6 +4,7 @@ import type { Lang, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
 import { tr } from "../i18n";
 
 type Phase = "listening" | "processing" | "idle";
+type Pane = "clean" | "structured";
 
 /** Auto-scrolling, fixed-size text area so streaming never changes the layout. */
 function Stream({ text, muted }: { text: string; muted?: boolean }) {
@@ -32,6 +33,11 @@ export default function Overlay() {
   const [copied, setCopied] = useState("");
   const [menu, setMenu] = useState<SessionInfo[] | null>(null);
   const [note, setNote] = useState("");
+  const [editing, setEditing] = useState<Pane | null>(null);
+  const [draft, setDraft] = useState("");
+  const [updating, setUpdating] = useState(false);
+  const [cleanNote, setCleanNote] = useState("");
+  const busyTimer = useRef<number | undefined>(undefined);
   const t = tr(lang);
 
   useEffect(() => {
@@ -46,6 +52,9 @@ export default function Overlay() {
     setError("");
     setCopied("");
     setMenu(null);
+    setEditing(null);
+    setUpdating(false);
+    setCleanNote("");
   };
 
   useEvent("phase", ({ phase }) => {
@@ -106,8 +115,58 @@ export default function Overlay() {
     api.cancel().catch((e) => setError(errText(e)));
   }, []);
 
+  const startEdit = (pane: Pane) => {
+    if (editing || updating) return;
+    if (pane === "clean" ? !canClean : !canStructured) return;
+    setDraft(pane === "clean" ? clean : structured);
+    setEditing(pane);
+    setCleanNote("");
+  };
+
+  const cancelEdit = useCallback(() => {
+    setEditing(null);
+    setUpdating(false);
+    window.clearTimeout(busyTimer.current);
+  }, []);
+
+  const confirmEdit = useCallback(async () => {
+    if (!editing) return;
+    const pane = editing;
+    const text = draft;
+    setEditing(null);
+    window.clearTimeout(busyTimer.current);
+    setUpdating(false);
+    if (pane === "clean") {
+      // Only a structural edit needs a model call; delay the hint so a
+      // substitution sync does not flash "Updating…".
+      busyTimer.current = window.setTimeout(() => setUpdating(true), 150);
+    }
+    try {
+      const r = await api.applyEdit(pane, text);
+      setOut(r.out);
+      setClean(r.out.clean);
+      setStructured(r.out.structured);
+      setCleanNote(r.clean_unmatched ? t.cleanUnmatched : "");
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      window.clearTimeout(busyTimer.current);
+      setUpdating(false);
+    }
+  }, [editing, draft, t]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (editing) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cancelEdit();
+        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          void confirmEdit();
+        }
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         if (menu) setMenu(null);
@@ -120,7 +179,9 @@ export default function Overlay() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [choose, cancel, menu]);
+  }, [choose, cancel, menu, editing, cancelEdit, confirmEdit]);
+
+  useEffect(() => () => window.clearTimeout(busyTimer.current), []);
 
   const toggleMenu = async () => {
     if (menu) return setMenu(null);
@@ -141,6 +202,69 @@ export default function Overlay() {
   const suspect = !!out?.suspect && !fallback;
   const agentIcon = session?.agent === "codex" ? "⌘" : session?.agent === "claude" ? "✺" : "○";
   const listening = phase === "listening";
+
+  const pane = (which: Pane) => {
+    const isEditing = editing === which;
+    const text = which === "clean" ? clean : structured;
+    const title = which === "clean" ? t.cleanTitle : t.structuredTitle;
+    return (
+      <div className={"ov-col" + (which === "clean" ? (canClean ? "" : " waiting") : canStructured ? "" : " waiting")}>
+        <div className="ov-title" onClick={() => startEdit(which)}>
+          {title} {which === "clean" && <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>}
+          {which === "structured" && !suspect && <kbd>Enter</kbd>}
+        </div>
+        {isEditing ? (
+          <>
+            <textarea
+              className="ov-edit"
+              value={draft}
+              autoFocus
+              spellCheck={false}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <div className="ov-edit-actions">
+              <button onClick={() => void confirmEdit()}>{t.confirmEdit}</button>
+              <button onClick={cancelEdit}>{t.cancelEdit}</button>
+            </div>
+          </>
+        ) : which === "structured" && updating ? (
+          <div className="ov-text muted">{t.updating}</div>
+        ) : (
+          <div onClick={() => startEdit(which)} className="ov-pane-body">
+            <Stream text={text} />
+          </div>
+        )}
+        {which === "structured" && !isEditing && (
+          <>
+            {suspect && out && out.additions.length > 0 && (
+              <div className="ov-note">{t.suspectAdded(out.additions.join(", "))}</div>
+            )}
+            {suspect && out && out.drops.length > 0 && (
+              <div className="ov-note">{t.suspectDropped(out.drops.join(", "))}</div>
+            )}
+            {out && out.refs.length > 0 && (
+              <div className="ov-refs">
+                <div className="ov-title">{t.contextTitle}</div>
+                <ul>
+                  {out.refs.map((r, i) => (
+                    <li key={i}>
+                      <b>{t["src_" + r.source as "src_agent"]}</b> {r.text}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+        {which === "clean" && !isEditing && (
+          <>
+            {fallback && <div className="ov-note">{t.fallbackNote}</div>}
+            {cleanNote && <div className="ov-note">{cleanNote}</div>}
+          </>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="ov">
@@ -175,39 +299,8 @@ export default function Overlay() {
         </div>
       ) : (
         <div className={"ov-body" + (single ? " single" : "")}>
-          {!single && (
-            <div className={"ov-col" + (canStructured ? "" : " waiting")} onClick={() => choose("structured")}>
-              <div className="ov-title">
-                {t.structuredTitle} {!suspect && <kbd>Enter</kbd>}
-              </div>
-              <Stream text={structured} />
-              {suspect && out && out.additions.length > 0 && (
-                <div className="ov-note">{t.suspectAdded(out.additions.join(", "))}</div>
-              )}
-              {suspect && out && out.drops.length > 0 && (
-                <div className="ov-note">{t.suspectDropped(out.drops.join(", "))}</div>
-              )}
-              {out && out.refs.length > 0 && (
-                <div className="ov-refs">
-                  <div className="ov-title">{t.contextTitle}</div>
-                  <ul>
-                    {out.refs.map((r, i) => (
-                      <li key={i}>
-                        <b>{t["src_" + r.source as "src_agent"]}</b> {r.text}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
-          <div className={"ov-col" + (canClean ? "" : " waiting")} onClick={() => choose("clean")}>
-            <div className="ov-title">
-              {t.cleanTitle} <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>
-            </div>
-            <Stream text={clean} />
-            {fallback && <div className="ov-note">{t.fallbackNote}</div>}
-          </div>
+          {!single && pane("structured")}
+          {pane("clean")}
         </div>
       )}
 

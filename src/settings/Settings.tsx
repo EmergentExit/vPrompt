@@ -70,6 +70,11 @@ export default function Settings() {
         setConflict(true);
         return null;
       }
+      // Reload the authoritative state (e.g. an autostart toggle that did not
+      // take effect must not keep looking on).
+      if (errText(e).startsWith("autostart_")) {
+        api.getSettings().then(apply).catch(() => {});
+      }
       setMsg({ ok: false, text: backendErrorText(e, t, t.hotkeyUnavailableSave) });
       return null;
     }

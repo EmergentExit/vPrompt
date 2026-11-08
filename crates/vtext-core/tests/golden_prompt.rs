@@ -66,7 +66,12 @@ fn context_block_appended() {
             Lang::Zh => ("逐字", "只能来自 <transcript>", "刚才/那个/第二个/那个报错"),
             Lang::En => ("verbatim", "only from the <transcript>", "刚才/那个/第二个/那个报错"),
         };
-        assert!(extra.contains("refs") && extra.contains(verbatim), "{extra}");
+        if vtext_core::refs::has_deictic_cue(text) {
+            assert!(extra.contains("refs") && extra.contains(verbatim), "{extra}");
+        } else {
+            // No reference to resolve: no refs instruction and no refs format.
+            assert!(!extra.contains("refs"), "{extra}");
+        }
         assert!(extra.contains(only_transcript), "{extra}");
         assert!(extra.contains(resolve), "{extra}");
         // Few-shot turns are untouched; only the final user message changes.
@@ -111,7 +116,7 @@ fn golden_lang() {
 
 #[test]
 fn prompt_version() {
-    assert_eq!(PROMPT_VERSION, "d2");
+    assert_eq!(PROMPT_VERSION, "d3");
 }
 
 fn check_strict(obj: &Value, path: &str) {

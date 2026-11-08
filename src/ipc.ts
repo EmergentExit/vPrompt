@@ -95,6 +95,12 @@ export interface PipelineOut {
   suspect: boolean;
 }
 
+export interface EditResult {
+  out: PipelineOut;
+  /** The structured edit had no matching text in the clean pane (quiet note). */
+  clean_unmatched: boolean;
+}
+
 export type PipelineEvent =
   | { kind: "Transcript" | "CleanPartial" | "CleanDone" | "StructuredPartial"; text: string }
   | { kind: "Done"; out: PipelineOut }
@@ -138,6 +144,8 @@ export const api = {
   listSessions: () => invoke<SessionInfo[]>("list_sessions"),
   pickSession: (id: string) => invoke<null>("pick_session", { id }),
   choose: (version: "structured" | "clean" | "preferred") => invoke<null>("choose", { version }),
+  applyEdit: (pane: "clean" | "structured", text: string) =>
+    invoke<EditResult>("apply_edit", { pane, text }),
   cancel: () => invoke<null>("cancel"),
   localStatus: () => invoke<LocalStatus>("local_status"),
   startDownload: (acceptLicense: boolean) => invoke<null>("start_download", { acceptLicense }),

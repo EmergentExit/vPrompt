@@ -38,7 +38,9 @@ fn partial_incomplete_escape_and_unicode() {
 }
 
 fn long_clean() -> String {
-    "登录页面有个问题 提交按钮点了没反应 帮我看一下 LoginForm.vue 这个文件".to_string()
+    // Includes a deictic cue: refs are only requested/filtered in when the
+    // speaker refers to earlier context.
+    "刚才那个报错：登录页面有个问题 提交按钮点了没反应 帮我看一下 LoginForm.vue 这个文件".to_string()
 }
 
 fn raw_with_refs(refs: &str) -> String {
@@ -95,6 +97,74 @@ fn short_input_has_no_refs() {
     assert_eq!(out.template, "none");
     assert_eq!(out.structured, out.clean);
     assert!(out.refs.is_empty());
+}
+
+fn body(text: &str) -> String {
+    format!("## 任务\n{text}")
+}
+
+#[test]
+fn no_deictic_cue_drops_every_ref() {
+    let text = "登录页面有个问题 提交按钮点了没反应 帮我看一下 LoginForm.vue 文件";
+    let ctx = PromptContext { agent_recent: "error: cannot find value `foo` in scope".into(), ..Default::default() };
+    let raw = serde_json::json!({
+        "clean": text,
+        "structured": body(text),
+        "template": "bug",
+        "refs": [{"source": "agent", "text": "error: cannot find value `foo` in scope"}],
+    })
+    .to_string();
+    let out = postprocess_struct(text, &raw, &[], &ctx);
+    assert!(out.refs.is_empty(), "{:?}", out.refs);
+}
+
+#[test]
+fn ref_that_repeats_the_utterance_is_dropped() {
+    let text = "刚才那个报错 登录页面提交按钮点了没反应 帮我看一下 LoginForm.vue";
+    let ctx = PromptContext { agent_recent: text.into(), ..Default::default() };
+    let raw = serde_json::json!({
+        "clean": text,
+        "structured": body(text),
+        "template": "bug",
+        "refs": [{"source": "agent", "text": text}],
+    })
+    .to_string();
+    let out = postprocess_struct(text, &raw, &[], &ctx);
+    assert!(out.refs.is_empty(), "the utterance is not context: {:?}", out.refs);
+}
+
+#[test]
+fn genuine_reference_is_kept() {
+    let text = "还是那个报错 帮我看看登录页面提交按钮为什么点了没反应";
+    let ctx = PromptContext { terminal_tail: "npm ERR! code E404".into(), ..Default::default() };
+    let raw = serde_json::json!({
+        "clean": text,
+        "structured": body(text),
+        "template": "bug",
+        "refs": [{"source": "terminal", "text": "npm ERR! code E404"}],
+    })
+    .to_string();
+    let out = postprocess_struct(text, &raw, &[], &ctx);
+    assert_eq!(out.refs.len(), 1);
+    assert_eq!(out.refs[0].source, RefSource::Terminal);
+}
+
+#[test]
+fn repeated_refs_are_deduped() {
+    let text = "还是那个报错 帮我看看登录页面提交按钮为什么点了没反应";
+    let ctx = PromptContext { terminal_tail: "npm ERR! code E404".into(), ..Default::default() };
+    let raw = serde_json::json!({
+        "clean": text,
+        "structured": body(text),
+        "template": "bug",
+        "refs": [
+            {"source": "terminal", "text": "npm ERR! code E404"},
+            {"source": "terminal", "text": "npm  ERR!   code E404"},
+        ],
+    })
+    .to_string();
+    let out = postprocess_struct(text, &raw, &[], &ctx);
+    assert_eq!(out.refs.len(), 1, "{:?}", out.refs);
 }
 
 #[test]

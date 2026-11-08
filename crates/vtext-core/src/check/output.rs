@@ -259,11 +259,20 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Keep only refs whose text is a (whitespace-collapsed) substring of the context they claim to quote.
-fn filter_refs(refs: Vec<Ref>, context: &PromptContext) -> Vec<Ref> {
+/// Keep only refs that (a) quote their own source verbatim, (b) are not just the
+/// speaker's own words echoed back, and (c) are not repeats of another ref.
+/// Without a deictic cue in the transcript, refs are not requested at all, so
+/// anything the model returned is noise.
+fn filter_refs(refs: Vec<Ref>, context: &PromptContext, transcript: &str, clean: &str) -> Vec<Ref> {
+    if !crate::refs::has_deictic_cue(transcript) {
+        return Vec::new();
+    }
     let agent = collapse(&context.agent_recent);
     let terminal = collapse(&context.terminal_tail);
     let git = collapse(&context.git_summary);
+    let said_transcript = crate::refs::compare_form(transcript);
+    let said_clean = crate::refs::compare_form(clean);
+    let mut seen = HashSet::new();
     refs.into_iter()
         .filter(|r| {
             let text = collapse(&r.text);
@@ -272,7 +281,18 @@ fn filter_refs(refs: Vec<Ref>, context: &PromptContext) -> Vec<Ref> {
                 RefSource::Terminal => &terminal,
                 RefSource::Git => &git,
             };
-            !text.is_empty() && source.contains(&text)
+            if text.is_empty() || !source.contains(&text) {
+                return false;
+            }
+            let cmp = crate::refs::compare_form(&text);
+            if cmp.is_empty() {
+                return false;
+            }
+            // Pure noise: the utterance itself, or a repeat of an earlier ref.
+            if crate::refs::echoes(&cmp, &said_transcript) || crate::refs::echoes(&cmp, &said_clean) {
+                return false;
+            }
+            seen.insert(cmp)
         })
         .collect()
 }
@@ -299,7 +319,7 @@ pub fn postprocess_struct(text: &str, raw: &str, known: &[String], context: &Pro
         template = "none".to_string();
         refs.clear();
     }
-    let refs = filter_refs(refs, context);
+    let refs = filter_refs(refs, context, text, &clean);
     let additions = find_additions(&clean, &structured, known);
     let drops = find_drops(&clean, &structured);
     if template.is_empty() {

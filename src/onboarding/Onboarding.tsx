@@ -23,6 +23,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   const [level, setLevel] = useState(0);
   const [heard, setHeard] = useState(false);
   const [err, setErr] = useState("");
+  const [dirConflict, setDirConflict] = useState(false);
   const t = tr(cur.resolved_lang);
 
   useEvent("listening", ({ level }) => {
@@ -34,42 +35,44 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   });
 
   // Persist the chosen hotkey/mode/folder (and optionally onboarded) in one call.
-  const persist = async (onboarded: boolean) => {
+  const persist = async (
+    onboarded: boolean,
+    action?: "keep_old" | "redownload",
+    modelsDirOverride?: string | null,
+  ) => {
     setErr("");
+    setDirConflict(false);
     const payload = {
       ...cur,
       hotkey,
       mode,
-      models_dir: modelsDir,
+      models_dir: modelsDirOverride !== undefined ? modelsDirOverride : modelsDir,
       local_tier_pref: tierPref,
       autostart,
       onboarded,
     };
     try {
-      const v = await api.saveSettings(payload);
+      const v = await api.saveSettings(payload, action);
       setCur(v);
       return v;
     } catch (e) {
-      // Autostart must never fail onboarding: retry with it off (dev builds).
-      if (errText(e).startsWith("autostart_")) {
-        setAutostart(false);
-        try {
-          const v = await api.saveSettings({ ...payload, autostart: false });
-          setCur(v);
-          setErr(backendErrorText(e, t, t.hotkeyUnavailableSave));
-          return v;
-        } catch (e2) {
-          setErr(backendErrorText(e2, t, t.hotkeyUnavailableSave));
-          return null;
-        }
+      if (errText(e) === "models_dir_has_files") {
+        setDirConflict(true);
+        return null;
       }
       setErr(backendErrorText(e, t, t.hotkeyUnavailableSave));
       return null;
     }
   };
 
-  const finish = async () => {
-    const v = await persist(true);
+  const finish = async (action?: "keep_old" | "redownload") => {
+    const v = await persist(true, action);
+    if (v) onDone(v);
+  };
+
+  const keepOldAndFinish = async () => {
+    setModelsDir(cur.models_dir);
+    const v = await persist(true, undefined, cur.models_dir);
     if (v) onDone(v);
   };
 
@@ -163,6 +166,19 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             hint={`${t.modelsSpace(gb(cur.models_required_bytes))} · ${sourceLabel}`}
             onChange={setModelsDir}
           />
+          {dirConflict && (
+            <div className="license">
+              <p className="bad pre-line">{t.modelsDirConflict}</p>
+              <div className="row">
+                <button type="button" onClick={keepOldAndFinish}>
+                  {t.keepOldLocation}
+                </button>
+                <button type="button" className="primary" onClick={() => finish("redownload")}>
+                  {t.redownload}
+                </button>
+              </div>
+            </div>
+          )}
           {mode === "local" && (
             <LocalPanel
               t={t}
@@ -190,7 +206,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             {t.next}
           </button>
         ) : (
-          <button className="primary" onClick={finish}>
+          <button className="primary" onClick={() => finish()}>
             {t.finish}
           </button>
         )}
