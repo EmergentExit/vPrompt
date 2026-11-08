@@ -263,6 +263,7 @@ async fn save_settings_inner(
     let mut new = settings;
     new.hook_dir = normalize_optional(new.hook_dir);
     new.models_dir = normalize_optional(new.models_dir);
+    new.project_dir = normalize_optional(new.project_dir);
     // Only start_download records a license acceptance.
     new.license = old.license.clone();
     new.hotkey = hotkey::normalize(&new.hotkey)?;
@@ -943,10 +944,20 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
         local: local.clone(),
         openai_base: OPENAI_BASE.into(),
     });
+    let settings_for_project = settings.clone();
+    let project_dir: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync> = Arc::new(move || {
+        settings_for_project
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .project_dir
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    });
     let controller = Controller::new(
         Deps {
             recorder: recorder.clone(),
-            context: Arc::new(AppContext::new(Arc::from(p.terminal), clock.clone())),
+            context: Arc::new(AppContext::new(Arc::from(p.terminal), clock.clone(), project_dir)),
             backend: backend.clone(),
             ui: ui.clone(),
             clock,

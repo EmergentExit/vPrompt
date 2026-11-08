@@ -18,6 +18,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   const [hotkey, setHotkey] = useState(view.hotkey);
   const [mode, setMode] = useState<Mode>(view.mode);
   const [modelsDir, setModelsDir] = useState(view.models_dir);
+  const [projectDir, setProjectDir] = useState(view.project_dir);
   const [tierPref, setTierPref] = useState<LocalTierPref>(view.local_tier_pref);
   const [autostart, setAutostart] = useState(view.autostart);
   const [level, setLevel] = useState(0);
@@ -61,6 +62,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
       hotkey,
       mode,
       models_dir: modelsDirOverride !== undefined ? modelsDirOverride : modelsDir,
+      project_dir: projectDir,
       local_tier_pref: tierPref,
       autostart,
       onboarded,
@@ -184,6 +186,14 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             resolved={cur.models_dir_resolved}
             hint={`${t.modelsSpace(gb(cur.models_required_bytes))} · ${sourceLabel}`}
             onChange={setModelsDir}
+          />
+          <FolderField
+            t={t}
+            label={t.projectDir}
+            value={projectDir}
+            resolved={projectDir || t.projectDirAuto}
+            hint={t.projectDirHelp}
+            onChange={setProjectDir}
           />
           {mode === "local" && (
             <LocalPanel

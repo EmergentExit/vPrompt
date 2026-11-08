@@ -181,6 +181,21 @@ fn short_cue_utterance_keeps_refs() {
 }
 
 #[test]
+fn postprocess_collapses_a_false_start() {
+    let text = "帮我看一下脚本，跑完改完跑一下测试，有挂的告诉我";
+    let raw = serde_json::json!({
+        "clean": text,
+        "structured": "## 任务\n帮我看一下脚本，改完跑一下测试，有挂的告诉我",
+        "template": "bug",
+        "refs": [],
+    })
+    .to_string();
+    let out = postprocess_struct(text, &raw, &[], &PromptContext::default());
+    assert_eq!(out.clean, "帮我看一下脚本，改完跑一下测试，有挂的告诉我");
+    assert!(out.false_start);
+}
+
+#[test]
 fn fallback_has_no_refs() {
     let ctx = PromptContext { agent_recent: "q".into(), ..Default::default() };
     let out = postprocess_struct("abc", "not json", &[], &ctx);

@@ -232,6 +232,7 @@ mod tests {
             additions: vec![],
             drops: vec![],
             suspect: false,
+            false_start: false,
         }
     }
 

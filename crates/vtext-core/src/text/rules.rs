@@ -113,3 +113,67 @@ pub fn spoken_fix(t: &str) -> String {
     c = join_spaced_letters(&c);
     c.into_iter().collect()
 }
+
+/// Connectors that mean the two verb phrases are a sequence, not a restart.
+const CONNECTORS: [char; 7] = ['再', '又', '才', '就', '然', '接', '随'];
+
+/// Collapses an immediately repeated verb+aspect start:
+/// `跑完改完跑一下测试` -> `改完跑一下测试`, `跑完，改完…` likewise.
+/// Conservative: the fragments must be adjacent (only an optional comma/space
+/// between), each 1–2 Han characters, with the same aspect particle. Sequences
+/// (`先跑完，再改完`), non-adjacent repeats (`跑完测试再改完`), sentence objects
+/// (`吃完晚饭改完代码`) and English are left alone.
+pub fn collapse_false_starts(text: &str) -> (String, bool) {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        // The regex crate has no backreferences: capture both aspect particles
+        // and compare them below.
+        regex::Regex::new(r"(\p{Han}{1,2})(完|了|过)([，,、\s]?)(\p{Han}{1,2})(完|了|过)")
+            .expect("false-start regex")
+    });
+    let mut changed = false;
+    let out = re
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let original = caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string();
+            if caps.get(2).map(|m| m.as_str()) != caps.get(5).map(|m| m.as_str()) {
+                return original; // different aspect particle: not a restart
+            }
+            let second = caps.get(4).map(|m| m.as_str()).unwrap_or("");
+            if second.chars().next().is_some_and(|c| CONNECTORS.contains(&c)) {
+                return original;
+            }
+            changed = true;
+            format!("{second}{}", &caps[2])
+        })
+        .into_owned();
+    (out, changed)
+}
+
+#[cfg(test)]
+mod false_start_tests {
+    use super::collapse_false_starts;
+
+    #[test]
+    fn collapses_an_adjacent_repeated_start() {
+        assert_eq!(
+            collapse_false_starts("帮我看一下脚本，跑完改完跑一下测试，有挂的告诉我"),
+            ("帮我看一下脚本，改完跑一下测试，有挂的告诉我".to_string(), true)
+        );
+        assert_eq!(
+            collapse_false_starts("跑完，改完跑一下测试"),
+            ("改完跑一下测试".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn leaves_sequences_non_adjacent_repeats_and_objects_alone() {
+        for text in [
+            "先跑完，再改完",
+            "跑完测试再改完",
+            "吃完晚饭改完代码",
+            "I mean, let's— let's just fix it",
+        ] {
+            assert_eq!(collapse_false_starts(text), (text.to_string(), false), "{text}");
+        }
+    }
+}

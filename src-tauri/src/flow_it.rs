@@ -119,7 +119,11 @@ async fn drive(mode: Mode, timeout: Duration) {
     let c = Controller::new(
         Deps {
             recorder: rec.clone(),
-            context: Arc::new(AppContext::new(Arc::new(NoTerminal), clock.clone())),
+            context: Arc::new(AppContext::new(
+                Arc::new(NoTerminal),
+                clock.clone(),
+                Arc::new(|| None),
+            )),
             backend,
             ui: ui.clone(),
             clock,

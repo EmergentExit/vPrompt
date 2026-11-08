@@ -31,6 +31,7 @@ export interface Settings {
   mic: string | null;
   hook_dir: string | null;
   models_dir: string | null;
+  project_dir: string | null;
   local_tier_pref: LocalTierPref;
   model_urls: ModelUrls;
   license: { accepted_at: string; license_sha256: string } | null;

@@ -78,6 +78,9 @@ const zh = {
   modelsLocation: "模型存放位置",
   modelsDir: "模型文件夹",
   modelsDirHelp: "下载的模型放在这里。默认 %LOCALAPPDATA%\\vText\\models。",
+  projectDir: "项目目录（可选）",
+  projectDirHelp: "用来提取项目的名字和热词；留空则跟随当前 Claude Code 会话的目录。",
+  projectDirAuto: "自动（跟随会话）",
   browse: "浏览…",
   useDefault: "使用默认",
   currentPath: "当前使用",
@@ -217,6 +220,10 @@ const en: typeof zh = {
   modelsDir: "Models folder",
   modelsDirHelp:
     "Downloaded models go here. Default: %LOCALAPPDATA%\\vText\\models.",
+  projectDir: "Project folder (optional)",
+  projectDirHelp:
+    "Used for project names and hotwords; leave empty to follow the current Claude Code session folder.",
+  projectDirAuto: "Automatic (follow session)",
   browse: "Browse…",
   useDefault: "Use default",
   currentPath: "In use",

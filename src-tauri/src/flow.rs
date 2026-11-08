@@ -872,6 +872,7 @@ impl Controller {
     /// Logging happens after the state lock is released.
     fn record(&self, seq: u64, ev: PipelineEvent) -> bool {
         let mut log_line: Option<(&'static str, String)> = None;
+        let mut false_start = false;
         {
             let mut st = lock(&self.st);
             if st.seq != seq {
@@ -884,6 +885,7 @@ impl Controller {
                 }
                 PipelineEvent::Done(o) => {
                     st.results.done = Some(o.clone());
+                    false_start = o.false_start;
                     let now = self.d.clock.now();
                     let asr_ms = match (st.transcript_at, st.released_at) {
                         (Some(t), Some(r)) => t.saturating_duration_since(r).as_millis(),
@@ -928,6 +930,9 @@ impl Controller {
         }
         if let Some((level, msg)) = log_line {
             crate::logging::log(level, &msg);
+        }
+        if false_start {
+            crate::logging::debug("clean: collapsed a false start");
         }
         self.d.ui.emit(UiEvent::Pipeline(ev));
         true
@@ -1462,6 +1467,7 @@ pub(crate) mod tests {
             additions: Vec::new(),
             drops: Vec::new(),
             suspect: false,
+            false_start: false,
         };
         let line = utterance_line("local", "gpu_small", 120, None, 340, &out);
         assert!(line.starts_with("utterance:"), "{line}");

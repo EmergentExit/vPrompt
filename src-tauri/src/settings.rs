@@ -72,6 +72,8 @@ pub struct Settings {
     pub hook_dir: Option<String>,
     /// Folder for downloaded models; None = `%LOCALAPPDATA%\vText\models`.
     pub models_dir: Option<String>,
+    /// Project folder for hotwords/symbols; None = derive from the session cwd.
+    pub project_dir: Option<String>,
     /// Local setup choice; "auto" = the best this machine can run.
     pub local_tier_pref: LocalTierPref,
     pub model_urls: ModelUrls,
@@ -93,6 +95,7 @@ impl Default for Settings {
             mic: None,
             hook_dir: None,
             models_dir: None,
+            project_dir: None,
             local_tier_pref: LocalTierPref::Auto,
             model_urls: ModelUrls::default(),
             license: None,
@@ -250,6 +253,7 @@ mod tests {
         let d = Settings::default();
         assert_eq!(d.hook_dir, None);
         assert_eq!(d.models_dir, None);
+        assert_eq!(d.project_dir, None);
         assert_eq!(d.local_tier_pref, LocalTierPref::Auto);
         assert!(d.autostart, "autostart is on by default");
         assert_eq!(d.close_action, CloseAction::Ask);

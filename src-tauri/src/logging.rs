@@ -111,6 +111,10 @@ pub fn info(msg: &str) {
     log("INFO", msg);
 }
 
+pub fn debug(msg: &str) {
+    log("DEBUG", msg);
+}
+
 pub fn warn(msg: &str) {
     log("WARN", msg);
 }

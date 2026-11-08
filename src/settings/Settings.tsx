@@ -180,6 +180,14 @@ export default function Settings() {
           hint={`${t.modelsSpace(gb(view.models_required_bytes))} · ${sourceLabel}`}
           onChange={(v) => set("models_dir", v)}
         />
+        <FolderField
+          t={t}
+          label={t.projectDir}
+          value={draft.project_dir}
+          resolved={draft.project_dir || t.projectDirAuto}
+          hint={t.projectDirHelp}
+          onChange={(v) => set("project_dir", v)}
+        />
         {conflict && (
           <div className="license">
             <p className="bad pre-line">{t.modelsDirConflict}</p>

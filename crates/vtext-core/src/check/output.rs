@@ -240,6 +240,8 @@ pub struct StructOut {
     /// The structured version has code-like names the speaker never said, or lost ones they did say
     /// (`additions` / `drops` list them). The structured text is kept; the UI warns and offers clean.
     pub suspect: bool,
+    /// The deterministic false-start rewrite changed the clean text.
+    pub false_start: bool,
 }
 
 fn fallback_out(text: &str, why: Fallback) -> StructOut {
@@ -252,6 +254,7 @@ fn fallback_out(text: &str, why: Fallback) -> StructOut {
         additions: Vec::new(),
         drops: Vec::new(),
         suspect: false,
+        false_start: false,
     }
 }
 
@@ -310,6 +313,9 @@ pub fn postprocess_struct(text: &str, raw: &str, known: &[String], context: &Pro
     if !ratio_ok(text, &clean) {
         return fallback_out(text, Fallback::Ratio);
     }
+    // Deterministic guarantee on top of the prompt rule: small local models may
+    // ignore instructions about repeated starts.
+    let (clean, false_start) = crate::text::rules::collapse_false_starts(&clean);
     let mut template = template;
     let mut refs = refs;
     let short = clean.chars().filter(|c| !c.is_whitespace()).count() < SHORT_INPUT_CHARS;
@@ -329,7 +335,17 @@ pub fn postprocess_struct(text: &str, raw: &str, known: &[String], context: &Pro
     if template.is_empty() {
         template = "other".to_string();
     }
-    StructOut { clean, structured, template, refs, fallback: None, additions, drops, suspect: false }
+    StructOut {
+        clean,
+        structured,
+        template,
+        refs,
+        fallback: None,
+        additions,
+        drops,
+        suspect: false,
+        false_start,
+    }
 }
 
 /// One run of name characters (`A-Za-z0-9_.-/\`) in free text.

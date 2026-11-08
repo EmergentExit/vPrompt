@@ -112,17 +112,49 @@ pub struct AppContext {
     terminal: Arc<dyn TerminalReader + Send + Sync>,
     clock: Arc<dyn Clock>,
     vocab: VocabCache,
+    /// Settings' project folder (takes precedence over the session cwd).
+    project_dir: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    compute_vocab: Arc<dyn Fn(&Path) -> Vec<String> + Send + Sync>,
+    /// Last folder that produced vocab; used when the session cwd yields none.
+    last_project: Mutex<Option<PathBuf>>,
 }
 
 impl AppContext {
-    pub fn new(terminal: Arc<dyn TerminalReader + Send + Sync>, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(
+        terminal: Arc<dyn TerminalReader + Send + Sync>,
+        clock: Arc<dyn Clock>,
+        project_dir: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    ) -> Self {
+        Self::build(
+            default_events_path(),
+            default_codex_home(),
+            std::env::var_os("USERPROFILE").map(PathBuf::from),
+            terminal,
+            clock,
+            project_dir,
+            Arc::new(|dir| extract_project_vocab(dir, PROJECT_VOCAB_LIMIT)),
+        )
+    }
+
+    fn build(
+        events: Option<PathBuf>,
+        codex_home: PathBuf,
+        home: Option<PathBuf>,
+        terminal: Arc<dyn TerminalReader + Send + Sync>,
+        clock: Arc<dyn Clock>,
+        project_dir: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+        compute_vocab: Arc<dyn Fn(&Path) -> Vec<String> + Send + Sync>,
+    ) -> Self {
         Self {
-            events: default_events_path(),
-            codex_home: default_codex_home(),
-            home: std::env::var_os("USERPROFILE").map(PathBuf::from),
+            events,
+            codex_home,
+            home,
             terminal,
             clock,
             vocab: VocabCache::default(),
+            project_dir,
+            compute_vocab,
+            last_project: Mutex::new(None),
         }
     }
 }
@@ -156,13 +188,33 @@ impl ContextSource for AppContext {
     }
 
     fn project_vocab(&self, s: &SessionRef) -> Vec<String> {
-        match cwd_of(s).filter(|c| is_project_dir(c, self.home.as_deref())) {
-            Some(c) => {
-                let dir = c.clone();
-                self.vocab.get(&c, self.clock.now(), move || extract_project_vocab(&dir, PROJECT_VOCAB_LIMIT))
-            }
-            None => Vec::new(),
+        let mut order: Vec<PathBuf> = Vec::new();
+        // 1. The folder chosen in Settings always wins.
+        if let Some(c) = (self.project_dir)().filter(|p| p.is_dir()) {
+            order.push(c);
         }
+        // 2. The current session's cwd (when it is a real project folder).
+        if let Some(c) = cwd_of(s).filter(|c| is_project_dir(c, self.home.as_deref())) {
+            if !order.contains(&c) {
+                order.push(c);
+            }
+        }
+        // 3. The last project that produced vocab (session cwd is home/empty).
+        if let Some(last) = self.last_project.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if last.is_dir() && !order.contains(&last) {
+                order.push(last);
+            }
+        }
+        for dir in order {
+            let compute = self.compute_vocab.clone();
+            let d = dir.clone();
+            let v = self.vocab.get(&dir, self.clock.now(), move || compute(&d));
+            if !v.is_empty() {
+                *self.last_project.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+                return v;
+            }
+        }
+        Vec::new()
     }
 }
 
@@ -239,6 +291,95 @@ mod tests {
         let c2 = cache.clone();
         let _ = std::thread::spawn(move || c2.get(Path::new(r"E:\d"), t0, || panic!("walk failed"))).join();
         assert_eq!(cache.get(d, t0, counted(&calls, "d1", Duration::ZERO)), vec!["d1"]);
+    }
+
+    struct NoTerminal;
+    impl TerminalReader for NoTerminal {
+        fn foreground_terminal_text(&self, _max_lines: usize) -> Option<String> {
+            None
+        }
+    }
+    struct TestClock;
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+        fn wall(&self) -> SystemTime {
+            SystemTime::now()
+        }
+    }
+
+    fn sref(cwd: &Path) -> SessionRef {
+        SessionRef {
+            agent: "claude".into(),
+            session_id: "s1".into(),
+            transcript_path: String::new(),
+            cwd: cwd.to_string_lossy().into(),
+            last_user_ts: SystemTime::now(),
+            label: "project".into(),
+        }
+    }
+
+    fn test_ctx(
+        home: Option<PathBuf>,
+        project: Option<PathBuf>,
+        compute: Arc<dyn Fn(&Path) -> Vec<String> + Send + Sync>,
+    ) -> AppContext {
+        AppContext::build(
+            None,
+            PathBuf::new(),
+            home,
+            Arc::new(NoTerminal),
+            Arc::new(TestClock),
+            Arc::new(move || project.clone()),
+            compute,
+        )
+    }
+
+    #[test]
+    fn project_dir_setting_wins_over_the_session_cwd() {
+        let d = tempfile::tempdir().unwrap();
+        let configured = d.path().join("configured");
+        let session = d.path().join("session");
+        std::fs::create_dir_all(&configured).unwrap();
+        std::fs::create_dir_all(&session).unwrap();
+        let cfg = configured.clone();
+        let ctx = test_ctx(
+            None,
+            Some(configured.clone()),
+            Arc::new(move |dir| {
+                if dir == cfg { vec!["from_setting".into()] } else { vec!["from_session".into()] }
+            }),
+        );
+        assert_eq!(ctx.project_vocab(&sref(&session)), vec!["from_setting"]);
+    }
+
+    #[test]
+    fn last_project_is_kept_when_the_session_cwd_has_no_vocab() {
+        let d = tempfile::tempdir().unwrap();
+        let project = d.path().join("project");
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let p = project.clone();
+        let ctx = test_ctx(
+            Some(home.clone()),
+            None,
+            Arc::new(move |dir| if dir == p { vec!["bound".into()] } else { Vec::new() }),
+        );
+        // First utterance binds the project, then the session cwd is the home
+        // folder (no vocab): the last project keeps being used.
+        assert_eq!(ctx.project_vocab(&sref(&project)), vec!["bound"]);
+        assert_eq!(ctx.project_vocab(&sref(&home)), vec!["bound"]);
+    }
+
+    #[test]
+    fn empty_setting_without_a_previous_project_stays_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let ctx = test_ctx(Some(home.clone()), None, Arc::new(|_| Vec::new()));
+        assert!(ctx.project_vocab(&sref(&home)).is_empty());
     }
 
     #[test]
