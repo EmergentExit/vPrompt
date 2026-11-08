@@ -97,6 +97,9 @@ pub fn format_line(level: &str, msg: &str) -> String {
 pub fn log(level: &str, msg: &str) {
     let Some(path) = PATH.get() else { return };
     let line = format_line(level, msg);
+    // Debug builds keep a console copy (the release exe has no console).
+    #[cfg(debug_assertions)]
+    eprintln!("{line}");
     if append(path, &line).is_err() {
         if let Some(fallback) = FALLBACK.get() {
             let _ = append(fallback, &line);

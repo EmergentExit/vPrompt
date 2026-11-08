@@ -85,6 +85,8 @@ pub struct Clients {
     pub cloud: bool,
     /// Chars of each recent agent turn in the local prompt (see `Utterance::local_turn_chars`).
     pub local_turn_chars: usize,
+    /// "cloud" | "gpu" | "gpu_small" | "cpu": for the per-utterance log line.
+    pub tier: &'static str,
 }
 
 #[async_trait]
@@ -201,6 +203,15 @@ struct State {
     local_turn_chars: usize,
     /// An edit is being applied; copying must not use the stale result.
     edit_busy: bool,
+    /// False until onboarding finishes: global hotkey presses are ignored.
+    hotkey_enabled: bool,
+    /// The onboarding microphone test owns the recorder (no voice-input flow).
+    mic_test: bool,
+    /// Timestamps for the one-line utterance log (no text).
+    released_at: Option<Instant>,
+    transcript_at: Option<Instant>,
+    clean_at: Option<Instant>,
+    tier: &'static str,
 }
 
 /// Which overlay pane the user edited.
@@ -278,6 +289,12 @@ impl Controller {
                 cloud: false,
                 local_turn_chars: 0,
                 edit_busy: false,
+                hotkey_enabled: false,
+                mic_test: false,
+                released_at: None,
+                transcript_at: None,
+                clean_at: None,
+                tier: "unknown",
             }),
         })
     }
@@ -420,6 +437,15 @@ impl Controller {
         let _op = lock(&self.ops);
         let (seq, manual, target) = {
             let mut st = lock(&self.st);
+            // Inert during onboarding (and while the mic test owns the recorder).
+            if !st.hotkey_enabled {
+                crate::logging::info("hotkey: press ignored (onboarding not finished)");
+                return;
+            }
+            if st.mic_test {
+                crate::logging::info("hotkey: press ignored (microphone test running)");
+                return;
+            }
             if st.phase == Phase::Listening {
                 return; // key repeat
             }
@@ -431,7 +457,10 @@ impl Controller {
             st.pressed_at = self.d.clock.now();
             let fg = self.d.focus.foreground();
             let own = self.d.ui.owns_window(fg);
-            eprintln!("vtext: press (foreground {:?}, own window: {own}, return to {:?})", fg, if own { st.focus } else { fg });
+            crate::logging::info(&format!(
+                "press (foreground {fg:?}, own window: {own}, return to {:?})",
+                if own { st.focus } else { fg }
+            ));
             if own && st.focus != WindowHandle::default() {
                 // Pressed again while our overlay (or settings) is in front: keep
                 // the window the user came from, and read that one's terminal.
@@ -445,6 +474,9 @@ impl Controller {
             st.results = Results::default();
             st.audio = None;
             st.capture = None;
+            st.released_at = None;
+            st.transcript_at = None;
+            st.clean_at = None;
             (st.seq, st.manual.clone(), st.term_target)
         };
         self.d.ui.emit(UiEvent::Phase(Phase::Listening));
@@ -452,7 +484,7 @@ impl Controller {
         let rx = self.spawn_capture(seq, manual, target);
         lock(&self.st).capture = Some(rx);
         if let Err(e) = self.d.recorder.start() {
-            eprintln!("vtext: recorder start failed: {e}");
+            crate::logging::warn(&format!("recorder start failed: {e}"));
             let lang = self.d.backend.lang();
             self.d.ui.emit(UiEvent::Error { message: overlay::mic_unavailable(lang).into() });
             self.to_idle(seq);
@@ -471,6 +503,8 @@ impl Controller {
                 return;
             }
             st.phase = Phase::Processing;
+            st.released_at = Some(self.d.clock.now());
+            crate::logging::info("release");
             (st.seq, self.d.clock.now().saturating_duration_since(st.pressed_at))
         };
         let released = tokio::time::Instant::now();
@@ -478,7 +512,7 @@ impl Controller {
             Ok(c) if held >= MIN_HOLD => prepare(&c),
             Ok(_) => None,
             Err(e) => {
-                eprintln!("vtext: recorder stop failed: {e}");
+                crate::logging::warn(&format!("recorder stop failed: {e}"));
                 None
             }
         };
@@ -502,6 +536,10 @@ impl Controller {
 
     /// Called every ~50 ms: level meter while listening, auto-stop after MAX_HOLD.
     pub fn tick(self: &Arc<Self>) {
+        if lock(&self.st).mic_test {
+            self.d.ui.emit(UiEvent::Listening { level: self.d.recorder.level() });
+            return;
+        }
         let (seq, held) = {
             let st = lock(&self.st);
             if st.phase != Phase::Listening {
@@ -514,6 +552,51 @@ impl Controller {
             return;
         }
         self.emit_if(seq, UiEvent::Listening { level: self.d.recorder.level() });
+    }
+
+    /// Onboarding mic test: the recorder belongs to the test, not the hotkey
+    /// flow (no overlay, no ASR, no server warm-up). Level events only.
+    pub fn start_mic_test(&self) -> Result<(), String> {
+        let _op = lock(&self.ops);
+        {
+            let st = lock(&self.st);
+            if st.mic_test {
+                return Ok(());
+            }
+            if st.phase != Phase::Idle {
+                return Err("mic_test_busy".into());
+            }
+        }
+        if let Err(e) = self.d.recorder.start() {
+            crate::logging::warn(&format!("mic test start failed: {e}"));
+            return Err(overlay::mic_unavailable(self.d.backend.lang()).into());
+        }
+        lock(&self.st).mic_test = true;
+        Ok(())
+    }
+
+    /// Ends the onboarding mic test and releases the recorder.
+    pub fn stop_mic_test(&self) {
+        let _op = lock(&self.ops);
+        let active = {
+            let mut st = lock(&self.st);
+            let a = st.mic_test;
+            st.mic_test = false;
+            a
+        };
+        if active {
+            let _ = self.d.recorder.stop();
+            self.d.ui.emit(UiEvent::Listening { level: 0.0 });
+        }
+    }
+
+    /// Enables the global hotkey after onboarding; the mic test is stopped
+    /// first so only one owner can hold the recorder.
+    pub fn set_hotkey_enabled(&self, on: bool) {
+        if on {
+            self.stop_mic_test();
+        }
+        lock(&self.st).hotkey_enabled = on;
     }
 
     /// Copy the chosen version, restore focus, report, hide after 600 ms.
@@ -546,7 +629,7 @@ impl Controller {
             (st.seq, text, st.focus, st.lang, v)
         };
         if let Err(e) = self.d.clipboard.set_text(&text) {
-            eprintln!("vtext: {e}");
+            crate::logging::warn(&format!("clipboard: {e}"));
             let msg = overlay::copy_failed(lang);
             self.d.ui.emit(UiEvent::Error { message: msg.into() });
             return Err(msg.into());
@@ -719,6 +802,7 @@ impl Controller {
             st.context = context;
             st.cloud = clients.cloud;
             st.local_turn_chars = clients.local_turn_chars;
+            st.tier = clients.tier;
             st.transcript.clear();
         }
         let (tx, mut rx) = mpsc::channel(64);
@@ -741,12 +825,45 @@ impl Controller {
             return false;
         }
         match &ev {
-            PipelineEvent::CleanDone(t) => st.results.clean_done = Some(t.clone()),
-            PipelineEvent::Done(o) => st.results.done = Some(o.clone()),
-            PipelineEvent::Transcript(t) => st.transcript = t.clone(),
-            PipelineEvent::CleanPartial(_)
-            | PipelineEvent::StructuredPartial(_)
-            | PipelineEvent::Failed(_) => {}
+            PipelineEvent::CleanDone(t) => {
+                st.results.clean_done = Some(t.clone());
+                st.clean_at.get_or_insert_with(|| self.d.clock.now());
+            }
+            PipelineEvent::Done(o) => {
+                st.results.done = Some(o.clone());
+                let now = self.d.clock.now();
+                let asr_ms = match (st.transcript_at, st.released_at) {
+                    (Some(t), Some(r)) => t.saturating_duration_since(r).as_millis(),
+                    _ => 0,
+                };
+                let clean_ms = match (st.clean_at, st.transcript_at) {
+                    (Some(c), Some(t)) => c.saturating_duration_since(t).as_millis(),
+                    _ => 0,
+                };
+                let done_ms =
+                    st.released_at.map(|r| now.saturating_duration_since(r).as_millis()).unwrap_or(0);
+                // No transcript or clean text in the log: diagnostics only.
+                crate::logging::info(&format!(
+                    "utterance: mode={} tier={} asr_ms={asr_ms} clean_ms={clean_ms} done_ms={done_ms} fallback={} refs={} suspect={}",
+                    if st.cloud { "cloud" } else { "local" },
+                    st.tier,
+                    o.fallback.map(|f| f.as_str()).unwrap_or("none"),
+                    o.refs.len(),
+                    o.suspect
+                ));
+            }
+            PipelineEvent::Transcript(t) => {
+                st.transcript = t.clone();
+                st.transcript_at = Some(self.d.clock.now());
+            }
+            PipelineEvent::Failed(m) => {
+                crate::logging::warn(&format!(
+                    "utterance failed: mode={} tier={} error={m}",
+                    if st.cloud { "cloud" } else { "local" },
+                    st.tier
+                ));
+            }
+            PipelineEvent::CleanPartial(_) | PipelineEvent::StructuredPartial(_) => {}
         }
         self.d.ui.emit(UiEvent::Pipeline(ev));
         true
@@ -1065,6 +1182,7 @@ pub(crate) mod tests {
                 llm: self.llm.clone(),
                 cloud: false,
                 local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+                tier: "test",
             })
         }
     }
@@ -1155,6 +1273,8 @@ pub(crate) mod tests {
             },
             tokio::runtime::Handle::current(),
         );
+        // Tests model an onboarded user unless they turn it off explicitly.
+        c.set_hotkey_enabled(true);
         Rig { c, clock, rec, ctx, ui, backend, clip, focus }
     }
 
@@ -1198,6 +1318,50 @@ pub(crate) mod tests {
         assert_eq!(r.backend.asr.calls.load(Ordering::SeqCst), 0);
         assert!(!r.ui.names().contains(&"phase:processing".to_string()), "{:?}", r.ui.names());
         assert_eq!(r.c.phase(), Phase::Idle);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hotkey_is_inert_until_onboarding_finishes() {
+        let r = rig();
+        r.c.set_hotkey_enabled(false);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 0, "no recording during onboarding");
+        assert!(r.ui.shows.lock().unwrap().is_empty(), "no overlay during onboarding");
+        assert!(!r.ui.names().contains(&"phase:listening".to_string()), "{:?}", r.ui.names());
+
+        // Finish: enabled immediately (no restart), normal flow follows.
+        r.c.set_hotkey_enabled(true);
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        assert!(!r.ui.shows.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mic_test_owns_the_recorder_and_blocks_the_hotkey() {
+        let r = rig();
+        r.c.start_mic_test().unwrap();
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        r.c.tick();
+        assert!(r.ui.names().contains(&"listening".to_string()), "{:?}", r.ui.names());
+
+        // A hotkey press while the test owns the recorder does nothing.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        assert!(r.ui.shows.lock().unwrap().is_empty());
+        r.c.stop_mic_test();
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 1);
+
+        // Enabling the hotkey releases any active mic test first.
+        r.c.start_mic_test().unwrap();
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 2);
+        r.c.set_hotkey_enabled(true);
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 2, "recorder released");
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test(flavor = "multi_thread")]

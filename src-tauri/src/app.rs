@@ -332,16 +332,14 @@ async fn save_settings_inner(
         }
     }
 
-    {
-        // Register (also retried when the earlier registration failed), then save;
-        // a failed save restores the previous registration.
+    let old_exe = hookbin::exe_in(&old_hook_dir);
+    let new_exe = hookbin::exe_in(&new_hook_dir);
+    if new.onboarded || old.onboarded {
         let mut active = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
         let reg = hotkey::PluginRegistrar(&app);
         let save_path = state.settings_path.clone();
         let old_for_rollback = old.clone();
         let new_for_save = new.clone();
-        let old_exe = hookbin::exe_in(&old_hook_dir);
-        let new_exe = hookbin::exe_in(&new_hook_dir);
         let res = hotkey::apply(&reg, active.as_deref(), &new_for_save.hotkey, || {
             new_for_save.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
             if hook_dir_changed {
@@ -379,7 +377,29 @@ async fn save_settings_inner(
                 return Err(e);
             }
         }
+    } else {
+        // Still onboarding: persist without registering/listening for the
+        // global hotkey. Finish goes through the branch above.
+        let save_path = state.settings_path.clone();
+        new.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
+        if hook_dir_changed {
+            match vtext_core::hook_install::reregister_hooks(
+                &claude_settings_path(),
+                &old_exe,
+                &new_exe,
+            ) {
+                Ok(true) => crate::logging::info("hook: re-registered after hook folder change"),
+                Ok(false) => {}
+                Err(e) => {
+                    let _ = old.save_to(&save_path);
+                    return Err(format!("hook_reregister_failed: {e}"));
+                }
+            }
+        }
+        crate::logging::info("hotkey: registration deferred until onboarding finishes");
     }
+    // The global hotkey is inert until onboarding is done; Finish enables it.
+    state.controller.set_hotkey_enabled(new.onboarded);
     if new.mic != old.mic {
         state.recorder.set_device(new.mic.clone());
     }
@@ -629,6 +649,18 @@ pub async fn cancel(state: tauri::State<'_, AppState>) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string());
     logged("cancel", r)
+}
+
+/// Onboarding mic test: owns the recorder; no overlay / ASR / server start.
+#[tauri::command]
+pub fn start_mic_test(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    logged("start_mic_test", state.controller.start_mic_test())
+}
+
+#[tauri::command]
+pub fn stop_mic_test(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.controller.stop_mic_test();
+    Ok(())
 }
 
 /// Confirms an overlay pane edit; the other pane is synced (or regenerated).
@@ -920,6 +952,9 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
         tauri::async_runtime::handle().inner().clone(),
     );
     let hotkey_tx = hotkey::spawn_worker(controller.clone());
+    // The hotkey is inert during onboarding (setup registers it only then too).
+    let onboarded = settings.read().unwrap_or_else(|e| e.into_inner()).onboarded;
+    controller.set_hotkey_enabled(onboarded);
     Ok((
         AppState {
             settings,
@@ -1004,28 +1039,34 @@ pub fn setup<R: Runtime>(
         }
     }
 
-    let reg = hotkey::PluginRegistrar(&handle);
     let mut show_settings = !snapshot.onboarded && !hidden;
-    match hotkey::Registrar::register(&reg, &snapshot.hotkey) {
-        Ok(()) => {
-            *app.state::<AppState>().hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.hotkey.clone());
-            eprintln!("vtext: hotkey {} registered", snapshot.hotkey);
-        }
-        Err(e) => {
-            // Not silent: the reason goes to the settings window (shown now,
-            // also via get_settings.hotkey_error), the tray tooltip and an event.
-            eprintln!("vtext: hotkey {}: {e}", snapshot.hotkey);
-            let msg = hotkey::unavailable_message(lang, &snapshot.hotkey);
-            *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
-            if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
-                let _ = t.set_tooltip(Some(format!("vText: {msg}")));
+    if !snapshot.onboarded {
+        // Onboarding owns the microphone and the UI; the global hotkey is not
+        // registered (and Controller ignores presses) until Finish.
+        crate::logging::info("hotkey: not registered until onboarding finishes");
+    } else {
+        let reg = hotkey::PluginRegistrar(&handle);
+        match hotkey::Registrar::register(&reg, &snapshot.hotkey) {
+            Ok(()) => {
+                *app.state::<AppState>().hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.hotkey.clone());
+                crate::logging::info(&format!("hotkey {} registered", snapshot.hotkey));
             }
-            let st = app.state::<AppState>();
-            st.ui.emit(UiEvent::Status { key: "hotkey_unavailable".into(), message: msg.clone() });
-            st.ui.emit(UiEvent::Error { message: msg });
-            // A hotkey problem must be visible on a real launch, but an
-            // autostart launch stays hidden (the tray tooltip still reports it).
-            show_settings |= !hidden;
+            Err(e) => {
+                // Not silent: the reason goes to the settings window (shown now,
+                // also via get_settings.hotkey_error), the tray tooltip and an event.
+                crate::logging::warn(&format!("hotkey {}: {e}", snapshot.hotkey));
+                let msg = hotkey::unavailable_message(lang, &snapshot.hotkey);
+                *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+                if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
+                    let _ = t.set_tooltip(Some(format!("vText: {msg}")));
+                }
+                let st = app.state::<AppState>();
+                st.ui.emit(UiEvent::Status { key: "hotkey_unavailable".into(), message: msg.clone() });
+                st.ui.emit(UiEvent::Error { message: msg });
+                // A hotkey problem must be visible on a real launch, but an
+                // autostart launch stays hidden (the tray tooltip still reports it).
+                show_settings |= !hidden;
+            }
         }
     }
 

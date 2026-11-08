@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, errText, useEvent } from "../ipc";
 import type { LocalTierPref, Mode, SettingsView } from "../ipc";
 import { tr } from "../i18n";
@@ -33,6 +33,20 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   useEvent("phase", ({ phase }) => {
     if (phase !== "listening") setLevel(0);
   });
+
+  // The mic test owns the recorder while its step is shown; the global hotkey
+  // is inert during onboarding, so the hotkey path cannot run at the same time.
+  useEffect(() => {
+    if (step !== 2) return;
+    let cancelled = false;
+    api.startMicTest().catch((e) => {
+      if (!cancelled) setErr(errText(e));
+    });
+    return () => {
+      cancelled = true;
+      api.stopMicTest().catch(() => {});
+    };
+  }, [step]);
 
   // Persist the chosen hotkey/mode/folder (and optionally onboarded) in one call.
   const persist = async (

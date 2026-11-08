@@ -303,7 +303,7 @@ pub async fn run_downloads(plan: Vec<PlannedDownload>, ui: Arc<dyn Ui>) -> Resul
         if let Err(e) = download(&p.url, &p.dest, None, progress).await {
             // URLs and source paths can name model files: keep them in the log,
             // show only a functional code in the UI.
-            eprintln!("vtext: download {key} failed: {e}");
+            crate::logging::warn(&format!("download {key} failed: {e}"));
             return Err("download_failed".into());
         }
     }
@@ -510,7 +510,7 @@ impl LocalRuntime {
         drop(g);
         if let Some((why, dead)) = died {
             drop(dead); // kills the survivor
-            eprintln!("vtext: local server died: {why}");
+            crate::logging::warn(&format!("local server died: {why}"));
             let message = format!("{}: {why}", overlay::local_died(lang));
             ui.emit(UiEvent::Status { key: "local_failed".into(), message });
         }
@@ -545,11 +545,14 @@ impl LocalRuntime {
                 drop(g);
                 match &out {
                     Ok(_) => {
-                        eprintln!("vtext: local servers ready in {:.1}s ({tier:?})", t.elapsed().as_secs_f32());
+                        crate::logging::info(&format!(
+                            "local servers ready in {:.1}s ({tier:?})",
+                            t.elapsed().as_secs_f32()
+                        ));
                         ui.emit(UiEvent::Status { key: "local_ready".into(), message: String::new() });
                     }
                     Err(e) => {
-                        eprintln!("vtext: local servers failed: {e}");
+                        crate::logging::warn(&format!("local servers failed: {e}"));
                         ui.emit(UiEvent::Status { key: "local_failed".into(), message: e.clone() });
                     }
                 }
@@ -608,16 +611,23 @@ impl Backend for AppBackend {
                     llm: Arc::new(OpenAiChat::new(&self.openai_base, key, CLOUD_LLM_MODEL, CLOUD_REASONING)),
                     cloud: true,
                     local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+                    tier: "cloud",
                 })
             }
             Mode::Local => {
                 let u = self.local.ensure(urls, ui, lang).await?;
-                let local_turn_chars = crate::local::hardware::context_turn_chars(self.local.tier());
+                let tier = self.local.tier();
+                let local_turn_chars = crate::local::hardware::context_turn_chars(tier);
                 Ok(Clients {
                     asr: Arc::new(LlamaAsr::new(u.asr)),
                     llm: Arc::new(LlamaChat::new(u.llm)),
                     cloud: false,
                     local_turn_chars,
+                    tier: match tier {
+                        Tier::Gpu => "gpu",
+                        Tier::GpuSmall => "gpu_small",
+                        Tier::Cpu => "cpu",
+                    },
                 })
             }
         }

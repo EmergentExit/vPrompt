@@ -5,7 +5,9 @@ use serde_json::Value;
 use vtext_core::PromptContext;
 use vtext_core::prompt::lang::{Lang, resolve_output_lang, try_resolve_output_lang};
 use vtext_core::prompt::schema::struct_schema;
-use vtext_core::prompt::struct_prompt::{ChatMessage, PROMPT_VERSION, build_struct_messages};
+use vtext_core::prompt::struct_prompt::{
+    ChatMessage, PROMPT_VERSION, build_struct_messages, build_struct_messages_with,
+};
 
 fn strs(v: &Value) -> Vec<String> {
     v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
@@ -118,7 +120,43 @@ fn golden_lang() {
 
 #[test]
 fn prompt_version() {
-    assert_eq!(PROMPT_VERSION, "d3");
+    assert_eq!(PROMPT_VERSION, "d4");
+}
+
+/// The conservative false-start rule is local-only: the shared base prompt
+/// (and its asr-bench goldens) stay byte-identical.
+#[test]
+fn local_prompt_has_the_false_start_rule() {
+    let ctx = PromptContext { agent_recent: "some context".into(), ..Default::default() };
+    let system = |lang: Lang, strict: bool| {
+        build_struct_messages_with("跑完改完跑一下测试", &[], lang, Some(&ctx), strict)[0]
+            .content
+            .clone()
+    };
+    let zh = [
+        "跑完、改完跑一下测试",
+        "改完跑一下测试",
+        "就是说、我的意思是",
+        "把它、你看一下把它改掉",
+        "先跑测试，再跑测试",
+    ];
+    let en = ["I mean, let's— let's just fix it", "run the tests, then run the tests"];
+    for s in zh {
+        assert!(system(Lang::Zh, true).contains(s), "local zh prompt misses {s}");
+        assert!(!system(Lang::Zh, false).contains(s), "cloud zh prompt must not change");
+    }
+    for s in en {
+        assert!(system(Lang::En, true).contains(s), "local en prompt misses {s}");
+        assert!(!system(Lang::En, false).contains(s), "cloud en prompt must not change");
+    }
+}
+
+#[test]
+fn local_prompt_rule_applies_without_context() {
+    let sys = build_struct_messages_with("跑完改完跑一下测试", &[], Lang::Zh, None, true)[0]
+        .content
+        .clone();
+    assert!(sys.contains("改完跑一下测试"), "the rule applies with no context block");
 }
 
 fn check_strict(obj: &Value, path: &str) {

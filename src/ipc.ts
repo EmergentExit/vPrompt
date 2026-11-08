@@ -146,6 +146,8 @@ export const api = {
   choose: (version: "structured" | "clean" | "preferred") => invoke<null>("choose", { version }),
   applyEdit: (pane: "clean" | "structured", text: string) =>
     invoke<EditResult>("apply_edit", { pane, text }),
+  startMicTest: () => invoke<null>("start_mic_test"),
+  stopMicTest: () => invoke<null>("stop_mic_test"),
   cancel: () => invoke<null>("cancel"),
   localStatus: () => invoke<LocalStatus>("local_status"),
   startDownload: (acceptLicense: boolean) => invoke<null>("start_download", { acceptLicense }),

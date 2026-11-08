@@ -5,8 +5,8 @@ use crate::PromptContext;
 
 /// Bump on every prompt change (part of the cache key). d1 = s4 + context block;
 /// d2 = plus the strict context rule for local models; d3 = refs only requested
-/// when the transcript has a deictic cue.
-pub const PROMPT_VERSION: &str = "d3";
+/// when the transcript has a deictic cue; d4 = local false-start rule.
+pub const PROMPT_VERSION: &str = "d4";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -33,6 +33,10 @@ const CONTEXT_NOREFS_EN: &str = include_str!("s4/context_norefs_en.md");
 /// Extra context rule for small local models, which copy context names into the task body.
 const CONTEXT_LOCAL_ZH: &str = include_str!("s4/context_local_zh.md");
 const CONTEXT_LOCAL_EN: &str = include_str!("s4/context_local_en.md");
+/// Local-only clean rule: conservative false-start removal. Kept out of the
+/// shared s4 base so the asr-bench prompt goldens stay byte-identical.
+const LOCAL_CLEAN_ZH: &str = include_str!("s4/local_clean_zh.md");
+const LOCAL_CLEAN_EN: &str = include_str!("s4/local_clean_en.md");
 
 struct Example {
     src: &'static str,
@@ -142,6 +146,15 @@ pub fn build_struct_messages_with(
                 Lang::En => CONTEXT_LOCAL_EN,
             });
         }
+    }
+    // Local models produce more false starts; the rule applies with or without
+    // a context block and never touches the shared base goldens.
+    if strict_context {
+        sys.push_str("\n\n");
+        sys.push_str(match lang {
+            Lang::Zh => LOCAL_CLEAN_ZH,
+            Lang::En => LOCAL_CLEAN_EN,
+        });
     }
     let mut msgs = vec![ChatMessage::new("system", sys)];
     for ex in &EXAMPLES {
