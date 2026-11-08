@@ -59,6 +59,8 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 }
 .ov-edit-actions { flex: none; display: flex; gap: 6px; margin-top: 4px; }
 .ov-edit-actions button { padding: 2px 8px; font-size: 11px; }
+.ov-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ov-copy { flex: none; padding: 1px 8px; font-size: 11px; }
 .url-row { display: flex; flex-direction: column; margin: 8px 0; }
 .url-row input { width: 100%; }
 details { margin: 12px 0; }

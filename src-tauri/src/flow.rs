@@ -1365,6 +1365,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn pane_copy_matches_shortcuts_and_refs_rules() {
+        // No name from the structured body is said, so the result is suspect;
+        // the explicit pane copy must still copy that pane.
+        let text = "还是那个报错：登录页面提交按钮点了没反应，帮我看看这个文件为什么没反应";
+        let reply = serde_json::json!({
+            "clean": text,
+            "structured": "## 任务\n修复 LoginForm.vue 的提交问题\n\n## 具体要求\n- 提交按钮可用",
+            "template": "bug",
+            "refs": [{"source": "terminal", "text": "npm ERR! code E404"}],
+        })
+        .to_string();
+        let mut ctx = FakeCtx::plain(vec![session("s1", "a")]);
+        ctx.terminal = "npm ERR! code E404".into();
+        let r = rig_full(Arc::new(ctx), FakeAsr::new(text, false), Arc::new(FixedChat(reply)));
+        hold(&r, Duration::from_millis(1200)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.last_result().unwrap();
+        assert!(out.suspect, "LoginForm.vue is an unsaid name");
+        assert_eq!(out.refs.len(), 1);
+
+        // Clean button: exactly the clean text, never refs.
+        r.c.choose(Version::Clean).unwrap();
+        let clean_copy = r.clip.text.lock().unwrap().clone().unwrap();
+        assert_eq!(clean_copy, out.clean);
+        assert!(!clean_copy.contains("上下文") && !clean_copy.contains("Referenced context"));
+        assert!(!clean_copy.contains("E404"));
+
+        // Structured button: structured text plus its refs, even when suspect.
+        r.c.choose(Version::Structured).unwrap();
+        let struct_copy = r.clip.text.lock().unwrap().clone().unwrap();
+        assert!(struct_copy.contains(&out.structured), "{struct_copy}");
+        assert!(struct_copy.contains("E404"), "{struct_copy}");
+        assert!(
+            struct_copy.contains("## 上下文") || struct_copy.contains("## Referenced context"),
+            "{struct_copy}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn silent_audio_is_ignored() {
         let r = rig();
         *r.rec.samples.lock().unwrap() = vec![0.0; 32_000];

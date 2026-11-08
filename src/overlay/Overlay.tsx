@@ -215,11 +215,33 @@ export default function Overlay() {
     const isEditing = editing === which;
     const text = which === "clean" ? clean : structured;
     const title = which === "clean" ? t.cleanTitle : t.structuredTitle;
+    const hasText = text.trim().length > 0;
+    // Explicit pane copy: clean never adds refs, structured always does.
+    const copyEnabled = !updating && !isEditing && (which === "structured" ? !!out : !!out || cleanDone);
     return (
       <div className={"ov-col" + (which === "clean" ? (canClean ? "" : " waiting") : canStructured ? "" : " waiting")}>
-        <div className="ov-title" onClick={() => startEdit(which)}>
-          {title} {which === "clean" && <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>}
-          {which === "structured" && !suspect && <kbd>Enter</kbd>}
+        <div className="ov-pane-head">
+          <div className="ov-title" onClick={() => startEdit(which)}>
+            {title} {which === "clean" && <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>}
+            {which === "structured" && !suspect && <kbd>Enter</kbd>}
+          </div>
+          {hasText && (
+            <button
+              className="ov-copy"
+              disabled={!copyEnabled}
+              title={t.copy}
+              onClick={(e) => {
+                e.stopPropagation();
+                choose(which);
+              }}
+              onKeyDown={(e) => {
+                // The window Enter handler must not copy again.
+                if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+              }}
+            >
+              {copied === which ? t.copied : t.copy}
+            </button>
+          )}
         </div>
         {isEditing ? (
           <>
