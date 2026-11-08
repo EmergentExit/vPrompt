@@ -65,6 +65,7 @@ pub struct LlamaServer {
     child: Child,
     port: u16,
     log_path: PathBuf,
+    pid: u32,
 }
 
 fn health_ok(port: u16) -> bool {
@@ -179,7 +180,13 @@ impl LlamaServer {
             eprintln!("vtext: llama-server not tied to the app: {e}");
         }
         // From here on, Drop kills the child on any early return.
-        let mut server = LlamaServer { child, port, log_path };
+        let pid = child.id();
+        crate::logging::info(&format!(
+            "llama-server start exe={} pid={pid} port={port} log={}",
+            exe.display(),
+            log_path.display()
+        ));
+        let mut server = LlamaServer { child, port, log_path, pid };
         let start = Instant::now();
         loop {
             if let Some(st) = server.child.try_wait().map_err(|e| e.to_string())? {
@@ -252,6 +259,7 @@ impl LlamaServer {
     /// Simulates a crash (tests only).
     #[cfg(test)]
     pub fn kill_for_test(&mut self) {
+        crate::logging::info(&format!("llama-server kill pid={} reason=test", self.pid));
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -259,6 +267,10 @@ impl LlamaServer {
 
 impl Drop for LlamaServer {
     fn drop(&mut self) {
+        crate::logging::info(&format!(
+            "llama-server stop pid={} reason=app stop/kill",
+            self.pid
+        ));
         let _ = self.child.kill();
         let _ = self.child.wait();
         // The log is kept (pruned to the newest KEEP_LOGS at the next start) for crash diagnosis.

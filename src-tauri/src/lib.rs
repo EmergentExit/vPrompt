@@ -8,6 +8,7 @@ mod flow_it;
 mod hookbin;
 mod hotkey;
 mod local;
+mod logging;
 mod overlay;
 mod platform;
 mod recorder;
@@ -18,6 +19,8 @@ mod tray;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    logging::init_default();
+    logging::install_panic_hook();
     tauri::Builder::default()
         // Must be the first plugin: a second launch exits quietly and asks the
         // running instance to show its Settings window.
@@ -48,6 +51,7 @@ pub fn run() {
             app::start_download,
             app::r2t2_license,
             app::pick_folder,
+            app::open_log_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,6 +1,6 @@
 //! App state, the Tauri UI sink, Tauri commands and startup wiring.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -93,6 +93,31 @@ fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Logs a failing Tauri command (no secrets: callers pass messages only).
+fn logged<T>(cmd: &str, r: Result<T, String>) -> Result<T, String> {
+    if let Err(e) = &r {
+        crate::logging::warn(&format!("command {cmd}: {e}"));
+    }
+    r
+}
+
+/// Opens the folder holding the lifecycle log (support).
+#[tauri::command]
+pub fn open_log_folder(app: AppHandle) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = crate::logging::default_log_path();
+    let dir = file.parent().map(Path::to_path_buf).unwrap_or_else(|| file.clone());
+    let r = std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("log_dir_failed: {e}"))
+        .and_then(|_| {
+            app.opener()
+                .open_path(dir.display().to_string(), None::<String>)
+                .map_err(|e| format!("open_log_folder_failed: {e}"))
+        })
+        .map(|_| dir.display().to_string());
+    logged("open_log_folder", r)
+}
+
 // ---- settings ----
 
 #[derive(Serialize)]
@@ -177,6 +202,16 @@ fn normalize_optional(v: Option<String>) -> Option<String> {
 /// models), `"keep_old"` or `"redownload"`.
 #[tauri::command]
 pub async fn save_settings(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    settings: Settings,
+    models_dir_action: Option<String>,
+) -> Result<SettingsView, String> {
+    let r = save_settings_inner(app, state, settings, models_dir_action).await;
+    logged("save_settings", r)
+}
+
+async fn save_settings_inner(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     settings: Settings,
@@ -314,6 +349,11 @@ pub async fn save_settings(
 
 #[tauri::command]
 pub async fn set_api_key(state: tauri::State<'_, AppState>, key: String) -> Result<(), String> {
+    let r = set_api_key_inner(&state, key).await;
+    logged("set_api_key", r)
+}
+
+async fn set_api_key_inner(state: &tauri::State<'_, AppState>, key: String) -> Result<(), String> {
     let key = key.trim().to_string();
     if key.is_empty() {
         return Err("empty_key".into());
@@ -329,8 +369,10 @@ pub async fn set_api_key(state: tauri::State<'_, AppState>, key: String) -> Resu
 #[tauri::command]
 pub async fn has_api_key(state: tauri::State<'_, AppState>) -> Result<bool, String> {
     let creds = state.creds.clone();
-    let k = tauri::async_runtime::spawn_blocking(move || creds.get()).await.map_err(|e| e.to_string())?;
-    Ok(matches!(k, Ok(Some(k)) if !k.trim().is_empty()))
+    let r = tauri::async_runtime::spawn_blocking(move || creds.get())
+        .await
+        .map_err(|e| e.to_string());
+    logged("has_api_key", r.map(|k| matches!(k, Ok(Some(k)) if !k.trim().is_empty())))
 }
 
 // ---- Claude Code hooks ----
@@ -394,13 +436,15 @@ fn do_install_hooks(state: &AppState) -> Result<HooksStatus, String> {
 
 #[tauri::command]
 pub fn install_claude_hooks(state: tauri::State<'_, AppState>) -> Result<HooksStatus, String> {
-    do_install_hooks(&state)
+    logged("install_claude_hooks", do_install_hooks(&state))
 }
 
 #[tauri::command]
 pub fn uninstall_claude_hooks(state: tauri::State<'_, AppState>) -> Result<HooksStatus, String> {
-    uninstall_hooks(&claude_settings_path()).map_err(|e| format!("uninstall_failed: {e}"))?;
-    Ok(hooks_status(&state.snapshot()))
+    let r = uninstall_hooks(&claude_settings_path())
+        .map_err(|e| format!("uninstall_failed: {e}"))
+        .map(|_| hooks_status(&state.snapshot()));
+    logged("uninstall_claude_hooks", r)
 }
 
 #[tauri::command]
@@ -427,6 +471,15 @@ pub fn install_hooks_from_tray<R: Runtime>(app: &AppHandle<R>) {
 /// Picks a folder with the native dialog; None when cancelled.
 #[tauri::command]
 pub async fn pick_folder(
+    app: AppHandle,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let r = pick_folder_inner(app, title, default_path).await;
+    logged("pick_folder", r)
+}
+
+async fn pick_folder_inner(
     app: AppHandle,
     title: Option<String>,
     default_path: Option<String>,
@@ -464,7 +517,7 @@ pub struct SessionView {
 pub async fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<SessionView>, String> {
     let c = state.controller.clone();
     let (list, current) = tauri::async_runtime::spawn_blocking(move || c.sessions()).await.map_err(|e| e.to_string())?;
-    Ok(list
+    let r = Ok(list
         .into_iter()
         .map(|s| SessionView {
             current: current.as_deref() == Some(s.session_id.as_str()),
@@ -474,26 +527,43 @@ pub async fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<Sess
             label: s.label,
             cwd: s.cwd,
         })
-        .collect())
+        .collect());
+    logged("list_sessions", r)
 }
 
 #[tauri::command]
 pub async fn pick_session(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     let c = state.controller.clone();
-    tauri::async_runtime::spawn_blocking(move || c.pick_session(&id)).await.map_err(|e| e.to_string())?
+    let r = tauri::async_runtime::spawn_blocking(move || c.pick_session(&id))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|x| x);
+    logged("pick_session", r)
 }
 
 #[tauri::command]
 pub async fn choose(state: tauri::State<'_, AppState>, version: String) -> Result<(), String> {
-    let v = Version::parse(&version).ok_or_else(|| format!("unknown version {version:?}"))?;
-    let c = state.controller.clone();
-    tauri::async_runtime::spawn_blocking(move || c.choose(v)).await.map_err(|e| e.to_string())?
+    let v = Version::parse(&version).ok_or_else(|| format!("unknown version {version:?}"));
+    let r = match v {
+        Ok(v) => {
+            let c = state.controller.clone();
+            tauri::async_runtime::spawn_blocking(move || c.choose(v))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|x| x)
+        }
+        Err(e) => Err(e),
+    };
+    logged("choose", r)
 }
 
 #[tauri::command]
 pub async fn cancel(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let c = state.controller.clone();
-    tauri::async_runtime::spawn_blocking(move || c.cancel()).await.map_err(|e| e.to_string())
+    let r = tauri::async_runtime::spawn_blocking(move || c.cancel())
+        .await
+        .map_err(|e| e.to_string());
+    logged("cancel", r)
 }
 
 // ---- local mode ----
@@ -525,7 +595,7 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
     let s = state.snapshot();
     let local = state.local.clone();
     let downloading = state.downloading.load(Ordering::SeqCst);
-    tauri::async_runtime::spawn_blocking(move || {
+    let r = tauri::async_runtime::spawn_blocking(move || {
         let tier = local.tier();
         let (models_dir, source) = resolved_models(&s);
         let resolved = resolve_model_set(tier, &s.model_urls, &models_dir);
@@ -549,7 +619,8 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
         }
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    logged("local_status", r)
 }
 
 /// Full R2T2 license text (notice + zh + en), shown before the download.
@@ -563,6 +634,14 @@ pub fn r2t2_license() -> &'static str {
 /// without a recorded acceptance of the current text the R2T2 files are refused.
 #[tauri::command]
 pub async fn start_download(state: tauri::State<'_, AppState>, accept_license: Option<bool>) -> Result<(), String> {
+    let r = start_download_inner(&state, accept_license).await;
+    logged("start_download", r)
+}
+
+async fn start_download_inner(
+    state: &tauri::State<'_, AppState>,
+    accept_license: Option<bool>,
+) -> Result<(), String> {
     if state.downloading.swap(true, Ordering::SeqCst) {
         return Err("already_downloading".into());
     }
@@ -607,11 +686,18 @@ async fn prepare_download(
 
 // ---- lifecycle ----
 
-pub fn quit<R: Runtime>(app: &AppHandle<R>) {
+pub fn quit_with_reason<R: Runtime>(app: &AppHandle<R>, reason: &str) {
+    crate::logging::info(reason);
     if let Some(st) = app.try_state::<AppState>() {
         st.local.stop();
     }
+    // The process is about to end: make sure the last lines are on disk.
+    crate::logging::flush();
     app.exit(0);
+}
+
+pub fn quit<R: Runtime>(app: &AppHandle<R>) {
+    quit_with_reason(app, crate::logging::reason::TRAY_QUIT);
 }
 
 /// Persists a "remember my choice" close action without touching other fields.
@@ -635,16 +721,28 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
     w.on_window_event(move |e| {
         let WindowEvent::CloseRequested { api, .. } = e else { return };
         api.prevent_close();
+        let label = win.label().to_string();
         let Some(st) = app.try_state::<AppState>() else {
+            crate::logging::info(&format!("{} window={label}", crate::logging::reason::WINDOW_HIDE));
             let _ = win.hide();
             return;
         };
         match st.snapshot().close_action {
             CloseAction::Hide => {
+                crate::logging::info(&format!(
+                    "{} window={label}",
+                    crate::logging::reason::WINDOW_HIDE
+                ));
                 let _ = win.hide();
             }
-            CloseAction::Quit => quit(&app),
-            CloseAction::Ask => {
+            // A legacy remembered "quit" still asks: only an explicit Quit
+            // click may terminate the app.
+            CloseAction::Ask | CloseAction::Quit => {
+                crate::logging::info(&format!(
+                    "{} window={label} stored={:?}",
+                    crate::logging::reason::WINDOW_CLOSE_ASK,
+                    st.snapshot().close_action
+                ));
                 #[cfg(windows)]
                 let answer = crate::platform::windows::dialog::ask_close(
                     win.hwnd().ok().map(|h| h.0 as isize),
@@ -654,21 +752,34 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
                 let answer: Option<(crate::settings::CloseChoice, bool)> = None;
                 match answer {
                     Some((choice, remember)) => {
-                        if remember {
-                            let action = match choice {
-                                crate::settings::CloseChoice::Quit => CloseAction::Quit,
-                                crate::settings::CloseChoice::Hide => CloseAction::Hide,
-                            };
+                        if let Some(action) = CloseAction::remembered(choice, remember) {
                             remember_close_action(&app, action);
+                            crate::logging::info(&format!(
+                                "remembered close action {action:?} from window={label}"
+                            ));
+                        } else if remember {
+                            crate::logging::info(&format!(
+                                "quit choice not remembered (window close must ask) window={label}"
+                            ));
                         }
                         match choice {
-                            crate::settings::CloseChoice::Quit => quit(&app),
+                            crate::settings::CloseChoice::Quit => quit_with_reason(
+                                &app,
+                                crate::logging::reason::CLOSE_DIALOG_QUIT,
+                            ),
                             crate::settings::CloseChoice::Hide => {
+                                crate::logging::info(&format!(
+                                    "{} window={label}",
+                                    crate::logging::reason::WINDOW_HIDE
+                                ));
                                 let _ = win.hide();
                             }
                         }
                     }
                     None => {
+                        crate::logging::info(&format!(
+                            "dialog cancelled, hiding window={label}"
+                        ));
                         let _ = win.hide();
                     }
                 }
@@ -681,7 +792,18 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let settings_path = default_settings_path().ok_or("APPDATA is not set")?;
     let settings = Settings::load_from(&settings_path);
-    let hidden = start_hidden(&std::env::args().collect::<Vec<_>>());
+    let argv: Vec<String> = std::env::args().collect();
+    let hidden = start_hidden(&argv);
+    crate::logging::info(&crate::logging::start_line(
+        &argv,
+        match settings.mode {
+            Mode::Cloud => "cloud",
+            Mode::Local => "local",
+        },
+        &settings.hotkey,
+        hidden,
+        settings.autostart,
+    ));
 
     let p = crate::platform::default_platform();
     let creds: Arc<dyn Credentials + Send + Sync> = Arc::from(p.credentials);
@@ -793,12 +915,22 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 pub fn on_run_event<R: Runtime>(app: &AppHandle<R>, ev: RunEvent) {
     match ev {
-        // Closing windows must not quit the tray app; only Quit (explicit code) does.
-        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+        RunEvent::ExitRequested { code, api, .. } => {
+            crate::logging::info(&format!(
+                "{} code={code:?}",
+                crate::logging::reason::EXIT_REQUESTED
+            ));
+            // Closing windows must not quit the tray app; only Quit (explicit code) does.
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
         RunEvent::Exit => {
+            crate::logging::info(crate::logging::reason::PROCESS_EXIT);
             if let Some(st) = app.try_state::<AppState>() {
                 st.local.stop();
             }
+            crate::logging::flush();
         }
         _ => {}
     }

@@ -159,15 +159,7 @@ export default function Settings() {
       </section>
 
       <section>
-        <label>{t.dirs}</label>
-        <FolderField
-          t={t}
-          label={t.hookDir}
-          value={draft.hook_dir}
-          resolved={view.hook_dir_resolved}
-          hint={t.hookDirHelp}
-          onChange={(v) => set("hook_dir", v)}
-        />
+        <label>{t.modelsLocation}</label>
         <FolderField
           t={t}
           label={t.modelsDir}
@@ -194,6 +186,14 @@ export default function Settings() {
       <section>
         <label>{t.hooks}</label>
         <HooksPanel t={t} />
+        <FolderField
+          t={t}
+          label={t.hookDir}
+          value={draft.hook_dir}
+          resolved={view.hook_dir_resolved}
+          hint={t.hookDirHelp}
+          onChange={(v) => set("hook_dir", v)}
+        />
       </section>
 
       <section>
@@ -209,10 +209,12 @@ export default function Settings() {
 
       <section>
         <label>{t.closeAction}</label>
-        <select value={draft.close_action} onChange={(e) => set("close_action", e.target.value as SettingsData["close_action"])}>
+        <select
+          value={draft.close_action === "quit" ? "ask" : draft.close_action}
+          onChange={(e) => set("close_action", e.target.value as SettingsData["close_action"])}
+        >
           <option value="ask">{t.closeAsk}</option>
           <option value="hide">{t.closeHide}</option>
-          <option value="quit">{t.closeQuit}</option>
         </select>
         <p className="muted small">{t.closeActionHelp}</p>
       </section>
@@ -228,6 +230,21 @@ export default function Settings() {
           />
         </div>
       </details>
+
+      <section>
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await api.openLogFolder();
+            } catch (e) {
+              setMsg({ ok: false, text: backendErrorText(e, t, t.hotkeyUnavailableSave) });
+            }
+          }}
+        >
+          {t.openLogFolder}
+        </button>
+      </section>
 
       <div className="actions">
         <button className="primary" onClick={() => persist()}>

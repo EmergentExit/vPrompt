@@ -3,7 +3,14 @@ import { api, errText, useEvent } from "../ipc";
 import type { HooksStatus } from "../ipc";
 import type { Strings } from "../i18n";
 
-export default function HooksPanel({ t }: { t: Strings }) {
+export default function HooksPanel({
+  t,
+  beforeInstall,
+}: {
+  t: Strings;
+  /** Persist the chosen hook folder before the backend installs it. */
+  beforeInstall?: () => Promise<boolean>;
+}) {
   const [st, setSt] = useState<HooksStatus | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -16,9 +23,10 @@ export default function HooksPanel({ t }: { t: Strings }) {
     api.hooksStatus().then(setSt).catch(() => {});
   });
 
-  const run = async (f: () => Promise<HooksStatus>) => {
-    setBusy(true);
+  const run = async (f: () => Promise<HooksStatus>, needsSave = false) => {
     setErr("");
+    if (needsSave && beforeInstall && !(await beforeInstall())) return;
+    setBusy(true);
     try {
       setSt(await f());
     } catch (e) {
@@ -39,7 +47,7 @@ export default function HooksPanel({ t }: { t: Strings }) {
             {t.hooksUninstall}
           </button>
         ) : (
-          <button disabled={busy} onClick={() => run(api.installHooks)}>
+          <button disabled={busy} onClick={() => run(api.installHooks, true)}>
             {t.hooksInstall}
           </button>
         )}

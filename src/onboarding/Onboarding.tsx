@@ -10,7 +10,7 @@ import HotkeyBanner from "../settings/HotkeyBanner";
 import HotkeyField from "../settings/HotkeyField";
 import LocalPanel from "../settings/LocalPanel";
 
-const STEPS = 6;
+const STEPS = 5;
 
 export default function Onboarding({ view, onDone }: { view: SettingsView; onDone: (v: SettingsView) => void }) {
   const [step, setStep] = useState(1);
@@ -22,7 +22,6 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   const [autostart, setAutostart] = useState(view.autostart);
   const [level, setLevel] = useState(0);
   const [heard, setHeard] = useState(false);
-  const [recorded, setRecorded] = useState(false);
   const [err, setErr] = useState("");
   const t = tr(cur.resolved_lang);
 
@@ -31,7 +30,6 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
     if (level > 0.05) setHeard(true);
   });
   useEvent("phase", ({ phase }) => {
-    if (phase === "processing") setRecorded(true);
     if (phase !== "listening") setLevel(0);
   });
 
@@ -150,14 +148,6 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
           <p className="muted">{t.obDirsHelp}</p>
           <FolderField
             t={t}
-            label={t.hookDir}
-            value={hookDir}
-            resolved={cur.hook_dir_resolved}
-            hint={t.hookDirHelp}
-            onChange={setHookDir}
-          />
-          <FolderField
-            t={t}
             label={t.modelsDir}
             value={modelsDir}
             resolved={cur.models_dir_resolved}
@@ -179,19 +169,18 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
         <section>
           <h2>{t.obHooksTitle}</h2>
           <p className="muted">{t.obHooksHelp}</p>
-          <HooksPanel t={t} />
-        </section>
-      )}
-
-      {step === 6 && (
-        <section>
-          <h2>{t.obTryTitle}</h2>
-          <p>{t.obTryHelp}</p>
-          <p className="hotkey-big">{cur.hotkey}</p>
-          <div className="level big">
-            <div className="level-fill" style={{ width: `${Math.round(Math.sqrt(level) * 100)}%` }} />
-          </div>
-          {recorded && <p className="good">{t.obTryHeard}</p>}
+          <FolderField
+            t={t}
+            label={t.hookDir}
+            value={hookDir}
+            resolved={cur.hook_dir_resolved}
+            hint={t.hookDirHelp}
+            onChange={setHookDir}
+          />
+          <HooksPanel
+            t={t}
+            beforeInstall={async () => (await persist(false)) !== null}
+          />
         </section>
       )}
 
@@ -215,7 +204,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             {t.finish}
           </button>
         )}
-        {(step === 1 || step === 5) && <button onClick={() => setStep(step + 1)}>{t.skip}</button>}
+        {step === 1 && <button onClick={() => setStep(step + 1)}>{t.skip}</button>}
       </div>
     </div>
   );

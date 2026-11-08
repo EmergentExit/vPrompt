@@ -132,6 +132,7 @@ export const api = {
     invoke<SettingsView>("save_settings", { settings, modelsDirAction }),
   pickFolder: (title: string, defaultPath: string) =>
     invoke<string | null>("pick_folder", { title, defaultPath }),
+  openLogFolder: () => invoke<string>("open_log_folder"),
   setApiKey: (key: string) => invoke<null>("set_api_key", { key }),
   hasApiKey: () => invoke<boolean>("has_api_key"),
   installHooks: () => invoke<HooksStatus>("install_claude_hooks"),

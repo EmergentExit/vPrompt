@@ -38,21 +38,23 @@ pub enum CloseChoice {
 }
 
 impl CloseAction {
-    /// True when the native close dialog must be shown.
+    /// True when the native close dialog must be shown. A legacy remembered
+    /// "quit" still asks: closing a window must never exit on its own.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn needs_dialog(self) -> bool {
-        self == CloseAction::Ask
+        matches!(self, CloseAction::Ask | CloseAction::Quit)
     }
 
     /// What to persist when the user ticked "remember"; None when they did not.
+    /// "Quit" is never remembered: only an explicit dialog/tray Quit may exit.
     pub fn remembered(choice: CloseChoice, remember: bool) -> Option<CloseAction> {
         if !remember {
             return None;
         }
-        Some(match choice {
-            CloseChoice::Hide => CloseAction::Hide,
-            CloseChoice::Quit => CloseAction::Quit,
-        })
+        match choice {
+            CloseChoice::Hide => Some(CloseAction::Hide),
+            CloseChoice::Quit => None,
+        }
     }
 }
 
@@ -261,10 +263,11 @@ mod tests {
     fn close_action_state_machine() {
         assert!(CloseAction::Ask.needs_dialog());
         assert!(!CloseAction::Hide.needs_dialog());
-        assert!(!CloseAction::Quit.needs_dialog());
-        // Remembered choice becomes the stored action.
+        // Even a legacy remembered "quit" asks, so a single close click never exits.
+        assert!(CloseAction::Quit.needs_dialog());
+        // Hide can be remembered; Quit is never remembered.
         assert_eq!(CloseAction::remembered(CloseChoice::Hide, true), Some(CloseAction::Hide));
-        assert_eq!(CloseAction::remembered(CloseChoice::Quit, true), Some(CloseAction::Quit));
+        assert_eq!(CloseAction::remembered(CloseChoice::Quit, true), None);
         // Not remembered: ask again next time.
         assert_eq!(CloseAction::remembered(CloseChoice::Quit, false), None);
         // Old settings files default to asking.

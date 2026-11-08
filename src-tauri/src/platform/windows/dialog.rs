@@ -40,9 +40,10 @@ pub fn ask_close(parent: Option<isize>, lang: Lang) -> Option<(CloseChoice, bool
         HSTRING::from(hide),
         HSTRING::from(remember),
     );
+    // Hide first and default: closing a window must never be a surprise quit.
     let buttons = [
-        TASKDIALOG_BUTTON { nButtonID: ID_QUIT, pszButtonText: PCWSTR(quit.as_ptr()) },
         TASKDIALOG_BUTTON { nButtonID: ID_HIDE, pszButtonText: PCWSTR(hide.as_ptr()) },
+        TASKDIALOG_BUTTON { nButtonID: ID_QUIT, pszButtonText: PCWSTR(quit.as_ptr()) },
     ];
     let mut cfg = TASKDIALOGCONFIG::default();
     cfg.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
