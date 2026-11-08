@@ -61,6 +61,7 @@
 | suspect | ≤ 2/12，且都是真阳性 | 2/12 | 2/12 | 2/12 | ✅ |
 | 显存峰值 | ≤ 5.6 GB | 4607 MiB | 4607 MiB | 4607 MiB | ✅ |
 
+- 复跑：`python tools/e2e.py --mode local --label local-run`（自建 asr-bench worktree、截断 `~/.claude/projects` 的会话、结束或出错时删除；`--clips s06,s08 --runs 3` 可只跑部分；云端先把 `asr-bench/.env` 的 key 导入环境，再用 `--mode cloud`）。
 - 3 次运行的逐条结果一致：同样的 2 个丢失名字、同样的 2 条 suspect。clean p90 分别是 1.56 / 2.10 / 2.11 s；持续负载下个别条会到 2.2–4.4 s（见"稳定性"的说明）。完成延迟 p50 6.96–8.34 s（结构化 + refs 的完整生成，不是验收项）。
 - 2 条 suspect 都是真阳性：s06 正文写了 `openai.BadRequestError`（用户只说 "bad request"），s08 正文写了 `project_vocab.py`（用户只说 "vocab"）。名字来自项目词汇或上下文，用户没说过。
 - s11 以前会把上下文里的 `test_struct.py` 写进正文；把本地模型的 agent 轮次从 1500 字截到 400 字后消失。云端仍用 1500 字。
