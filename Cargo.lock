@@ -5057,27 +5057,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "vswhom"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be979b7f07507105799e854203b470ff7c78a1639e330a58f183b5fea574608b"
-dependencies = [
- "libc",
- "vswhom-sys",
-]
-
-[[package]]
-name = "vswhom-sys"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
-dependencies = [
- "cc",
- "libc",
-]
-
-[[package]]
-name = "vtext"
+name = "vprompt"
 version = "0.1.0"
 dependencies = [
  "arboard",
@@ -5101,12 +5081,12 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
- "vtext-core",
+ "vprompt-core",
  "windows",
 ]
 
 [[package]]
-name = "vtext-core"
+name = "vprompt-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -5125,12 +5105,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "vtext-hook"
+name = "vprompt-hook"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
- "vtext-core",
+ "vprompt-core",
+]
+
+[[package]]
+name = "vswhom"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be979b7f07507105799e854203b470ff7c78a1639e330a58f183b5fea574608b"
+dependencies = [
+ "libc",
+ "vswhom-sys",
+]
+
+[[package]]
+name = "vswhom-sys"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
+dependencies = [
+ "cc",
+ "libc",
 ]
 
 [[package]]

@@ -9,6 +9,7 @@ mod hookbin;
 mod hotkey;
 mod local;
 mod logging;
+mod migrate;
 mod overlay;
 mod platform;
 mod recorder;
@@ -21,9 +22,11 @@ mod tray;
 pub fn run() {
     logging::init_default();
     logging::install_panic_hook();
+    // Best-effort, idempotent; never blocks startup.
+    migrate::run();
     // Managed before setup (and before any webview can call a command).
     let (state, ui_slot) = app::build_state::<tauri::Wry>()
-        .expect("vText state (APPDATA must be set)");
+        .expect("vPrompt state (APPDATA must be set)");
     tauri::Builder::default()
         .manage(state)
         // Must be the first plugin: a second launch exits quietly and asks the

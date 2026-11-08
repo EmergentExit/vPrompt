@@ -5,7 +5,7 @@ use std::io::Read;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use vtext_core::context::events::{AgentEvent, append_event, default_events_path};
+use vprompt_core::context::events::{AgentEvent, append_event, default_events_path};
 
 fn run() -> Option<()> {
     let mut buf = Vec::new();

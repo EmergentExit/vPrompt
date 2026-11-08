@@ -1,4 +1,4 @@
-//! Job Object that kills our child processes (llama-server) when vText exits,
+//! Job Object that kills our child processes (llama-server) when vPrompt exits,
 //! including crashes and Task Manager kills: the kernel closes the job handle
 //! with the process, and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` takes the children
 //! down with it.

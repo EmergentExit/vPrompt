@@ -1,11 +1,11 @@
 use futures::StreamExt;
 use mockito::{Matcher, Server};
 use serde_json::{Value, json};
-use vtext_core::client::chat_stream::{ChatStream, OpenAiChat};
-use vtext_core::client::llama_asr::{LlamaAsr, strip_asr_prefix};
-use vtext_core::client::openai_asr::{Asr, OpenAiAsr};
-use vtext_core::client::sse::SseParser;
-use vtext_core::prompt::struct_prompt::ChatMessage;
+use vprompt_core::client::chat_stream::{ChatStream, OpenAiChat};
+use vprompt_core::client::llama_asr::{LlamaAsr, strip_asr_prefix};
+use vprompt_core::client::openai_asr::{Asr, OpenAiAsr};
+use vprompt_core::client::sse::SseParser;
+use vprompt_core::prompt::struct_prompt::ChatMessage;
 
 fn msgs() -> Vec<ChatMessage> {
     vec![ChatMessage { role: "user".into(), content: "hi".into() }]
@@ -18,13 +18,13 @@ async fn openai_asr_sends_prompt_and_model() {
         .mock("POST", "/v1/audio/transcriptions")
         .match_header("authorization", "Bearer sk-secret")
         .match_body(Matcher::Regex("gpt-4o-transcribe".into()))
-        .match_body(Matcher::Regex("Tauri, vText".into()))
+        .match_body(Matcher::Regex("Tauri, vPrompt".into()))
         .match_body(Matcher::Regex("filename=\"audio.wav\"".into()))
         .with_body(json!({"text": "hello"}).to_string())
         .create_async()
         .await;
     let asr = OpenAiAsr::new(s.url(), "sk-secret", "gpt-4o-transcribe");
-    let out = asr.transcribe(b"RIFFfake", &["Tauri".into(), "vText".into()]).await.unwrap();
+    let out = asr.transcribe(b"RIFFfake", &["Tauri".into(), "vPrompt".into()]).await.unwrap();
     assert_eq!(out, "hello");
     m.assert_async().await;
 }
@@ -90,7 +90,7 @@ async fn sse_deltas_in_order() {
     let mut s = Server::new_async().await;
     s.mock("POST", "/v1/chat/completions").with_body(sse_body()).create_async().await;
     let chat = OpenAiChat::new(s.url(), "k", "gpt-5.4-mini", "none");
-    let schema = vtext_core::prompt::schema::struct_schema(true);
+    let schema = vprompt_core::prompt::schema::struct_schema(true);
     let got: Vec<String> = chat
         .stream(&msgs(), &schema, 10)
         .await
@@ -123,7 +123,7 @@ fn sse_parser_multibyte_split() {
 #[tokio::test]
 async fn openai_chat_body_shape() {
     let mut s = Server::new_async().await;
-    let schema = vtext_core::prompt::schema::struct_schema(true);
+    let schema = vprompt_core::prompt::schema::struct_schema(true);
     let m = s
         .mock("POST", "/v1/chat/completions")
         .match_body(Matcher::PartialJson(json!({
@@ -182,7 +182,7 @@ async fn http_error_is_err_with_status() {
 
 #[test]
 fn token_cap_leaves_room_for_refs() {
-    use vtext_core::client::chat_stream::token_cap;
+    use vprompt_core::client::chat_stream::token_cap;
     let big = vec![ChatMessage { role: "user".into(), content: "x".repeat(5000) }];
     // Short utterance: floor of 1024 plus the capped context allowance.
     assert_eq!(token_cap(80, &big), 1024 + 2000);
@@ -193,7 +193,7 @@ fn token_cap_leaves_room_for_refs() {
 
 #[test]
 fn parse_struct_keeps_literal_think_tag_inside_a_ref() {
-    use vtext_core::check::output::parse_struct;
+    use vprompt_core::check::output::parse_struct;
     let raw = r#"{"clean":"c","structured":"s","template":"t","refs":[{"source":"agent","text":"先去掉 `<think>`。"}]}"#;
     let p = parse_struct(raw).expect("valid JSON must parse");
     assert_eq!(p.refs.len(), 1);

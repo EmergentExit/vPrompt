@@ -1,11 +1,14 @@
-//! Merge/remove vText hooks in Claude Code's settings.json.
+//! Merge/remove vPrompt hooks in Claude Code's settings.json.
 
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const TAG: &str = "# vtext";
+const TAG: &str = "# vprompt";
+/// Tag written by the pre-rename releases. Still recognised so an old
+/// registration is replaced instead of duplicated after the update.
+const LEGACY_TAG: &str = "# vtext";
 const EVENTS: [&str; 2] = ["SessionStart", "UserPromptSubmit"];
 
 fn command_for(hook_exe: &Path) -> String {
@@ -15,7 +18,7 @@ fn command_for(hook_exe: &Path) -> String {
 fn is_ours(cmd: &Value) -> bool {
     cmd.get("command")
         .and_then(Value::as_str)
-        .is_some_and(|c| c.contains(TAG))
+        .is_some_and(|c| c.contains(TAG) || c.contains(LEGACY_TAG))
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -43,7 +46,7 @@ fn save(path: &Path, v: &Value) -> io::Result<()> {
         fs::create_dir_all(d)?;
     }
     let mut tmp: PathBuf = path.as_os_str().to_owned().into();
-    tmp.set_extension("json.vtext-tmp");
+    tmp.set_extension("json.vprompt-tmp");
     let mut text = serde_json::to_string_pretty(v).map_err(io::Error::other)?;
     text.push('\n');
     fs::write(&tmp, text)?;
@@ -83,7 +86,7 @@ pub fn install_hooks(settings_json: &Path, hook_exe: &Path) -> io::Result<()> {
     let existing = load(settings_json)?;
     if existing.is_some() {
         let mut bak: PathBuf = settings_json.as_os_str().to_owned().into();
-        bak.set_extension("json.vtext-backup");
+        bak.set_extension("json.vprompt-backup");
         if !bak.exists() {
             fs::copy(settings_json, &bak)?;
         }
@@ -177,8 +180,8 @@ mod tests {
     fn reregister_moves_hooks_to_the_new_folder() {
         let d = tempfile::tempdir().unwrap();
         let settings = d.path().join(".claude").join("settings.json");
-        let old = d.path().join("old").join("vtext-hook.exe");
-        let new = d.path().join("new").join("vtext-hook.exe");
+        let old = d.path().join("old").join("vprompt-hook.exe");
+        let new = d.path().join("new").join("vprompt-hook.exe");
         fake_exe(&old);
         fake_exe(&new);
         install_hooks(&settings, &old).unwrap();
@@ -198,6 +201,54 @@ mod tests {
         assert!(!reregister_hooks(&settings, &new, &new).unwrap());
     }
 
+    #[test]
+    fn a_legacy_vtext_registration_is_replaced_not_duplicated() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join("settings.json");
+        let old = d.path().join("old").join("vtext-hook.exe");
+        let new = d.path().join("new").join("vprompt-hook.exe");
+        fake_exe(&old);
+        fake_exe(&new);
+        // What a pre-rename release wrote: old path, old `# vtext` tag.
+        let legacy = format!("\"{}\" # vtext", old.display());
+        fs::write(
+            &settings,
+            json!({"hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": legacy}]}],
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": legacy}]}],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!hooks_installed(&settings, &new));
+
+        assert!(ensure_installed(&settings, &new).unwrap());
+        assert!(hooks_installed(&settings, &new));
+        let raw = fs::read_to_string(&settings).unwrap();
+        assert!(!raw.contains("# vtext"), "old tag left behind: {raw}");
+        assert!(!raw.contains("vtext-hook"), "old path left behind: {raw}");
+        assert!(raw.contains("# vprompt"), "{raw}");
+        // Exactly one registration per event: the old one was replaced.
+        assert_eq!(hook_count(&settings, "SessionStart"), 1);
+        assert_eq!(hook_count(&settings, "UserPromptSubmit"), 1);
+    }
+
+    #[test]
+    fn uninstall_also_removes_a_legacy_registration() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join("settings.json");
+        let legacy = format!("\"{}\" # vtext", d.path().join("vtext-hook.exe").display());
+        fs::write(
+            &settings,
+            json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": legacy}]}]}})
+                .to_string(),
+        )
+        .unwrap();
+        uninstall_hooks(&settings).unwrap();
+        let raw = fs::read_to_string(&settings).unwrap();
+        assert!(!raw.contains("# vtext"), "{raw}");
+    }
+
     fn hook_count(settings: &Path, ev: &str) -> usize {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
         v["hooks"][ev].as_array().unwrap().iter().map(|e| e["hooks"].as_array().unwrap().len()).sum()
@@ -207,7 +258,7 @@ mod tests {
     fn ensure_installed_runs_once_and_heals_a_broken_registration() {
         let d = tempfile::tempdir().unwrap();
         let settings = d.path().join("settings.json");
-        let exe = d.path().join("vtext-hook.exe");
+        let exe = d.path().join("vprompt-hook.exe");
         fake_exe(&exe);
         assert!(ensure_installed(&settings, &exe).unwrap(), "first start installs");
         assert!(hooks_installed(&settings, &exe));
@@ -233,7 +284,7 @@ mod tests {
     fn ensure_installed_failure_does_not_touch_a_broken_config() {
         let d = tempfile::tempdir().unwrap();
         let settings = d.path().join("settings.json");
-        let exe = d.path().join("vtext-hook.exe");
+        let exe = d.path().join("vprompt-hook.exe");
         fake_exe(&exe);
         std::fs::write(&settings, "{not json").unwrap();
         assert!(ensure_installed(&settings, &exe).is_err());
@@ -244,8 +295,8 @@ mod tests {
     fn reregister_keeps_the_old_registration_when_the_new_exe_is_missing() {
         let d = tempfile::tempdir().unwrap();
         let settings = d.path().join("settings.json");
-        let old = d.path().join("old").join("vtext-hook.exe");
-        let missing = d.path().join("missing").join("vtext-hook.exe");
+        let old = d.path().join("old").join("vprompt-hook.exe");
+        let missing = d.path().join("missing").join("vprompt-hook.exe");
         fake_exe(&old);
         install_hooks(&settings, &old).unwrap();
         let before = std::fs::read_to_string(&settings).unwrap();

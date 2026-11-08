@@ -3,9 +3,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use vtext_core::context::codex::{codex_meta, read_codex_session};
-use vtext_core::context::current::{codex_home_from, list_sessions, pick_current};
-use vtext_core::context::events::{AgentEvent, append_event, events_path_from};
+use vprompt_core::context::codex::{codex_meta, read_codex_session};
+use vprompt_core::context::current::{codex_home_from, list_sessions, pick_current};
+use vprompt_core::context::events::{AgentEvent, append_event, events_path_from};
 
 fn at(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
@@ -169,7 +169,7 @@ fn env_overrides_for_paths() {
     assert_eq!(events_path_from(Some("X.jsonl".into()), Some("L".into())), Some(PathBuf::from("X.jsonl")));
     assert_eq!(
         events_path_from(None, Some("L".into())),
-        Some(PathBuf::from("L").join("vText").join("agent-events.jsonl"))
+        Some(PathBuf::from("L").join("vPrompt").join("agent-events.jsonl"))
     );
     assert_eq!(events_path_from(None, None), None);
 }

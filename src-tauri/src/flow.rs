@@ -11,15 +11,15 @@ use std::time::{Duration, Instant, SystemTime};
 use async_trait::async_trait;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use vtext_core::check::output::StructOut;
-use vtext_core::client::chat_stream::ChatStream;
-use vtext_core::client::openai_asr::Asr;
-use vtext_core::context::claude::SessionContext;
-use vtext_core::context::current::{SessionRef, pick_current};
-use vtext_core::context::git::GitContext;
-use vtext_core::edit::{CleanSync, StructuredSync, sync_after_clean_edit, sync_after_structured_edit};
-use vtext_core::pipeline::{self, CapturedContext, PipelineEvent, Utterance};
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::check::output::StructOut;
+use vprompt_core::client::chat_stream::ChatStream;
+use vprompt_core::client::openai_asr::Asr;
+use vprompt_core::context::claude::SessionContext;
+use vprompt_core::context::current::{SessionRef, pick_current};
+use vprompt_core::context::git::GitContext;
+use vprompt_core::edit::{CleanSync, StructuredSync, sync_after_clean_edit, sync_after_structured_edit};
+use vprompt_core::pipeline::{self, CapturedContext, PipelineEvent, Utterance};
+use vprompt_core::prompt::lang::Lang;
 
 use crate::audio_proc::{TARGET_RATE, encode_wav, to_mono_16k, too_short, trim_silence};
 use crate::overlay::{self, Phase, SessionInfo, UiEvent, Version, copy_text};
@@ -424,7 +424,7 @@ impl Controller {
             },
         };
         let (_, _, known, _) = pipeline::prompt_inputs(context.as_ref(), cloud, turn_chars);
-        out = vtext_core::check::output::enforce_fidelity(out, &transcript, &known);
+        out = vprompt_core::check::output::enforce_fidelity(out, &transcript, &known);
         {
             let _op = lock(&self.ops);
             let mut st = lock(&self.st);
@@ -949,12 +949,12 @@ pub(crate) mod tests {
     use async_trait::async_trait;
     use futures::stream::{BoxStream, StreamExt};
     use serde_json::Value;
-    use vtext_core::client::chat_stream::ChatStream;
-    use vtext_core::client::openai_asr::Asr;
-    use vtext_core::context::current::SessionRef;
-    use vtext_core::pipeline::PipelineEvent;
-    use vtext_core::prompt::lang::Lang;
-    use vtext_core::prompt::struct_prompt::ChatMessage;
+    use vprompt_core::client::chat_stream::ChatStream;
+    use vprompt_core::client::openai_asr::Asr;
+    use vprompt_core::context::current::SessionRef;
+    use vprompt_core::pipeline::PipelineEvent;
+    use vprompt_core::prompt::lang::Lang;
+    use vprompt_core::prompt::struct_prompt::ChatMessage;
 
     use crate::overlay::{Phase, UiEvent, Version, copy_text};
     use crate::platform::{Captured, Clipboard, Focus, PlatformError, WindowHandle};
@@ -1152,7 +1152,7 @@ pub(crate) mod tests {
     }
     #[async_trait]
     impl Asr for FakeAsr {
-        async fn transcribe(&self, wav: &[u8], hotwords: &[String]) -> vtext_core::client::Result<String> {
+        async fn transcribe(&self, wav: &[u8], hotwords: &[String]) -> vprompt_core::client::Result<String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.hotwords.lock().unwrap().push(hotwords.to_vec());
             self.wavs.lock().unwrap().push(wav.len());
@@ -1172,9 +1172,9 @@ pub(crate) mod tests {
             _m: &[ChatMessage],
             _s: &Value,
             _n: usize,
-        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+        ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
             let json = r###"{"clean":"把 foo 函数改成 bar 然后跑一下单元测试看看结果","structured":"## 任务\n把 `foo` 函数改成 `bar`，然后跑一下单元测试看看结果。","template":"task","refs":[]}"###;
-            let parts: Vec<vtext_core::client::Result<String>> =
+            let parts: Vec<vprompt_core::client::Result<String>> =
                 json.as_bytes().chunks(16).map(|c| Ok(String::from_utf8_lossy(c).into_owned())).collect();
             Ok(futures::stream::iter(parts).boxed())
         }
@@ -1189,9 +1189,9 @@ pub(crate) mod tests {
             _m: &[ChatMessage],
             _s: &Value,
             _n: usize,
-        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+        ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
             let chars: Vec<char> = self.0.chars().collect();
-            let parts: Vec<vtext_core::client::Result<String>> =
+            let parts: Vec<vprompt_core::client::Result<String>> =
                 chars.chunks(12).map(|c| Ok(c.iter().collect::<String>())).collect();
             Ok(futures::stream::iter(parts).boxed())
         }
@@ -1214,7 +1214,7 @@ pub(crate) mod tests {
             m: &[ChatMessage],
             s: &Value,
             n: usize,
-        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+        ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.inner.stream(m, s, n).await
         }
@@ -1232,7 +1232,7 @@ pub(crate) mod tests {
             m: &[ChatMessage],
             s: &Value,
             n: usize,
-        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
+        ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
             tokio::time::sleep(self.delay).await;
             self.inner.stream(m, s, n).await
         }
@@ -1255,7 +1255,7 @@ pub(crate) mod tests {
                 asr: self.asr.clone(),
                 llm: self.llm.clone(),
                 cloud: false,
-                local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+                local_turn_chars: vprompt_core::context::vocab::TURN_CHARS,
                 tier: "test",
             })
         }
@@ -1317,8 +1317,8 @@ pub(crate) mod tests {
             _m: &[ChatMessage],
             _s: &Value,
             _n: usize,
-        ) -> vtext_core::client::Result<BoxStream<'static, vtext_core::client::Result<String>>> {
-            let parts: Vec<vtext_core::client::Result<String>> = self.0.iter().map(|c| Ok(c.to_string())).collect();
+        ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
+            let parts: Vec<vprompt_core::client::Result<String>> = self.0.iter().map(|c| Ok(c.to_string())).collect();
             Ok(futures::stream::iter(parts).chain(futures::stream::pending()).boxed())
         }
     }
@@ -1354,7 +1354,7 @@ pub(crate) mod tests {
 
     fn rig() -> Rig {
         rig_with(
-            FakeCtx::new(vec![session("s1", "vtext 修热词"), session("s2", "other 另一个")]),
+            FakeCtx::new(vec![session("s1", "vprompt 修热词"), session("s2", "other 另一个")]),
             FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false),
         )
     }
@@ -1457,7 +1457,7 @@ pub(crate) mod tests {
 
     #[test]
     fn utterance_line_has_fields_and_no_text() {
-        use vtext_core::check::output::Fallback;
+        use vprompt_core::check::output::Fallback;
         let out = StructOut {
             clean: "SECRET clean words".into(),
             structured: "SECRET structured words".into(),
@@ -1561,7 +1561,7 @@ pub(crate) mod tests {
             UiEvent::Session(s) => Some(s.clone()),
             _ => None,
         });
-        assert_eq!(session.unwrap().label, "vtext 修热词");
+        assert_eq!(session.unwrap().label, "vprompt 修热词");
         assert_eq!(r.c.phase(), Phase::Processing);
     }
 

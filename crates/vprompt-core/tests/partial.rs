@@ -1,5 +1,5 @@
-use vtext_core::PromptContext;
-use vtext_core::check::output::{RefSource, find_additions, partial_field, postprocess_struct};
+use vprompt_core::PromptContext;
+use vprompt_core::check::output::{RefSource, find_additions, partial_field, postprocess_struct};
 
 #[test]
 fn partial_open_string_with_escape() {

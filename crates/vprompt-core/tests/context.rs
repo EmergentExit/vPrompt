@@ -5,11 +5,11 @@ use std::process::Command;
 
 use common::{golden, golden_dir};
 use serde_json::Value;
-use vtext_core::context::claude::{SessionContext, read_claude_session};
-use vtext_core::context::git::{GitContext, git_context};
-use vtext_core::context::project_vocab::extract_project_vocab;
-use vtext_core::context::terminal::terminal_names;
-use vtext_core::context::vocab::{context_vocab, prompt_context, prompt_context_local};
+use vprompt_core::context::claude::{SessionContext, read_claude_session};
+use vprompt_core::context::git::{GitContext, git_context};
+use vprompt_core::context::project_vocab::extract_project_vocab;
+use vprompt_core::context::terminal::terminal_names;
+use vprompt_core::context::vocab::{context_vocab, prompt_context, prompt_context_local};
 
 fn strs(v: &Value) -> Vec<String> {
     v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
@@ -209,7 +209,7 @@ fn context_vocab_includes_project_last_and_dedupes() {
 
 #[test]
 fn prompt_context_truncates() {
-    let turn = |role: &str, text: String| vtext_core::context::claude::Turn { role: role.into(), text };
+    let turn = |role: &str, text: String| vprompt_core::context::claude::Turn { role: role.into(), text };
     let s = SessionContext {
         errors: vec!["old error".into(), "E".repeat(5000)],
         recent_turns: vec![
@@ -244,8 +244,8 @@ fn local_prompt_context_uses_the_callers_turn_budget() {
     // Small local models copy the names they see in the agent reply into the task body; a shorter
     // turn keeps fewer context-only names in front of them (GpuSmall: suspect 3/12 -> 2/12).
     // The >= 8 GB GPU tier keeps the cloud-sized budget, so the value is the caller's choice.
-    use vtext_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
-    let turn = vtext_core::context::claude::Turn { role: "assistant".into(), text: "B".repeat(3000) };
+    use vprompt_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
+    let turn = vprompt_core::context::claude::Turn { role: "assistant".into(), text: "B".repeat(3000) };
     let s = SessionContext { recent_turns: vec![turn], ..Default::default() };
     let c = prompt_context_local(Some(&s), None, "", LOCAL_TURN_CHARS);
     assert_eq!(c.agent_recent.matches('B').count(), 400);
@@ -257,7 +257,7 @@ fn local_prompt_context_uses_the_callers_turn_budget() {
 
 #[test]
 fn git_context_caps_many_untracked_files_keeping_the_newest() {
-    use vtext_core::context::git::MAX_CHANGED_FILES;
+    use vprompt_core::context::git::MAX_CHANGED_FILES;
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path();
     git(repo, &["init", "-q"], None);
@@ -277,7 +277,7 @@ fn git_context_caps_many_untracked_files_keeping_the_newest() {
 
 #[test]
 fn git_summary_and_git_hotwords_are_bounded() {
-    use vtext_core::context::vocab::{GIT_FILE_WORDS, GIT_SUMMARY_CHARS};
+    use vprompt_core::context::vocab::{GIT_FILE_WORDS, GIT_SUMMARY_CHARS};
     let g = GitContext {
         changed_files: (0..2000).map(|i| format!("data/very/long/folder/name/file_{i:05}.json")).collect(),
         functions: (0..500).map(|i| format!("function_number_{i}")).collect(),

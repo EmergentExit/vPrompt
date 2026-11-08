@@ -3,15 +3,15 @@
 //!
 //! Cloud: `OPENAI_API_KEY` in the environment (read by a test-only credential
 //! store; nothing is written to Credential Manager). Local: dev model paths.
-//! WAV: `VTEXT_IT_WAV`, default `E:\项目\vText\test-audio\s05.wav`.
+//! WAV: `VPROMPT_IT_WAV`, default `E:\项目\vText\test-audio\s05.wav`.
 //!
-//! cargo test -p vtext --lib flow_it -- --ignored --nocapture --test-threads 1
+//! cargo test -p vprompt --lib flow_it -- --ignored --nocapture --test-threads 1
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use vtext_core::pipeline::PipelineEvent;
+use vprompt_core::pipeline::PipelineEvent;
 
 use crate::backend::{AppBackend, LocalRuntime, OPENAI_BASE};
 use crate::capture::AppContext;
@@ -92,7 +92,7 @@ impl Ui for TimedUi {
 }
 
 fn wav_path() -> PathBuf {
-    std::env::var_os("VTEXT_IT_WAV")
+    std::env::var_os("VPROMPT_IT_WAV")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"E:\项目\vText\test-audio\s05.wav"))
 }
@@ -106,7 +106,7 @@ async fn drive(mode: Mode, timeout: Duration) {
     let rec = Arc::new(WavRecorder::open(&wav_path()));
     let mut s = Settings::default();
     s.mode = mode;
-    let local = Arc::new(LocalRuntime::new(std::env::temp_dir().join("vtext-it-models-unused")));
+    let local = Arc::new(LocalRuntime::new(std::env::temp_dir().join("vprompt-it-models-unused")));
     let backend = Arc::new(AppBackend {
         settings: Arc::new(RwLock::new(s)),
         creds: Arc::new(EnvCredentials),

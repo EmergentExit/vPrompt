@@ -1,8 +1,8 @@
 mod common;
 
 use common::golden;
-use vtext_core::text::matcher::HotwordMatcher;
-use vtext_core::text::phonetic::{join_split_vocab, phonetic_key};
+use vprompt_core::text::matcher::HotwordMatcher;
+use vprompt_core::text::phonetic::{join_split_vocab, phonetic_key};
 
 fn strs(v: &serde_json::Value) -> Vec<String> {
     v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()

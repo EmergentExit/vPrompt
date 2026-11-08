@@ -10,7 +10,7 @@ use windows::Win32::UI::Controls::{
 };
 
 use crate::settings::{CloseChoice, CloseAction};
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::prompt::lang::Lang;
 
 const ID_QUIT: i32 = 101;
 const ID_HIDE: i32 = 102;
@@ -38,15 +38,15 @@ unsafe fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
 pub fn ask_close(parent: Option<isize>, lang: Lang) -> Option<(CloseChoice, bool)> {
     let (title, question, quit, hide, remember) = match lang {
         Lang::Zh => (
-            "vText",
-            "关闭 vText，还是隐藏到托盘？",
+            "vPrompt",
+            "关闭 vPrompt，还是隐藏到托盘？",
             "退出",
             "隐藏到托盘",
             "记住我的选择",
         ),
         Lang::En => (
-            "vText",
-            "Quit vText or hide to tray?",
+            "vPrompt",
+            "Quit vPrompt or hide to tray?",
             "Quit",
             "Hide to tray",
             "Remember my choice",

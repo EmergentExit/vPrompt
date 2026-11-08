@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use vtext_core::hook_install::{hooks_installed, install_hooks, uninstall_hooks};
+use vprompt_core::hook_install::{hooks_installed, install_hooks, uninstall_hooks};
 
-const EXE: &str = r"C:\Apps\vText\vtext-hook.exe";
+const EXE: &str = r"C:\Apps\vPrompt\vprompt-hook.exe";
 
 fn exe() -> PathBuf {
     PathBuf::from(EXE)
@@ -18,7 +18,7 @@ fn ours(v: &Value, event: &str) -> usize {
         .as_array()
         .map(|a| {
             a.iter()
-                .filter(|e| e.to_string().contains("# vtext"))
+                .filter(|e| e.to_string().contains("# vprompt"))
                 .count()
         })
         .unwrap_or(0)
@@ -49,7 +49,7 @@ fn install_merges_without_touching_other_hooks() {
     assert_eq!(e["hooks"][0]["type"], "command");
     assert_eq!(
         e["hooks"][0]["command"],
-        format!("\"{EXE}\" # vtext").as_str()
+        format!("\"{EXE}\" # vprompt").as_str()
     );
     // key order preserved
     let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
@@ -90,18 +90,18 @@ fn missing_file_is_created() {
     install_hooks(&p, &exe()).unwrap();
     assert!(p.exists());
     assert!(hooks_installed(&p, &exe()));
-    assert!(!dir.path().join("sub").join("settings.json.vtext-backup").exists());
+    assert!(!dir.path().join("sub").join("settings.json.vprompt-backup").exists());
 }
 
 #[test]
 fn backup_written_once() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("settings.json");
-    let bak = dir.path().join("settings.json.vtext-backup");
+    let bak = dir.path().join("settings.json.vprompt-backup");
     fs::write(&p, r#"{"a": 1}"#).unwrap();
     install_hooks(&p, &exe()).unwrap();
     assert_eq!(fs::read_to_string(&bak).unwrap(), r#"{"a": 1}"#);
-    install_hooks(&p, Path::new(r"C:\other\vtext-hook.exe")).unwrap();
+    install_hooks(&p, Path::new(r"C:\other\vprompt-hook.exe")).unwrap();
     assert_eq!(fs::read_to_string(&bak).unwrap(), r#"{"a": 1}"#);
 }
 
@@ -119,10 +119,10 @@ fn invalid_json_errors_and_is_untouched() {
 fn install_replaces_stale_path() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("settings.json");
-    install_hooks(&p, Path::new(r"C:\old\vtext-hook.exe")).unwrap();
+    install_hooks(&p, Path::new(r"C:\old\vprompt-hook.exe")).unwrap();
     install_hooks(&p, &exe()).unwrap();
     let v = read(&p);
     assert_eq!(ours(&v, "SessionStart"), 1);
     assert!(hooks_installed(&p, &exe()));
-    assert!(!hooks_installed(&p, Path::new(r"C:\old\vtext-hook.exe")));
+    assert!(!hooks_installed(&p, Path::new(r"C:\old\vprompt-hook.exe")));
 }

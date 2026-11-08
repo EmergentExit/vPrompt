@@ -93,7 +93,7 @@ pub fn choose_tier(pref: LocalTierPref, vram_mib: u64) -> (Tier, bool) {
 /// measured on GpuSmall (and the CPU tier is smaller still); the >= 8 GB GPU tier keeps the
 /// cloud-sized context because it cannot be measured on a 6 GB machine.
 pub fn context_turn_chars(tier: Tier) -> usize {
-    use vtext_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
+    use vprompt_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
     match tier {
         Tier::Gpu => TURN_CHARS,
         Tier::GpuSmall | Tier::Cpu => LOCAL_TURN_CHARS,

@@ -1,4 +1,4 @@
-//! vText core library.
+//! vPrompt core library.
 
 pub mod check;
 pub mod context_text;

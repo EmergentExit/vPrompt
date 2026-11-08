@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
-use vtext_core::hook_install::{hooks_installed, install_hooks, uninstall_hooks};
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::hook_install::{hooks_installed, install_hooks, uninstall_hooks};
+use vprompt_core::prompt::lang::Lang;
 
 use crate::backend::{
     AppBackend, LocalRuntime, MODELS_REQUIRED_BYTES, ModelsDirSource, OPENAI_BASE,
@@ -344,7 +344,7 @@ async fn save_settings_inner(
         let res = hotkey::apply(&reg, active.as_deref(), &new_for_save.hotkey, || {
             new_for_save.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
             if hook_dir_changed {
-                match vtext_core::hook_install::reregister_hooks(
+                match vprompt_core::hook_install::reregister_hooks(
                     &claude_settings_path(),
                     &old_exe,
                     &new_exe,
@@ -384,7 +384,7 @@ async fn save_settings_inner(
         let save_path = state.settings_path.clone();
         new.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
         if hook_dir_changed {
-            match vtext_core::hook_install::reregister_hooks(
+            match vprompt_core::hook_install::reregister_hooks(
                 &claude_settings_path(),
                 &old_exe,
                 &new_exe,
@@ -458,7 +458,7 @@ pub async fn has_api_key(state: tauri::State<'_, AppState>) -> Result<bool, Stri
 pub struct HooksStatus {
     pub installed: bool,
     /// Installed hook path registered in Claude Code (the chosen folder's
-    /// `vtext-hook.exe`, else `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`).
+    /// `vprompt-hook.exe`, else `%LOCALAPPDATA%\vPrompt\bin\vprompt-hook.exe`).
     pub hook_exe: String,
     /// A hook binary is available (installed copy or shipped with the app).
     pub hook_exe_found: bool,
@@ -544,7 +544,7 @@ fn auto_install_hooks(state: &AppState) {
             None if hookbin::is_exe(&dest) => {}
             None => return Err("hook_exe_missing".into()),
         }
-        vtext_core::hook_install::ensure_installed(&claude_settings_path(), &dest)
+        vprompt_core::hook_install::ensure_installed(&claude_settings_path(), &dest)
             .map_err(|e| format!("hook_install_failed: {e}"))
     })();
     match r {
@@ -1043,7 +1043,7 @@ pub fn setup<R: Runtime>(
         tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, lang);
     } else if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
         // Do not advertise "hold the hotkey" before onboarding registers it.
-        let _ = t.set_tooltip(Some("vText"));
+        let _ = t.set_tooltip(Some("vPrompt"));
     }
 
     // Autostart is on by default. Register at this first real launch; a failure
@@ -1078,7 +1078,7 @@ pub fn setup<R: Runtime>(
                 let msg = hotkey::unavailable_message(lang, &snapshot.hotkey);
                 *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
                 if let Some(t) = handle.tray_by_id(tray::TRAY_ID) {
-                    let _ = t.set_tooltip(Some(format!("vText: {msg}")));
+                    let _ = t.set_tooltip(Some(format!("vPrompt: {msg}")));
                 }
                 let st = app.state::<AppState>();
                 st.ui.emit(UiEvent::Status { key: "hotkey_unavailable".into(), message: msg.clone() });

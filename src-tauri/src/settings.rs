@@ -1,4 +1,4 @@
-//! User settings, stored as JSON at `%APPDATA%\vText\settings.json`.
+//! User settings, stored as JSON at `%APPDATA%\vPrompt\settings.json`.
 //! The API key is not a setting: it lives only in the OS credential store.
 
 use std::ffi::OsString;
@@ -68,9 +68,9 @@ pub struct Settings {
     pub hotkey: String,
     /// Input device name; None = system default.
     pub mic: Option<String>,
-    /// Folder for the installed hook copy; None = `%LOCALAPPDATA%\vText\bin`.
+    /// Folder for the installed hook copy; None = `%LOCALAPPDATA%\vPrompt\bin`.
     pub hook_dir: Option<String>,
-    /// Folder for downloaded models; None = `%LOCALAPPDATA%\vText\models`.
+    /// Folder for downloaded models; None = `%LOCALAPPDATA%\vPrompt\models`.
     pub models_dir: Option<String>,
     /// Project folder for hotwords/symbols; None = derive from the session cwd.
     pub project_dir: Option<String>,
@@ -80,7 +80,7 @@ pub struct Settings {
     /// R2T2 license acceptance; only the backend records it.
     pub license: Option<LicenseAcceptance>,
     pub onboarded: bool,
-    /// Start vText with Windows; on by default.
+    /// Start vPrompt with Windows; on by default.
     pub autostart: bool,
     /// What the window close button does.
     pub close_action: CloseAction,
@@ -117,14 +117,24 @@ pub fn autostart_supported(debug_build: bool) -> bool {
     !debug_build
 }
 
-/// `<appdata>\vText\settings.json`.
+/// `<appdata>\vPrompt\settings.json`.
 pub fn settings_path_from(appdata: Option<OsString>) -> Option<PathBuf> {
+    Some(PathBuf::from(appdata.filter(|v| !v.is_empty())?).join("vPrompt").join("settings.json"))
+}
+
+/// `<appdata>\vText\settings.json` (the pre-rename location; migration source).
+pub fn legacy_settings_path_from(appdata: Option<OsString>) -> Option<PathBuf> {
     Some(PathBuf::from(appdata.filter(|v| !v.is_empty())?).join("vText").join("settings.json"))
 }
 
-/// `%APPDATA%\vText\settings.json` (VTEXT_SETTINGS overrides, for dev/tests).
+/// `%APPDATA%\vPrompt\settings.json` (VPROMPT_SETTINGS overrides, for dev/tests).
+/// The old `VTEXT_SETTINGS` is still read for one release, with a log line.
 pub fn default_settings_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("VPROMPT_SETTINGS").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
     if let Some(p) = std::env::var_os("VTEXT_SETTINGS").filter(|v| !v.is_empty()) {
+        crate::logging::warn("env: VTEXT_SETTINGS is deprecated; use VPROMPT_SETTINGS");
         return Some(PathBuf::from(p));
     }
     settings_path_from(std::env::var_os("APPDATA"))
@@ -145,7 +155,7 @@ pub fn ensure_dir_writable(dir: &Path) -> Result<(), String> {
         }
         Err(e) => return Err(format!("folder_create_failed: {e}")),
     }
-    let probe = dir.join(format!(".vtext-write-test-{}", std::process::id()));
+    let probe = dir.join(format!(".vprompt-write-test-{}", std::process::id()));
     std::fs::write(&probe, b"ok").map_err(|e| format!("folder_not_writable: {e}"))?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
@@ -202,7 +212,7 @@ mod tests {
         assert!(!d.onboarded);
 
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("vText").join("settings.json");
+        let p = dir.path().join("vPrompt").join("settings.json");
         // Missing file: defaults.
         assert_eq!(Settings::load_from(&p), d);
 
@@ -233,8 +243,12 @@ mod tests {
     #[test]
     fn settings_path_under_appdata() {
         let p = settings_path_from(Some(r"C:\Users\u\AppData\Roaming".into())).unwrap();
-        assert!(p.ends_with(r"vText\settings.json"), "{}", p.display());
+        assert!(p.ends_with(r"vPrompt\settings.json"), "{}", p.display());
         assert!(settings_path_from(None).is_none());
+        // The old location stays available as the migration source.
+        let old = legacy_settings_path_from(Some(r"C:\Users\u\AppData\Roaming".into())).unwrap();
+        assert!(old.ends_with(r"vText\settings.json"), "{}", old.display());
+        assert!(legacy_settings_path_from(None).is_none());
     }
 
     #[test]
@@ -260,12 +274,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         let mut s = d.clone();
-        s.hook_dir = Some(r"D:\vtext\hook".into());
-        s.models_dir = Some(r"D:\vtext\models".into());
+        s.hook_dir = Some(r"D:\vprompt\hook".into());
+        s.models_dir = Some(r"D:\vprompt\models".into());
         s.save_to(&p).unwrap();
         let l = Settings::load_from(&p);
-        assert_eq!(l.hook_dir.as_deref(), Some(r"D:\vtext\hook"));
-        assert_eq!(l.models_dir.as_deref(), Some(r"D:\vtext\models"));
+        assert_eq!(l.hook_dir.as_deref(), Some(r"D:\vprompt\hook"));
+        assert_eq!(l.models_dir.as_deref(), Some(r"D:\vprompt\models"));
     }
 
     #[test]
@@ -297,9 +311,9 @@ mod tests {
     #[test]
     fn start_hidden_reads_the_autostart_flag() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(start_hidden(&args(&["vtext.exe", "--autostart"])));
-        assert!(!start_hidden(&args(&["vtext.exe"])));
-        assert!(!start_hidden(&args(&["vtext.exe", "--autostart=1"])));
+        assert!(start_hidden(&args(&["vprompt.exe", "--autostart"])));
+        assert!(!start_hidden(&args(&["vprompt.exe"])));
+        assert!(!start_hidden(&args(&["vprompt.exe", "--autostart=1"])));
         assert!(autostart_supported(false));
         assert!(!autostart_supported(true));
     }

@@ -1,8 +1,8 @@
 mod common;
 
 use common::golden;
-use vtext_core::text::normalize::{normalize, tokenize};
-use vtext_core::text::rules::spoken_fix;
+use vprompt_core::text::normalize::{normalize, tokenize};
+use vprompt_core::text::rules::spoken_fix;
 
 fn strs(v: &serde_json::Value) -> Vec<String> {
     v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()

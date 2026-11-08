@@ -6,14 +6,14 @@ use futures::stream::{self, BoxStream, StreamExt};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use vtext_core::check::output::Fallback;
-use vtext_core::client::chat_stream::ChatStream;
-use vtext_core::client::openai_asr::Asr;
-use vtext_core::client::{ClientError, Result};
-use vtext_core::context::claude::SessionContext;
-use vtext_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
-use vtext_core::prompt::lang::Lang;
-use vtext_core::prompt::struct_prompt::ChatMessage;
+use vprompt_core::check::output::Fallback;
+use vprompt_core::client::chat_stream::ChatStream;
+use vprompt_core::client::openai_asr::Asr;
+use vprompt_core::client::{ClientError, Result};
+use vprompt_core::context::claude::SessionContext;
+use vprompt_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
+use vprompt_core::prompt::lang::Lang;
+use vprompt_core::prompt::struct_prompt::ChatMessage;
 
 struct FakeAsr(std::result::Result<String, String>);
 
@@ -74,7 +74,7 @@ fn utt(ctx: Option<CapturedContext>, cloud: bool) -> Utterance {
         context: ctx,
         lang: Lang::Zh,
         cloud,
-        local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+        local_turn_chars: vprompt_core::context::vocab::TURN_CHARS,
     }
 }
 
@@ -238,8 +238,8 @@ const NPM: &str = "npm_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6";
 const SESSION_PW: &str = "Pa55w0rd_hunter_2024";
 
 fn secret_ctx() -> CapturedContext {
-    use vtext_core::context::claude::Turn;
-    use vtext_core::context::git::GitContext;
+    use vprompt_core::context::claude::Turn;
+    use vprompt_core::context::git::GitContext;
     let terminal = format!(
         "$ cat .env\nSTRIPE_KEY={STRIPE}\nSECRET_KEY={DJANGO}\nHF_TOKEN={HF}\n\
          DATABASE_URL=postgres://admin:{DB_PW}@db/app\n{GOOGLE}\nNPM_TOKEN={NPM}\n\
@@ -265,7 +265,7 @@ fn secret_ctx() -> CapturedContext {
         session: Some(session),
         git: Some(git),
         terminal,
-        project_vocab: vec!["vtext_core".into(), HF.into()],
+        project_vocab: vec!["vprompt_core".into(), HF.into()],
         label: "t".into(),
     }
 }
@@ -289,7 +289,7 @@ async fn cloud_sends_no_secret_to_asr_or_llm() {
     dedup.dedup();
     assert_eq!(words.len(), dedup.len());
     // Ordinary code names survive.
-    for keep in ["token_count", "parse_header", "load_settings", "connect_db", "app.py", "vtext_core", "STRIPE_KEY"] {
+    for keep in ["token_count", "parse_header", "load_settings", "connect_db", "app.py", "vprompt_core", "STRIPE_KEY"] {
         assert!(words.iter().any(|w| w == keep), "lost {keep}: {words:?}");
     }
     assert!(sent.contains("token_count"));
@@ -326,7 +326,7 @@ async fn made_up_identifier_is_marked_suspect() {
 
 #[tokio::test]
 async fn cloud_drops_names_the_redaction_masked_in_the_reply() {
-    use vtext_core::context::claude::Turn;
+    use vprompt_core::context::claude::Turn;
     // The reply puts the secret alone in backticks after a `password:` label: the name list was
     // extracted from the raw reply, but the redacted reply no longer has it.
     let reply = "The database password: `s3cret_pw`, then call `load_settings`.";
@@ -421,8 +421,8 @@ async fn local_prompt_keeps_context_names_in_refs() {
 
 #[tokio::test]
 async fn local_turn_budget_reaches_the_prompt() {
-    use vtext_core::context::claude::Turn;
-    use vtext_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
+    use vprompt_core::context::claude::Turn;
+    use vprompt_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
     let ctx = CapturedContext {
         session: Some(SessionContext {
             recent_turns: vec![Turn { role: "assistant".into(), text: "B".repeat(3000) }],
@@ -500,7 +500,7 @@ async fn repetition_loop_in_structured_falls_back_quickly() {
 
 #[test]
 fn long_repeating_unit_is_a_loop() {
-    use vtext_core::pipeline::looping;
+    use vprompt_core::pipeline::looping;
     // Qwen3.5-2B repeated this 154-char list item block; the old 80-char unit limit missed it and
     // the reply ran to the token cap (e2e s07 bad_json fallback).
     let unit = "- `tests/test_ideal_drafts_files_and_never_overwrites.py`\n- `tests/test_ideal_redraft_keeps_confirmed.py`\n";
@@ -512,7 +512,7 @@ fn long_repeating_unit_is_a_loop() {
 
 #[test]
 fn punctuation_only_periodic_output_is_not_a_loop() {
-    use vtext_core::pipeline::looping;
+    use vprompt_core::pipeline::looping;
     // A long Markdown table separator row is periodic but punctuation-only: legitimate content.
     let row = "|---|---|---|---|---|\n";
     assert!(!looping(&row.repeat(80)));
@@ -520,7 +520,7 @@ fn punctuation_only_periodic_output_is_not_a_loop() {
 
 #[test]
 fn ordinary_long_output_is_not_a_loop() {
-    use vtext_core::pipeline::looping;
+    use vprompt_core::pipeline::looping;
     let dir = format!("{}/src/prompt/s4", env!("CARGO_MANIFEST_DIR"));
     let text: String = ["ex1_zh.md", "ex2_zh.md", "ex3_zh.md", "ex1_en.md"]
         .iter()

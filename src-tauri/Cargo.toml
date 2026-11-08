@@ -1,8 +1,8 @@
 [package]
-name = "vtext"
+name = "vprompt"
 version = "0.1.0"
-description = "vText: voice to prompt for coding agents"
-authors = ["vText"]
+description = "vPrompt: voice to prompt for coding agents"
+authors = ["vPrompt"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -11,14 +11,14 @@ edition = "2024"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "vtext_lib"
+name = "vprompt_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-vtext-core = { path = "../crates/vtext-core" }
+vprompt-core = { path = "../crates/vprompt-core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
@@ -35,7 +35,7 @@ hex = "0.4"
 cpal = "0.18.2"
 hound = "3.5.1"
 arboard = "3.7.0"
-windows = { version = "0.62", features = ["Win32_UI_Accessibility", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_Globalization", "Win32_Foundation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_Security"] }
+windows = { version = "0.62", features = ["Win32_UI_Accessibility", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_Globalization", "Win32_Foundation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_Security"] }
 keyring = { version = "3", features = ["windows-native"] }
 tauri-plugin-global-shortcut = "2"
 async-trait = "0.1"

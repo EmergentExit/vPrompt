@@ -2,9 +2,9 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use vtext_core::check::output::{RefSource, StructOut};
-use vtext_core::pipeline::PipelineEvent;
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::check::output::{RefSource, StructOut};
+use vprompt_core::pipeline::PipelineEvent;
+use vprompt_core::prompt::lang::Lang;
 
 pub const OVERLAY_LABEL: &str = "overlay";
 pub const SETTINGS_LABEL: &str = "settings";
@@ -311,9 +311,9 @@ pub fn show_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vtext_core::check::output::{Ref, RefSource, StructOut};
-    use vtext_core::pipeline::PipelineEvent;
-    use vtext_core::prompt::lang::Lang;
+    use vprompt_core::check::output::{Ref, RefSource, StructOut};
+    use vprompt_core::pipeline::PipelineEvent;
+    use vprompt_core::prompt::lang::Lang;
 
     fn out(refs: Vec<Ref>) -> StructOut {
         StructOut {
@@ -430,11 +430,11 @@ mod tests {
         let e = UiEvent::Session(SessionInfo {
             id: Some("s1".into()),
             agent: Some("claude".into()),
-            label: "vtext 修复".into(),
+            label: "vprompt 修复".into(),
             cwd: Some(r"E:\p".into()),
         });
         assert_eq!(e.name(), "session");
-        assert_eq!(e.payload()["label"], "vtext 修复");
+        assert_eq!(e.payload()["label"], "vprompt 修复");
         assert_eq!(e.payload()["agent"], "claude");
 
         assert_eq!(UiEvent::Phase(Phase::Processing).payload(), serde_json::json!({"phase": "processing"}));

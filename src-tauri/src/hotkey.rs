@@ -43,7 +43,7 @@ pub fn spawn_worker(c: Arc<Controller>) -> mpsc::Sender<HotkeyMsg> {
     let (tx, rx) = mpsc::channel::<HotkeyMsg>();
     let worker = c.clone();
     std::thread::Builder::new()
-        .name("vtext-hotkey".into())
+        .name("vprompt-hotkey".into())
         .spawn(move || {
             for msg in rx {
                 match msg {
@@ -54,7 +54,7 @@ pub fn spawn_worker(c: Arc<Controller>) -> mpsc::Sender<HotkeyMsg> {
         })
         .expect("spawn hotkey worker");
     std::thread::Builder::new()
-        .name("vtext-tick".into())
+        .name("vprompt-tick".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(TICK);
@@ -185,10 +185,10 @@ pub fn apply(
 }
 
 /// User-facing reason for a hotkey that could not be registered.
-pub fn unavailable_message(lang: vtext_core::prompt::lang::Lang, hotkey: &str) -> String {
+pub fn unavailable_message(lang: vprompt_core::prompt::lang::Lang, hotkey: &str) -> String {
     match lang {
-        vtext_core::prompt::lang::Lang::Zh => format!("热键 {hotkey} 已被其他程序占用，请在设置里换一个"),
-        vtext_core::prompt::lang::Lang::En => {
+        vprompt_core::prompt::lang::Lang::Zh => format!("热键 {hotkey} 已被其他程序占用，请在设置里换一个"),
+        vprompt_core::prompt::lang::Lang::En => {
             format!("The hotkey {hotkey} is used by another program; choose another one in Settings")
         }
     }
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn unavailable_message_zh_en() {
-        use vtext_core::prompt::lang::Lang;
+        use vprompt_core::prompt::lang::Lang;
         assert!(unavailable_message(Lang::Zh, "Ctrl+Alt+Space").contains("已被其他程序占用"));
         assert!(unavailable_message(Lang::En, "Ctrl+Alt+Space").contains("used by another program"));
     }

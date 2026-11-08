@@ -1,4 +1,4 @@
-use vtext_core::redact::redact;
+use vprompt_core::redact::redact;
 
 fn assert_masked(input: &str, secret: &str) {
     let out = redact(input);
@@ -123,7 +123,7 @@ fn masks_vendor_key_shapes() {
 
 #[test]
 fn secret_like_hotwords() {
-    use vtext_core::redact::is_secret_like;
+    use vprompt_core::redact::is_secret_like;
     for w in [
         format!("sk_live_{}", "51HxAbC9".repeat(4)),
         format!("hf_{}", "AbCdEf12".repeat(4)),

@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use vtext_core::context::claude::{SessionContext, read_claude_session};
-use vtext_core::context::codex::read_codex_session;
-use vtext_core::context::current::{SessionRef, default_codex_home, list_sessions};
-use vtext_core::context::events::default_events_path;
-use vtext_core::context::git::{GitContext, git_context};
-use vtext_core::context::project_vocab::extract_project_vocab;
+use vprompt_core::context::claude::{SessionContext, read_claude_session};
+use vprompt_core::context::codex::read_codex_session;
+use vprompt_core::context::current::{SessionRef, default_codex_home, list_sessions};
+use vprompt_core::context::events::default_events_path;
+use vprompt_core::context::git::{GitContext, git_context};
+use vprompt_core::context::project_vocab::extract_project_vocab;
 
 use crate::flow::{Clock, ContextSource};
 use crate::platform::{TerminalReader, WindowHandle};
@@ -388,7 +388,7 @@ mod tests {
         assert!(!is_project_dir(Path::new(r"C:\Users\u"), Some(home)));
         assert!(!is_project_dir(Path::new(r"C:\Users\u\"), Some(home)));
         assert!(!is_project_dir(Path::new(r"C:\"), Some(home)));
-        assert!(is_project_dir(Path::new(r"C:\Users\u\code\vtext"), Some(home)));
+        assert!(is_project_dir(Path::new(r"C:\Users\u\code\vprompt"), Some(home)));
         assert!(is_project_dir(Path::new(r"E:\项目\vText"), None));
     }
 }

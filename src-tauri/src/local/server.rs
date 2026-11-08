@@ -100,12 +100,12 @@ fn log_tail_entry(p: &Path) {
     }
 }
 
-/// Server logs kept per app run: `%LOCALAPPDATA%\vText\logs`.
+/// Server logs kept per app run: `%LOCALAPPDATA%\vPrompt\logs`.
 pub fn server_log_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("vText")
+        .join("vPrompt")
         .join("logs")
 }
 
@@ -396,7 +396,7 @@ pub(crate) mod tests {
         let port = pick_free_port().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().unwrap();
         let (args, env) = fake_health_args(port);
-        let dir = std::env::temp_dir().join("vtext-test-logs");
+        let dir = std::env::temp_dir().join("vprompt-test-logs");
         let _ = std::fs::create_dir_all(&dir);
         prune_logs(&dir, KEEP_LOGS);
         let log = new_log_path(&dir, "fake");

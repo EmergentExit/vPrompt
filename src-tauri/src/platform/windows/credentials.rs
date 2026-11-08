@@ -8,7 +8,7 @@ pub struct WinCredentials {
 
 impl Default for WinCredentials {
     fn default() -> Self {
-        Self::with_service("vText")
+        Self::with_service("vPrompt")
     }
 }
 

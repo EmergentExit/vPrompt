@@ -1,12 +1,12 @@
 //! Soak test with real llama-servers through the app's `LocalRuntime` (start args, crash
 //! detection and restart). Ignored by default; run with
-//! `VTEXT_SOAK_META=<meta.json> cargo test -p vtext --lib soak -- --ignored --nocapture`.
+//! `VPROMPT_SOAK_META=<meta.json> cargo test -p vprompt --lib soak -- --ignored --nocapture`.
 //!
 //! `meta.json` maps clip ids (`s01`..) to `{session, repo, terminal, names}` (the e2e fixtures).
-//! Env: `VTEXT_SOAK_PASSES` (default 5), `VTEXT_SOAK_WAV_DIR` (default `E:\项目\vText\test-audio`),
-//! `VTEXT_SOAK_KILL_EVERY` (kill the LLM server every N utterances, 0 = never),
-//! `VTEXT_SOAK_KILL_DURING` (1: kill it 0.3 s into the utterance instead of between utterances),
-//! `VTEXT_SOAK_OUT` (JSON lines, one per utterance).
+//! Env: `VPROMPT_SOAK_PASSES` (default 5), `VPROMPT_SOAK_WAV_DIR` (default `E:\项目\vText\test-audio`),
+//! `VPROMPT_SOAK_KILL_EVERY` (kill the LLM server every N utterances, 0 = never),
+//! `VPROMPT_SOAK_KILL_DURING` (1: kill it 0.3 s into the utterance instead of between utterances),
+//! `VPROMPT_SOAK_OUT` (JSON lines, one per utterance).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use vtext_core::client::chat_stream::LlamaChat;
-use vtext_core::client::llama_asr::LlamaAsr;
-use vtext_core::context::claude::read_claude_session;
-use vtext_core::context::git::git_context;
-use vtext_core::context::project_vocab::extract_project_vocab;
-use vtext_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::client::chat_stream::LlamaChat;
+use vprompt_core::client::llama_asr::LlamaAsr;
+use vprompt_core::context::claude::read_claude_session;
+use vprompt_core::context::git::git_context;
+use vprompt_core::context::project_vocab::extract_project_vocab;
+use vprompt_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
+use vprompt_core::prompt::lang::Lang;
 
 use crate::backend::LocalRuntime;
 use crate::local::models::ModelUrls;
@@ -48,13 +48,13 @@ fn context_of(m: &Value) -> CapturedContext {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn soak_real_servers() {
-    let Ok(meta_path) = std::env::var("VTEXT_SOAK_META") else { return };
+    let Ok(meta_path) = std::env::var("VPROMPT_SOAK_META") else { return };
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(meta_path).unwrap()).unwrap();
-    let passes: usize = env_or("VTEXT_SOAK_PASSES", "5").parse().unwrap();
-    let wav_dir = PathBuf::from(env_or("VTEXT_SOAK_WAV_DIR", r"E:\项目\vText\test-audio"));
-    let kill_every: usize = env_or("VTEXT_SOAK_KILL_EVERY", "0").parse().unwrap();
-    let kill_during = env_or("VTEXT_SOAK_KILL_DURING", "0") == "1";
-    let mut out = std::env::var("VTEXT_SOAK_OUT").ok().map(|p| std::fs::File::create(p).unwrap());
+    let passes: usize = env_or("VPROMPT_SOAK_PASSES", "5").parse().unwrap();
+    let wav_dir = PathBuf::from(env_or("VPROMPT_SOAK_WAV_DIR", r"E:\项目\vText\test-audio"));
+    let kill_every: usize = env_or("VPROMPT_SOAK_KILL_EVERY", "0").parse().unwrap();
+    let kill_during = env_or("VPROMPT_SOAK_KILL_DURING", "0") == "1";
+    let mut out = std::env::var("VPROMPT_SOAK_OUT").ok().map(|p| std::fs::File::create(p).unwrap());
 
     let models = tempfile::tempdir().unwrap();
     let rt = Arc::new(LocalRuntime::new(models.path().to_path_buf()));

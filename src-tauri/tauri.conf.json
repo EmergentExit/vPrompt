@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "vText",
+  "productName": "vPrompt",
   "version": "0.1.0",
-  "identifier": "dev.vtext.app",
+  "identifier": "dev.vprompt.app",
   "build": {
     "beforeDevCommand": "node tools/build-hook.mjs && npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "settings",
-        "title": "vText",
+        "title": "vPrompt",
         "width": 760,
         "height": 640,
         "visible": false,
@@ -21,7 +21,7 @@
       },
       {
         "label": "overlay",
-        "title": "vText",
+        "title": "vPrompt",
         "width": 640,
         "height": 300,
         "visible": false,
@@ -49,7 +49,7 @@
       "icons/icon.ico"
     ],
     "externalBin": [
-      "binaries/vtext-claude-hook"
+      "binaries/vprompt-claude-hook"
     ]
   }
 }

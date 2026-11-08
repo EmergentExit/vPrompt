@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde::Serialize;
 use tokio::sync::watch;
-use vtext_core::client::chat_stream::{LlamaChat, OpenAiChat};
-use vtext_core::client::llama_asr::LlamaAsr;
-use vtext_core::client::openai_asr::OpenAiAsr;
-use vtext_core::prompt::lang::{Lang, resolve_output_lang};
+use vprompt_core::client::chat_stream::{LlamaChat, OpenAiChat};
+use vprompt_core::client::llama_asr::LlamaAsr;
+use vprompt_core::client::openai_asr::OpenAiAsr;
+use vprompt_core::prompt::lang::{Lang, resolve_output_lang};
 
 use crate::flow::{Backend, Clients, Ui};
 use crate::local::download::download;
@@ -210,7 +210,7 @@ pub fn tier_sizes(urls: &ModelUrls) -> TierSizes {
 pub enum ModelsDirSource {
     /// The user chose a folder in Settings.
     Configured,
-    /// `%LOCALAPPDATA%\vText\models`.
+    /// `%LOCALAPPDATA%\vPrompt\models`.
     Default,
     /// The dev model folder, used when the default folder is absent.
     Dev,
@@ -226,12 +226,12 @@ impl ModelsDirSource {
     }
 }
 
-/// `<local_app_data>\vText\models` (or the temp dir when it is unset).
+/// `<local_app_data>\vPrompt\models` (or the temp dir when it is unset).
 pub fn default_models_dir_in(local_app_data: Option<&Path>) -> PathBuf {
     local_app_data
         .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir)
-        .join("vText")
+        .join("vPrompt")
         .join("models")
 }
 
@@ -247,7 +247,7 @@ pub fn dev_models_present() -> bool {
 }
 
 /// Where downloaded models go, and why. A chosen folder always wins; without
-/// one, `%LOCALAPPDATA%\vText\models` is used, falling back to the dev folder
+/// one, `%LOCALAPPDATA%\vPrompt\models` is used, falling back to the dev folder
 /// only when that default folder does not exist yet and the dev files do.
 pub fn resolve_models_dir(
     configured: Option<&str>,
@@ -521,7 +521,7 @@ impl LocalRuntime {
         let models_dir = self.models_dir();
         let starter = self.starter.clone();
         std::thread::Builder::new()
-            .name("vtext-local-start".into())
+            .name("vprompt-local-start".into())
             .spawn(move || {
                 let tier = preferred
                     .or(cached)
@@ -610,7 +610,7 @@ impl Backend for AppBackend {
                     asr: Arc::new(OpenAiAsr::new(&self.openai_base, key.clone(), CLOUD_ASR_MODEL)),
                     llm: Arc::new(OpenAiChat::new(&self.openai_base, key, CLOUD_LLM_MODEL, CLOUD_REASONING)),
                     cloud: true,
-                    local_turn_chars: vtext_core::context::vocab::TURN_CHARS,
+                    local_turn_chars: vprompt_core::context::vocab::TURN_CHARS,
                     tier: "cloud",
                 })
             }
@@ -806,17 +806,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // Unset + missing default + no dev files: the per-user default.
         let (p, src) = resolve_models_dir(None, Some(lad), false);
-        assert_eq!(p, lad.join("vText").join("models"));
+        assert_eq!(p, lad.join("vPrompt").join("models"));
         assert_eq!(src, ModelsDirSource::Default);
         // Unset + missing default + dev files present: the dev folder.
         let (p, src) = resolve_models_dir(None, Some(lad), true);
         assert_eq!(p, dev_models_dir());
         assert_eq!(src, ModelsDirSource::Dev);
         // An existing default folder wins over the dev fallback.
-        let default_dir = d.path().join("vText").join("models");
+        let default_dir = d.path().join("vPrompt").join("models");
         std::fs::create_dir_all(&default_dir).unwrap();
         let (p, src) = resolve_models_dir(None, Some(&d.path().join("")), true);
-        assert_eq!(p, d.path().join("vText").join("models"));
+        assert_eq!(p, d.path().join("vPrompt").join("models"));
         assert_eq!(src, ModelsDirSource::Default);
         // A chosen folder always wins.
         let chosen = d.path().join("elsewhere");
@@ -824,7 +824,7 @@ mod tests {
         assert_eq!(p, chosen);
         assert_eq!(src, ModelsDirSource::Configured);
         let (p, _) = resolve_models_dir(Some("  "), Some(lad), false);
-        assert_eq!(p, lad.join("vText").join("models"));
+        assert_eq!(p, lad.join("vPrompt").join("models"));
     }
 
     #[test]
@@ -858,7 +858,7 @@ mod tests {
     #[test]
     fn custom_models_dir_is_used_by_the_download_plan() {
         let d = tempfile::tempdir().unwrap();
-        let custom = d.path().join("D-drive").join("vtext-models");
+        let custom = d.path().join("D-drive").join("vprompt-models");
         let u = urls(d.path());
         let mut lic = None;
         record_acceptance(&mut lic, R2T2_LICENSE_TEXT, 1);

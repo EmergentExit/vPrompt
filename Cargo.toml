@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/vtext-core", "crates/vtext-hook", "src-tauri"]
+members = ["crates/vprompt-core", "crates/vprompt-hook", "src-tauri"]
 resolver = "3"
 
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = 3
-# NOTE: no `panic = "abort"` - vtext-hook relies on catch_unwind to always exit 0, which needs unwinding.
+# NOTE: no `panic = "abort"` - vprompt-hook relies on catch_unwind to always exit 0, which needs unwinding.
 strip = true

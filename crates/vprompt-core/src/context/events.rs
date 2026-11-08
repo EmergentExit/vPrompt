@@ -1,4 +1,4 @@
-//! Agent event log: one JSON line per Claude Code hook event, appended by `vtext-hook`.
+//! Agent event log: one JSON line per Claude Code hook event, appended by `vprompt-hook`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -75,15 +75,20 @@ pub fn read_events(path: &Path) -> Vec<AgentEvent> {
         .collect()
 }
 
-/// Events file from the `VTEXT_EVENTS` value, else `<local_app_data>/vText/agent-events.jsonl`.
+/// Events file from the `VPROMPT_EVENTS` value (the old `VTEXT_EVENTS` is still
+/// accepted for one release), else `<local_app_data>/vPrompt/agent-events.jsonl`.
 pub fn events_path_from(env: Option<OsString>, local_app_data: Option<OsString>) -> Option<PathBuf> {
     if let Some(p) = env.filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    Some(PathBuf::from(local_app_data?).join("vText").join("agent-events.jsonl"))
+    Some(PathBuf::from(local_app_data?).join("vPrompt").join("agent-events.jsonl"))
 }
 
 /// Shared by the hook (writer) and the app (reader).
 pub fn default_events_path() -> Option<PathBuf> {
-    events_path_from(std::env::var_os("VTEXT_EVENTS"), std::env::var_os("LOCALAPPDATA"))
+    // Deprecated fallback for one release; the hook stays silent on stdout.
+    let env = std::env::var_os("VPROMPT_EVENTS")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("VTEXT_EVENTS").filter(|v| !v.is_empty()));
+    events_path_from(env, std::env::var_os("LOCALAPPDATA"))
 }

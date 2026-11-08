@@ -2,7 +2,7 @@
 * text=auto
 
 # Prompt texts are embedded with include_str! and pinned byte-for-byte by goldens.
-crates/vtext-core/src/prompt/s4/*.md text eol=lf
+crates/vprompt-core/src/prompt/s4/*.md text eol=lf
 
 # License texts are hashed for the recorded acceptance: keep the bytes stable.
 src-tauri/licenses/*.txt text eol=lf

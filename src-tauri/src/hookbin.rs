@@ -1,21 +1,21 @@
 //! Where the Claude Code hook binary comes from and where it is installed.
 //!
-//! The app ships the hook as a Tauri sidecar (`vtext-claude-hook.exe` next to
+//! The app ships the hook as a Tauri sidecar (`vprompt-claude-hook.exe` next to
 //! the app exe; built by `tools/build-hook.mjs`). In a plain cargo build the
-//! cargo output `vtext-hook.exe` next to the exe is used instead. Claude Code's
+//! cargo output `vprompt-hook.exe` next to the exe is used instead. Claude Code's
 //! settings.json must point at a path that survives app updates and `cargo
-//! clean`, so the hook is copied to `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`
+//! clean`, so the hook is copied to `%LOCALAPPDATA%\vPrompt\bin\vprompt-hook.exe`
 //! and that path is registered.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// Sidecar name next to the app exe (bundle `externalBin`, triple suffix stripped).
-pub const SIDECAR_EXE: &str = "vtext-claude-hook.exe";
+pub const SIDECAR_EXE: &str = "vprompt-claude-hook.exe";
 /// Cargo's own output name (dev builds).
-pub const CARGO_EXE: &str = "vtext-hook.exe";
+pub const CARGO_EXE: &str = "vprompt-hook.exe";
 /// Name of the installed copy.
-pub const INSTALLED_EXE: &str = "vtext-hook.exe";
+pub const INSTALLED_EXE: &str = "vprompt-hook.exe";
 
 /// A real Windows executable (build.rs writes an empty placeholder sidecar
 /// when the hook was not built).
@@ -30,24 +30,24 @@ pub fn find_source(exe_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Folder the hook is copied to: the chosen folder, else
-/// `<local_app_data>\vText\bin`.
+/// `<local_app_data>\vPrompt\bin`.
 pub fn resolve_hook_dir(configured: Option<&str>, local_app_data: Option<&Path>) -> PathBuf {
     match configured.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => local_app_data
             .map(Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir)
-            .join("vText")
+            .join("vPrompt")
             .join("bin"),
     }
 }
 
-/// `vtext-hook.exe` inside `dir`.
+/// `vprompt-hook.exe` inside `dir`.
 pub fn exe_in(dir: &Path) -> PathBuf {
     dir.join(INSTALLED_EXE)
 }
 
-/// `<local_app_data>\vText\bin\vtext-hook.exe`.
+/// `<local_app_data>\vPrompt\bin\vprompt-hook.exe`.
 #[cfg(test)]
 pub fn installed_path(local_app_data: &Path) -> PathBuf {
     exe_in(&resolve_hook_dir(None, Some(local_app_data)))
@@ -100,10 +100,10 @@ mod tests {
     #[test]
     fn hook_dir_defaults_to_local_app_data_and_honours_a_choice() {
         let lad = Path::new(r"C:\Users\u\AppData\Local");
-        assert_eq!(resolve_hook_dir(None, Some(lad)), lad.join("vText").join("bin"));
-        assert_eq!(resolve_hook_dir(Some("  "), Some(lad)), lad.join("vText").join("bin"));
-        assert_eq!(resolve_hook_dir(Some(r"D:\tools\vtext"), Some(lad)), Path::new(r"D:\tools\vtext"));
-        assert_eq!(exe_in(Path::new(r"D:\tools\vtext")), Path::new(r"D:\tools\vtext").join(INSTALLED_EXE));
+        assert_eq!(resolve_hook_dir(None, Some(lad)), lad.join("vPrompt").join("bin"));
+        assert_eq!(resolve_hook_dir(Some("  "), Some(lad)), lad.join("vPrompt").join("bin"));
+        assert_eq!(resolve_hook_dir(Some(r"D:\tools\vprompt"), Some(lad)), Path::new(r"D:\tools\vprompt"));
+        assert_eq!(exe_in(Path::new(r"D:\tools\vprompt")), Path::new(r"D:\tools\vprompt").join(INSTALLED_EXE));
     }
 
     #[test]
@@ -125,7 +125,7 @@ mod tests {
         std::fs::create_dir_all(src.parent().unwrap()).unwrap();
         fake_exe(&src, 1);
         let dest = installed_path(&d.path().join("lad"));
-        assert!(dest.ends_with(r"vText\bin\vtext-hook.exe"));
+        assert!(dest.ends_with(r"vPrompt\bin\vprompt-hook.exe"));
         assert!(stage(&src, &dest).unwrap());
         assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&src).unwrap());
         // Same file again: no copy.
@@ -153,10 +153,10 @@ mod tests {
         stage(&src, &dest).unwrap();
         let settings = d.path().join(".claude").join("settings.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        vtext_core::hook_install::install_hooks(&settings, &dest).unwrap();
-        assert!(vtext_core::hook_install::hooks_installed(&settings, &dest));
-        assert!(!vtext_core::hook_install::hooks_installed(&settings, &src));
+        vprompt_core::hook_install::install_hooks(&settings, &dest).unwrap();
+        assert!(vprompt_core::hook_install::hooks_installed(&settings, &dest));
+        assert!(!vprompt_core::hook_install::hooks_installed(&settings, &src));
         let raw = std::fs::read_to_string(&settings).unwrap();
-        assert!(raw.contains(r"vText\\bin\\vtext-hook.exe"), "{raw}");
+        assert!(raw.contains(r"vPrompt\\bin\\vprompt-hook.exe"), "{raw}");
     }
 }

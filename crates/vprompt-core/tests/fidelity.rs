@@ -1,5 +1,5 @@
-use vtext_core::PromptContext;
-use vtext_core::check::output::{Fallback, StructOut, enforce_fidelity, postprocess_struct};
+use vprompt_core::PromptContext;
+use vprompt_core::check::output::{Fallback, StructOut, enforce_fidelity, postprocess_struct};
 
 const TEXT: &str = "登录页面有个问题，提交按钮点了没反应，你帮我看一下 LoginForm.vue";
 

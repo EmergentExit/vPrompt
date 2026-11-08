@@ -14,17 +14,17 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Value, json};
-use vtext_core::client::Result as ClientResult;
-use vtext_core::prompt::struct_prompt::ChatMessage;
+use vprompt_core::client::Result as ClientResult;
+use vprompt_core::prompt::struct_prompt::ChatMessage;
 use tokio::sync::mpsc;
-use vtext_core::client::chat_stream::{ChatStream, LlamaChat, OpenAiChat};
-use vtext_core::client::llama_asr::LlamaAsr;
-use vtext_core::client::openai_asr::{Asr, OpenAiAsr};
-use vtext_core::context::claude::read_claude_session;
-use vtext_core::context::git::git_context;
-use vtext_core::context::project_vocab::extract_project_vocab;
-use vtext_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::client::chat_stream::{ChatStream, LlamaChat, OpenAiChat};
+use vprompt_core::client::llama_asr::LlamaAsr;
+use vprompt_core::client::openai_asr::{Asr, OpenAiAsr};
+use vprompt_core::context::claude::read_claude_session;
+use vprompt_core::context::git::git_context;
+use vprompt_core::context::project_vocab::extract_project_vocab;
+use vprompt_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
+use vprompt_core::prompt::lang::Lang;
 
 // Same values as the app's cloud defaults (src-tauri/src/backend.rs).
 const CLOUD_ASR_MODEL: &str = "gpt-4o-transcribe";
@@ -147,9 +147,9 @@ async fn main() {
     let llm: Box<dyn ChatStream> = Box::new(Recording { inner: llm, log: rec_log.clone(), prompt_out: arg(&args, "--prompt-out") });
     // Local runs emulate the app's GpuSmall tier (the 6 GB test machine).
     let local_turn_chars = if cloud {
-        vtext_core::context::vocab::TURN_CHARS
+        vprompt_core::context::vocab::TURN_CHARS
     } else {
-        vtext_core::context::vocab::LOCAL_TURN_CHARS
+        vprompt_core::context::vocab::LOCAL_TURN_CHARS
     };
     let u = Utterance { wav, context, lang: Lang::Zh, cloud, local_turn_chars };
     let (tx, mut rx) = mpsc::channel(256);

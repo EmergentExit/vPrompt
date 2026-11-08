@@ -3,20 +3,20 @@
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Runtime};
-use vtext_core::prompt::lang::Lang;
+use vprompt_core::prompt::lang::Lang;
 
 use crate::overlay::show_settings;
 use crate::settings::Mode;
 
-pub const TRAY_ID: &str = "vtext";
+pub const TRAY_ID: &str = "vprompt";
 
 /// Tooltip with the active hotkey and mode, visible without opening Settings.
 pub fn tooltip_text(hotkey: &str, mode: Mode, lang: Lang) -> String {
     match (lang, mode) {
-        (Lang::Zh, Mode::Local) => format!("vText · 按住 {hotkey} 说话 · 本地模式"),
-        (Lang::Zh, Mode::Cloud) => format!("vText · 按住 {hotkey} 说话 · 云端模式"),
-        (Lang::En, Mode::Local) => format!("vText · Hold {hotkey} to talk · Local mode"),
-        (Lang::En, Mode::Cloud) => format!("vText · Hold {hotkey} to talk · Cloud mode"),
+        (Lang::Zh, Mode::Local) => format!("vPrompt · 按住 {hotkey} 说话 · 本地模式"),
+        (Lang::Zh, Mode::Cloud) => format!("vPrompt · 按住 {hotkey} 说话 · 云端模式"),
+        (Lang::En, Mode::Local) => format!("vPrompt · Hold {hotkey} to talk · Local mode"),
+        (Lang::En, Mode::Cloud) => format!("vPrompt · Hold {hotkey} to talk · Cloud mode"),
     }
 }
 
@@ -44,7 +44,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R>> {
 
 pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<()> {
     let mut b = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("vText")
+        .tooltip("vPrompt")
         .menu(&menu(app, lang)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id().as_ref() {
@@ -94,11 +94,11 @@ mod tests {
     fn tooltip_shows_hotkey_and_mode() {
         assert_eq!(
             tooltip_text("Ctrl+Shift+Space", Mode::Cloud, Lang::Zh),
-            "vText · 按住 Ctrl+Shift+Space 说话 · 云端模式"
+            "vPrompt · 按住 Ctrl+Shift+Space 说话 · 云端模式"
         );
         assert_eq!(
             tooltip_text("Ctrl+Shift+Space", Mode::Local, Lang::En),
-            "vText · Hold Ctrl+Shift+Space to talk · Local mode"
+            "vPrompt · Hold Ctrl+Shift+Space to talk · Local mode"
         );
         assert!(tooltip_text("F5", Mode::Local, Lang::Zh).contains("本地模式"));
         assert!(tooltip_text("F5", Mode::Cloud, Lang::En).contains("Cloud mode"));

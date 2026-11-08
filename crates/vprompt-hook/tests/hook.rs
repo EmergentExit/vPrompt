@@ -2,8 +2,8 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn run(stdin: &str, events: &std::path::Path) -> std::process::Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vtext-hook"))
-        .env("VTEXT_EVENTS", events)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vprompt-hook"))
+        .env("VPROMPT_EVENTS", events)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

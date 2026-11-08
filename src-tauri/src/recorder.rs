@@ -35,7 +35,7 @@ impl RecorderThread {
         let level = Arc::new(AtomicU32::new(0));
         let lv = level.clone();
         std::thread::Builder::new()
-            .name("vtext-recorder".into())
+            .name("vprompt-recorder".into())
             .spawn(move || {
                 let mut rec = make(device);
                 let mut active = false;

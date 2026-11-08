@@ -2,10 +2,10 @@ mod common;
 
 use common::golden;
 use serde_json::Value;
-use vtext_core::PromptContext;
-use vtext_core::prompt::lang::{Lang, resolve_output_lang, try_resolve_output_lang};
-use vtext_core::prompt::schema::struct_schema;
-use vtext_core::prompt::struct_prompt::{
+use vprompt_core::PromptContext;
+use vprompt_core::prompt::lang::{Lang, resolve_output_lang, try_resolve_output_lang};
+use vprompt_core::prompt::schema::struct_schema;
+use vprompt_core::prompt::struct_prompt::{
     ChatMessage, PROMPT_VERSION, build_struct_messages, build_struct_messages_with,
 };
 
@@ -68,7 +68,7 @@ fn context_block_appended() {
             Lang::Zh => ("逐字", "只能来自 <transcript>", "刚才/那个/第二个/那个报错"),
             Lang::En => ("verbatim", "only from the <transcript>", "刚才/那个/第二个/那个报错"),
         };
-        if vtext_core::refs::has_deictic_cue(text) {
+        if vprompt_core::refs::has_deictic_cue(text) {
             assert!(extra.contains("refs") && extra.contains(verbatim), "{extra}");
         } else {
             // No reference to resolve: the schema still requires refs, so it

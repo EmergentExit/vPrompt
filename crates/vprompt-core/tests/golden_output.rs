@@ -2,8 +2,8 @@ mod common;
 
 use common::golden;
 use serde_json::Value;
-use vtext_core::PromptContext;
-use vtext_core::check::output::{
+use vprompt_core::PromptContext;
+use vprompt_core::check::output::{
     clean_output, find_additions, find_drops, parse_struct, postprocess_struct, ratio_ok,
 };
 

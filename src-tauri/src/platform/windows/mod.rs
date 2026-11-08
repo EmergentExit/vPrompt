@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod autostart;
 pub mod clipboard;
 pub mod credentials;
 pub mod dialog;
@@ -49,10 +50,10 @@ mod smoke {
     #[ignore]
     fn clipboard_sets_text() {
         let p = default_platform();
-        p.clipboard.set_text("vText smoke test").expect("set");
+        p.clipboard.set_text("vPrompt smoke test").expect("set");
         let got = arboard::Clipboard::new().unwrap().get_text().unwrap();
         println!("clipboard now: {got}");
-        assert_eq!(got, "vText smoke test");
+        assert_eq!(got, "vPrompt smoke test");
     }
 
     #[test]
@@ -68,12 +69,12 @@ mod smoke {
     #[test]
     #[ignore]
     fn credentials_roundtrip_test_service() {
-        let c = credentials::WinCredentials::with_service("vText-test");
+        let c = credentials::WinCredentials::with_service("vPrompt-test");
         c.set("dummy-secret").expect("set");
         assert_eq!(c.get().expect("get").as_deref(), Some("dummy-secret"));
         c.delete().expect("delete");
         assert_eq!(c.get().expect("get after delete"), None);
-        println!("credentials set/get/delete ok (service vText-test)");
+        println!("credentials set/get/delete ok (service vPrompt-test)");
     }
 
     #[test]
