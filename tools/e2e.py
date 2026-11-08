@@ -20,8 +20,8 @@ Options:
   --exe PATH                run_clip binary (default target/release/examples/run_clip.exe)
   --keep                    keep the temp worktrees and print the path (debugging)
 
-Env: VTEXT_ASR_BENCH (default E:\\项目\\vText\\asr-bench),
-     VTEXT_WAV_DIR (default E:\\项目\\vText\\test-audio).
+Env: VPROMPT_ASR_BENCH (default E:\\项目\\vText\\asr-bench),
+     VPROMPT_WAV_DIR (default E:\\项目\\vText\\test-audio).
 The session JSONLs are the research logs under ~/.claude/projects; the session ids come from
 asr-bench/results/session-7ecb6bd/<clip>-B/turn1.json.
 """
@@ -37,8 +37,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BENCH = Path(os.environ.get("VTEXT_ASR_BENCH", r"E:\项目\vText\asr-bench"))
-WAV_DIR = Path(os.environ.get("VTEXT_WAV_DIR", r"E:\项目\vText\test-audio"))
+BENCH = Path(os.environ.get("VPROMPT_ASR_BENCH", r"E:\项目\vText\asr-bench"))
+WAV_DIR = Path(os.environ.get("VPROMPT_WAV_DIR", r"E:\项目\vText\test-audio"))
 BASE = "7ecb6bd"
 CLIPS = [f"s{i:02d}" for i in range(1, 13)]
 HOME = Path.home()
@@ -150,11 +150,11 @@ def main():
         ap.error(f"unknown clips: {bad}")
     exe = Path(a.exe)
     if not exe.is_file():
-        ap.error(f"run_clip not found at {exe}; build it with: cargo build --release --example run_clip -p vtext-core")
+        ap.error(f"run_clip not found at {exe}; build it with: cargo build --release --example run_clip -p vprompt-core")
     out = Path(a.out) if a.out else ROOT / "target" / "e2e" / a.label
     out.mkdir(parents=True, exist_ok=True)
 
-    tmp = Path(tempfile.mkdtemp(prefix="vtext-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="vprompt-e2e-"))
     ok = False
     try:
         meta = prepare(tmp, clips)

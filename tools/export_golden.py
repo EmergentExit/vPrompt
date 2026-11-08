@@ -1,4 +1,4 @@
-"""Export golden test data from asr-bench into crates/vtext-core/tests/golden/<section>.json.
+"""Export golden test data from asr-bench into crates/vprompt-core/tests/golden/<section>.json.
 
 Usage:
     E:\\项目\\vText\\asr-bench\\.venv\\Scripts\\python tools\\export_golden.py --asr-bench E:\\项目\\vText\\asr-bench
@@ -16,7 +16,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GOLDEN = ROOT / "crates" / "vtext-core" / "tests" / "golden"
+GOLDEN = ROOT / "crates" / "vprompt-core" / "tests" / "golden"
 
 
 # ---------------------------------------------------------------- helpers

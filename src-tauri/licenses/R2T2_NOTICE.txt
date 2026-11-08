@@ -1,6 +1,6 @@
-vText 本地模式使用的语音识别模型是网易有道 Confucius4-R2T2 的量化版本（GGUF 格式，由 vText 转换）。这一修改版本未获得网易有道的认可或背书。下载和使用前请阅读并同意下面的《网易有道模型使用许可协议》（中文版与英文版不一致时以中文版为准）。
+vPrompt 本地模式使用的语音识别模型是网易有道 Confucius4-R2T2 的量化版本（GGUF 格式，由 vPrompt 转换）。这一修改版本未获得网易有道的认可或背书。下载和使用前请阅读并同意下面的《网易有道模型使用许可协议》（中文版与英文版不一致时以中文版为准）。
 
-vText local mode uses a quantized version (GGUF, converted by vText) of the NetEase Youdao Confucius4-R2T2 speech recognition model. This modified version is not endorsed by NetEase Youdao. Before downloading and using it, read and accept the NetEase Youdao Model Use License Agreement below (the Chinese version prevails in case of conflict).
+vPrompt local mode uses a quantized version (GGUF, converted by vPrompt) of the NetEase Youdao Confucius4-R2T2 speech recognition model. This modified version is not endorsed by NetEase Youdao. Before downloading and using it, read and accept the NetEase Youdao Model Use License Agreement below (the Chinese version prevails in case of conflict).
 
 Source: https://github.com/netease-youdao/Confucius4-R2T2 (MODEL_LICENSE_zh, MODEL_LICENSE)
 
