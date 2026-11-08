@@ -11,8 +11,6 @@ export function backendErrorText(e: unknown, t: Strings, hotkeyUnavailableSave: 
   if (s.includes("folder_not_writable")) return t.folderErrNotWritable;
   if (s.includes("folder_create_failed")) return t.folderErrCreateFailed;
   if (s.includes("folder_is_empty")) return t.folderErrEmpty;
-  if (s.startsWith("hook_reregister_failed")) return `${t.folderErrHookReregister}\n${s}`;
-  if (s === "hook_exe_missing") return t.folderErrHookMissing;
   if (s === "autostart_dev_build") return t.autostartDevBuild;
   if (s.startsWith("autostart_failed")) return `${t.autostartFailed}${s}`;
   return s;

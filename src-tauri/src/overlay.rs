@@ -96,7 +96,6 @@ pub enum UiEvent {
     Copied { version: Version },
     Error { message: String },
     Download(DownloadProgress),
-    Hooks { installed: bool, message: String },
 }
 
 pub fn pipeline_kind(e: &PipelineEvent) -> &'static str {
@@ -154,7 +153,6 @@ impl UiEvent {
             UiEvent::Copied { .. } => "copied",
             UiEvent::Error { .. } => "error",
             UiEvent::Download(_) => "download",
-            UiEvent::Hooks { .. } => "hooks",
         }
     }
 
@@ -168,7 +166,6 @@ impl UiEvent {
             UiEvent::Copied { version } => json!({"version": version}),
             UiEvent::Error { message } => json!({"message": message}),
             UiEvent::Download(d) => json!(d),
-            UiEvent::Hooks { installed, message } => json!({"installed": installed, "message": message}),
         }
     }
 }

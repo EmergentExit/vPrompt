@@ -43,6 +43,11 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
   border-radius: 6px; padding: 10px; font: 12px/1.5 Consolas, "Microsoft YaHei UI", monospace;
 }
 .progress-row { display: flex; gap: 10px; align-items: center; margin: 4px 0; }
+.tier-picker { margin: 10px 0; }
+.tier-picker > label { display: block; font-weight: 600; margin-bottom: 4px; }
+.tier-option { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; font-weight: normal; }
+.tier-option.disabled { opacity: 0.55; }
+.tier-option > span { flex: 1; }
 .progress-row progress { flex: 1; }
 .url-row { display: flex; flex-direction: column; margin: 8px 0; }
 .url-row input { width: 100%; }

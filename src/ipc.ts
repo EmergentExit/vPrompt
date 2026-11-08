@@ -16,6 +16,13 @@ export interface ModelUrls {
 
 export type CloseAction = "ask" | "hide" | "quit";
 export type ModelsDirSource = "configured" | "default" | "dev";
+export type LocalTierPref = "auto" | "gpu" | "gpu_small" | "cpu";
+
+export interface TierSizes {
+  gpu: number;
+  gpu_small: number;
+  cpu: number;
+}
 
 export interface Settings {
   mode: Mode;
@@ -24,6 +31,7 @@ export interface Settings {
   mic: string | null;
   hook_dir: string | null;
   models_dir: string | null;
+  local_tier_pref: LocalTierPref;
   model_urls: ModelUrls;
   license: { accepted_at: string; license_sha256: string } | null;
   onboarded: boolean;
@@ -36,18 +44,11 @@ export interface SettingsView extends Settings {
   hotkey_registered: boolean;
   hotkey_error?: string | null;
   autostart_error?: string | null;
-  hook_dir_resolved: string;
   models_dir_resolved: string;
   models_dir_source: ModelsDirSource;
   models_required_bytes: number;
-  hooks_reinstalled: boolean;
-}
-
-export interface HooksStatus {
-  installed: boolean;
-  hook_exe: string;
-  hook_exe_found: boolean;
-  settings_path: string;
+  vram_mib: number;
+  tier_sizes: TierSizes;
 }
 
 export interface SessionInfo {
@@ -123,7 +124,6 @@ export interface EventMap {
   copied: { version: "structured" | "clean" };
   error: { message: string };
   download: DownloadEvent;
-  hooks: { installed: boolean; message: string };
 }
 
 export const api = {
@@ -135,9 +135,6 @@ export const api = {
   openLogFolder: () => invoke<string>("open_log_folder"),
   setApiKey: (key: string) => invoke<null>("set_api_key", { key }),
   hasApiKey: () => invoke<boolean>("has_api_key"),
-  installHooks: () => invoke<HooksStatus>("install_claude_hooks"),
-  uninstallHooks: () => invoke<HooksStatus>("uninstall_claude_hooks"),
-  hooksStatus: () => invoke<HooksStatus>("claude_hooks_status"),
   listSessions: () => invoke<SessionInfo[]>("list_sessions"),
   pickSession: (id: string) => invoke<null>("pick_session", { id }),
   choose: (version: "structured" | "clean" | "preferred") => invoke<null>("choose", { version }),

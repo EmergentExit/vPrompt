@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::local::hardware::LocalTierPref;
 use crate::local::models::{LicenseAcceptance, ModelUrls};
 
 /// Ctrl+Alt+Space was the plan default but is taken by another program on the dev machine.
@@ -71,6 +72,8 @@ pub struct Settings {
     pub hook_dir: Option<String>,
     /// Folder for downloaded models; None = `%LOCALAPPDATA%\vText\models`.
     pub models_dir: Option<String>,
+    /// Local setup choice; "auto" = the best this machine can run.
+    pub local_tier_pref: LocalTierPref,
     pub model_urls: ModelUrls,
     /// R2T2 license acceptance; only the backend records it.
     pub license: Option<LicenseAcceptance>,
@@ -90,6 +93,7 @@ impl Default for Settings {
             mic: None,
             hook_dir: None,
             models_dir: None,
+            local_tier_pref: LocalTierPref::Auto,
             model_urls: ModelUrls::default(),
             license: None,
             onboarded: false,
@@ -246,6 +250,7 @@ mod tests {
         let d = Settings::default();
         assert_eq!(d.hook_dir, None);
         assert_eq!(d.models_dir, None);
+        assert_eq!(d.local_tier_pref, LocalTierPref::Auto);
         assert!(d.autostart, "autostart is on by default");
         assert_eq!(d.close_action, CloseAction::Ask);
         let dir = tempfile::tempdir().unwrap();
@@ -278,6 +283,11 @@ mod tests {
             serde_json::from_str(r#"{"close_action":"quit","autostart":false}"#).unwrap();
         assert_eq!(s.close_action, CloseAction::Quit);
         assert!(!s.autostart);
+        // Tier preference values and the default.
+        assert_eq!(s.local_tier_pref, LocalTierPref::Auto);
+        let s: Settings =
+            serde_json::from_str(r#"{"local_tier_pref":"gpu_small"}"#).unwrap();
+        assert_eq!(s.local_tier_pref, LocalTierPref::GpuSmall);
     }
 
     #[test]

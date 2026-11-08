@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use serde::Serialize;
 use tokio::sync::watch;
 use vtext_core::client::chat_stream::{LlamaChat, OpenAiChat};
 use vtext_core::client::llama_asr::LlamaAsr;
@@ -172,6 +173,30 @@ pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Res
 /// (~6.3 GiB on disk), plus headroom for the `.part` file.
 pub const MODELS_REQUIRED_BYTES: u64 = 7 * 1024 * 1024 * 1024;
 
+/// Approximate download size of each local setup (bytes), summed from the
+/// configured model sources. 0 when a source is a URL (size not known yet).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TierSizes {
+    pub gpu: u64,
+    pub gpu_small: u64,
+    pub cpu: u64,
+}
+
+/// Bytes of a `file://`/plain-path source; 0 for http(s) or a missing file.
+fn source_len(url: &str) -> u64 {
+    source_path(url).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Download size per setup, from the model file list.
+pub fn tier_sizes(urls: &ModelUrls) -> TierSizes {
+    let shared = source_len(&urls.asr_gguf) + source_len(&urls.asr_mmproj);
+    TierSizes {
+        gpu: shared + source_len(&urls.llm_gguf_gpu),
+        gpu_small: shared + source_len(&urls.llm_gguf_gpu_small),
+        cpu: shared + source_len(&urls.llm_gguf_cpu),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelsDirSource {
     /// The user chose a folder in Settings.
@@ -317,7 +342,10 @@ struct LocalInner {
 /// switch or quit). Dropping them kills the processes.
 pub struct LocalRuntime {
     inner: Arc<Mutex<LocalInner>>,
+    /// Detected best setup (nvidia-smi, cached).
     tier: Arc<OnceLock<Tier>>,
+    /// Setup chosen in Settings (`auto` is resolved before it gets here).
+    preferred_tier: Mutex<Option<Tier>>,
     /// Changeable from Settings; servers are stopped when it changes.
     models_dir: Mutex<PathBuf>,
     starter: Arc<Starter>,
@@ -357,6 +385,7 @@ impl LocalRuntime {
         Self {
             inner: Arc::default(),
             tier: Arc::default(),
+            preferred_tier: Mutex::new(None),
             models_dir: Mutex::new(models_dir),
             starter: Arc::new(start_servers),
         }
@@ -367,6 +396,7 @@ impl LocalRuntime {
         let rt = Self {
             inner: Arc::default(),
             tier: Arc::default(),
+            preferred_tier: Mutex::new(None),
             models_dir: Mutex::new(PathBuf::new()),
             starter,
         };
@@ -390,9 +420,27 @@ impl LocalRuntime {
         }
     }
 
-    /// Hardware tier (nvidia-smi, cached). Blocks up to 5 s on first call.
+    /// Hardware tier (the chosen setup, else nvidia-smi's best). Blocks up to
+    /// 5 s on first call.
     pub fn tier(&self) -> Tier {
+        if let Some(t) = *lock(&self.preferred_tier) {
+            return t;
+        }
         *self.tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()))
+    }
+
+    /// Uses a setup chosen in Settings/machine detection; running servers are
+    /// stopped when it changes.
+    pub fn set_tier(&self, tier: Tier) {
+        let mut g = lock(&self.preferred_tier);
+        if *g == Some(tier) {
+            return;
+        }
+        let old = g.replace(tier);
+        drop(g);
+        if old.is_some() {
+            self.stop();
+        }
     }
 
     pub fn models_dir(&self) -> PathBuf {
@@ -459,13 +507,16 @@ impl LocalRuntime {
         }
         ui.emit(UiEvent::Status { key: "local_starting".into(), message: overlay::local_starting(lang).into() });
         let inner = self.inner.clone();
-        let tier = self.tier.clone();
+        let preferred = *lock(&self.preferred_tier);
+        let cached = self.tier.get().copied();
         let models_dir = self.models_dir();
         let starter = self.starter.clone();
         std::thread::Builder::new()
             .name("vtext-local-start".into())
             .spawn(move || {
-                let tier = *tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()));
+                let tier = preferred
+                    .or(cached)
+                    .unwrap_or_else(|| detect_tier(query_nvidia_smi().as_deref()));
                 let t = Instant::now();
                 let started = starter(tier, &urls, &models_dir, lang);
                 let mut g = lock(&inner);
@@ -803,6 +854,25 @@ mod tests {
     #[test]
     fn required_free_space_is_stated() {
         assert_eq!(MODELS_REQUIRED_BYTES, 7 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn tier_sizes_sum_the_model_files() {
+        let d = tempfile::tempdir().unwrap();
+        let u = urls(d.path());
+        let write = |name: &str, n: u64| std::fs::write(d.path().join(name), vec![0u8; n as usize]).unwrap();
+        write("src-asr.gguf", 10);
+        write("src-mm.gguf", 5);
+        write("src-gemma.gguf", 100);
+        write("src-gemma-e2b.gguf", 60);
+        write("src-qwen.gguf", 20);
+        assert_eq!(
+            tier_sizes(&u),
+            TierSizes { gpu: 115, gpu_small: 75, cpu: 35 }
+        );
+        // Unknown sources (URLs) contribute 0.
+        let d2 = tempfile::tempdir().unwrap();
+        assert_eq!(tier_sizes(&urls(d2.path())), TierSizes::default());
     }
 
     #[test]

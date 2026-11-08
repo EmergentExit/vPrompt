@@ -13,25 +13,79 @@ pub const GPU_SMALL_MIN_MIB: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tier {
-    /// >= 7680 MiB: R2T2 and Gemma-4-E4B on the GPU.
+    /// >= 7680 MiB: the full-quality setup on the GPU.
     Gpu,
-    /// 4096..7680 MiB: R2T2 and Qwen3.5-2B on the GPU.
+    /// 4096..7680 MiB: the low-memory GPU setup.
     GpuSmall,
     Cpu,
 }
 
+impl Tier {
+    pub fn as_pref(self) -> LocalTierPref {
+        match self {
+            Tier::Gpu => LocalTierPref::Gpu,
+            Tier::GpuSmall => LocalTierPref::GpuSmall,
+            Tier::Cpu => LocalTierPref::Cpu,
+        }
+    }
+}
+
+/// The user's local-setup choice; "auto" = the best setup this machine can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalTierPref {
+    #[default]
+    Auto,
+    Gpu,
+    GpuSmall,
+    Cpu,
+}
+
+/// Largest single-card VRAM in the nvidia-smi CSV (0 when unparsable).
+pub fn vram_from_csv(nvidia_smi_csv: Option<&str>) -> u64 {
+    nvidia_smi_csv
+        .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max())
+        .unwrap_or(0)
+}
+
 /// Parses `nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits` output.
 pub fn detect_tier(nvidia_smi_csv: Option<&str>) -> Tier {
-    // The biggest single card decides (the servers do not span cards).
-    let best = nvidia_smi_csv
-        .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max())
-        .unwrap_or(0);
-    if best >= GPU_MIN_MIB {
+    best_tier(vram_from_csv(nvidia_smi_csv))
+}
+
+/// The best setup for this much VRAM.
+pub fn best_tier(vram_mib: u64) -> Tier {
+    if vram_mib >= GPU_MIN_MIB {
         Tier::Gpu
-    } else if best >= GPU_SMALL_MIN_MIB {
+    } else if vram_mib >= GPU_SMALL_MIN_MIB {
         Tier::GpuSmall
     } else {
         Tier::Cpu
+    }
+}
+
+/// Whether a setup can run on this much VRAM. The CPU setup always can.
+pub fn tier_available(tier: Tier, vram_mib: u64) -> bool {
+    match tier {
+        Tier::Gpu => vram_mib >= GPU_MIN_MIB,
+        Tier::GpuSmall => vram_mib >= GPU_SMALL_MIN_MIB,
+        Tier::Cpu => true,
+    }
+}
+
+/// Honours `pref` when runnable, else falls back to the best runnable setup.
+/// Returns whether it fell back (the caller logs it).
+pub fn choose_tier(pref: LocalTierPref, vram_mib: u64) -> (Tier, bool) {
+    let want = match pref {
+        LocalTierPref::Auto => return (best_tier(vram_mib), false),
+        LocalTierPref::Gpu => Tier::Gpu,
+        LocalTierPref::GpuSmall => Tier::GpuSmall,
+        LocalTierPref::Cpu => Tier::Cpu,
+    };
+    if tier_available(want, vram_mib) {
+        (want, false)
+    } else {
+        (best_tier(vram_mib), true)
     }
 }
 
@@ -83,6 +137,11 @@ pub fn current_tier() -> Tier {
     detect_tier(query_nvidia_smi().as_deref())
 }
 
+/// Detected VRAM in MiB (0 when nvidia-smi is unavailable).
+pub fn vram_mib_now() -> u64 {
+    vram_from_csv(query_nvidia_smi().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +160,39 @@ mod tests {
         assert_eq!(detect_tier(Some("4096\n8192\n")), Tier::Gpu);
         assert_eq!(detect_tier(Some("2048\n6144\n")), Tier::GpuSmall);
         assert_eq!(detect_tier(Some("garbage")), Tier::Cpu);
+    }
+
+    #[test]
+    fn setup_availability_and_default_pre_selection() {
+        for (mib, best) in [
+            (0, Tier::Cpu),
+            (4095, Tier::Cpu),
+            (4096, Tier::GpuSmall),
+            (6144, Tier::GpuSmall),
+            (7679, Tier::GpuSmall),
+            (7680, Tier::Gpu),
+            (8192, Tier::Gpu),
+        ] {
+            assert_eq!(best_tier(mib), best, "{mib} MiB");
+            assert!(tier_available(Tier::Cpu, mib));
+            assert_eq!(tier_available(Tier::GpuSmall, mib), mib >= 4096, "{mib} MiB");
+            assert_eq!(tier_available(Tier::Gpu, mib), mib >= 7680, "{mib} MiB");
+            assert_eq!(choose_tier(LocalTierPref::Auto, mib), (best, false));
+        }
+    }
+
+    #[test]
+    fn persisted_preference_is_honoured_and_falls_back_when_unrunnable() {
+        // Each explicit choice is kept when it can run.
+        assert_eq!(choose_tier(LocalTierPref::Gpu, 8192), (Tier::Gpu, false));
+        assert_eq!(choose_tier(LocalTierPref::GpuSmall, 6144), (Tier::GpuSmall, false));
+        assert_eq!(choose_tier(LocalTierPref::Cpu, 8192), (Tier::Cpu, false));
+        // Unrunnable choices fall back to the best runnable setup.
+        assert_eq!(choose_tier(LocalTierPref::Gpu, 6144), (Tier::GpuSmall, true));
+        assert_eq!(choose_tier(LocalTierPref::Gpu, 2048), (Tier::Cpu, true));
+        assert_eq!(choose_tier(LocalTierPref::GpuSmall, 2048), (Tier::Cpu, true));
+        // The CPU setup is always runnable, even on a strong GPU.
+        assert_eq!(choose_tier(LocalTierPref::Cpu, 0), (Tier::Cpu, false));
     }
 
     #[test]

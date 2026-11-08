@@ -135,6 +135,17 @@ pub fn reregister_hooks(settings_json: &Path, old_exe: &Path, new_exe: &Path) ->
     Ok(true)
 }
 
+/// Silent startup helper: installs when the registration is missing or broken,
+/// does nothing when it is already correct. Idempotent; an invalid settings
+/// file is an error (the caller logs it and keeps starting normally).
+pub fn ensure_installed(settings_json: &Path, hook_exe: &Path) -> io::Result<bool> {
+    if hooks_installed(settings_json, hook_exe) {
+        return Ok(false);
+    }
+    install_hooks(settings_json, hook_exe)?;
+    Ok(true)
+}
+
 pub fn hooks_installed(settings_json: &Path, hook_exe: &Path) -> bool {
     let Ok(Some(v)) = load(settings_json) else {
         return false;
@@ -185,6 +196,48 @@ mod tests {
         // Not installed for the old path: nothing to do.
         assert!(!reregister_hooks(&settings, &old, &new).unwrap());
         assert!(!reregister_hooks(&settings, &new, &new).unwrap());
+    }
+
+    fn hook_count(settings: &Path, ev: &str) -> usize {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        v["hooks"][ev].as_array().unwrap().iter().map(|e| e["hooks"].as_array().unwrap().len()).sum()
+    }
+
+    #[test]
+    fn ensure_installed_runs_once_and_heals_a_broken_registration() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join("settings.json");
+        let exe = d.path().join("vtext-hook.exe");
+        fake_exe(&exe);
+        assert!(ensure_installed(&settings, &exe).unwrap(), "first start installs");
+        assert!(hooks_installed(&settings, &exe));
+        assert_eq!(hook_count(&settings, "SessionStart"), 1);
+        assert_eq!(hook_count(&settings, "UserPromptSubmit"), 1);
+        // Second start: already correct, no rewrite.
+        let before = std::fs::metadata(&settings).unwrap().modified().unwrap();
+        assert!(!ensure_installed(&settings, &exe).unwrap());
+        assert_eq!(std::fs::metadata(&settings).unwrap().modified().unwrap(), before);
+
+        // Break one event; the next start heals it without duplicating.
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        v.as_object_mut().unwrap().get_mut("hooks").unwrap().as_object_mut().unwrap().remove("UserPromptSubmit");
+        std::fs::write(&settings, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        assert!(!hooks_installed(&settings, &exe));
+        assert!(ensure_installed(&settings, &exe).unwrap(), "broken registration is healed");
+        assert!(hooks_installed(&settings, &exe));
+        assert_eq!(hook_count(&settings, "SessionStart"), 1);
+        assert_eq!(hook_count(&settings, "UserPromptSubmit"), 1);
+    }
+
+    #[test]
+    fn ensure_installed_failure_does_not_touch_a_broken_config() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = d.path().join("settings.json");
+        let exe = d.path().join("vtext-hook.exe");
+        fake_exe(&exe);
+        std::fs::write(&settings, "{not json").unwrap();
+        assert!(ensure_installed(&settings, &exe).is_err());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{not json");
     }
 
     #[test]

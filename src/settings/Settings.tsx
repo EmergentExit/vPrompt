@@ -6,10 +6,10 @@ import { backendErrorText, gb } from "../errors";
 import Onboarding from "../onboarding/Onboarding";
 import ApiKeyForm from "./ApiKeyForm";
 import FolderField from "./FolderField";
-import HooksPanel from "./HooksPanel";
 import HotkeyBanner from "./HotkeyBanner";
 import HotkeyField from "./HotkeyField";
 import LocalPanel from "./LocalPanel";
+import TierPicker from "./TierPicker";
 
 function toData(v: SettingsView): SettingsData {
   const {
@@ -17,11 +17,9 @@ function toData(v: SettingsView): SettingsData {
     hotkey_registered: _r,
     hotkey_error: _e,
     autostart_error: _ae,
-    hook_dir_resolved: _hd,
     models_dir_resolved: _md,
     models_dir_source: _ms,
     models_required_bytes: _mb,
-    hooks_reinstalled: _hr,
     ...rest
   } = v;
   return rest;
@@ -64,7 +62,7 @@ export default function Settings() {
       const v = await api.saveSettings(draft, action);
       apply(v);
       if (!silent) {
-        setMsg({ ok: true, text: v.hooks_reinstalled ? `${t.saved}\n${t.hooksReregistered}` : t.saved });
+        setMsg({ ok: true, text: t.saved });
       }
       return v;
     } catch (e) {
@@ -115,11 +113,20 @@ export default function Settings() {
           </label>
         </div>
         {draft.mode === "local" && (
-          <LocalPanel
-            t={t}
-            offerDownload
-            beforeDownload={async () => (await persist(undefined, true)) !== null}
-          />
+          <>
+            <TierPicker
+              t={t}
+              vramMib={view.vram_mib}
+              sizes={view.tier_sizes}
+              value={draft.local_tier_pref}
+              onChange={(v) => set("local_tier_pref", v)}
+            />
+            <LocalPanel
+              t={t}
+              offerDownload
+              beforeDownload={async () => (await persist(undefined, true)) !== null}
+            />
+          </>
         )}
       </section>
 
@@ -181,19 +188,6 @@ export default function Settings() {
             </div>
           </div>
         )}
-      </section>
-
-      <section>
-        <label>{t.hooks}</label>
-        <HooksPanel t={t} />
-        <FolderField
-          t={t}
-          label={t.hookDir}
-          value={draft.hook_dir}
-          resolved={view.hook_dir_resolved}
-          hint={t.hookDirHelp}
-          onChange={(v) => set("hook_dir", v)}
-        />
       </section>
 
       <section>

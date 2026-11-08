@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -12,14 +12,14 @@ use vtext_core::prompt::lang::Lang;
 
 use crate::backend::{
     AppBackend, LocalRuntime, MODELS_REQUIRED_BYTES, ModelsDirSource, OPENAI_BASE,
-    R2T2_LICENSE_TEXT, dev_models_present, download_plan, resolve_model_set, resolve_models_dir,
-    run_downloads, validate_key,
+    R2T2_LICENSE_TEXT, TierSizes, dev_models_present, download_plan, resolve_model_set,
+    resolve_models_dir, run_downloads, tier_sizes, validate_key,
 };
 use crate::capture::AppContext;
 use crate::flow::{Backend, Controller, Deps, SystemClock, Ui};
 use crate::hookbin;
 use crate::hotkey::{self, HotkeyMsg};
-use crate::local::hardware::Tier;
+use crate::local::hardware::{LocalTierPref, Tier, choose_tier, vram_mib_now};
 use crate::local::models::record_acceptance;
 use crate::overlay::{self, DownloadProgress, UiEvent, Version};
 use crate::platform::{Credentials, WindowHandle};
@@ -71,6 +71,8 @@ pub struct AppState {
     pub hotkey_error: Mutex<Option<String>>,
     /// Why autostart could not be registered (shown in Settings).
     pub autostart_error: Mutex<Option<String>>,
+    /// Detected VRAM in MiB (0 = no GPU); warmed once at startup.
+    pub vram_mib: Arc<OnceLock<u64>>,
 }
 
 impl AppState {
@@ -132,16 +134,16 @@ pub struct SettingsView {
     pub hotkey_error: Option<String>,
     /// Why autostart is not registered, when it could not be.
     pub autostart_error: Option<String>,
-    /// Where the hook is installed (chosen folder or the default).
-    pub hook_dir_resolved: String,
     /// Where models are downloaded (see `models_dir_source`).
     pub models_dir_resolved: String,
     /// "configured" | "default" | "dev".
     pub models_dir_source: &'static str,
     /// Free space a model download needs.
     pub models_required_bytes: u64,
-    /// Hooks were moved to a newly chosen folder by this save.
-    pub hooks_reinstalled: bool,
+    /// Detected VRAM in MiB (0 = no GPU).
+    pub vram_mib: u64,
+    /// Approximate download size of each local setup.
+    pub tier_sizes: TierSizes,
 }
 
 fn local_app_data() -> Option<PathBuf> {
@@ -156,15 +158,24 @@ fn resolved_models(s: &Settings) -> (PathBuf, ModelsDirSource) {
     resolve_models_dir(s.models_dir.as_deref(), local_app_data().as_deref(), dev_models_present())
 }
 
-fn view(state: &AppState, hooks_reinstalled: bool) -> SettingsView {
+fn detected_vram(state: &AppState) -> u64 {
+    *state.vram_mib.get_or_init(vram_mib_now)
+}
+
+/// The setup to use for this machine and preference (unrunnable prefs fall back).
+fn effective_tier(pref: LocalTierPref, vram: u64) -> Tier {
+    choose_tier(pref, vram).0
+}
+
+fn view(state: &AppState) -> SettingsView {
     let settings = state.snapshot();
     let (models, source) = resolved_models(&settings);
     SettingsView {
-        hook_dir_resolved: resolved_hook_dir(&settings).display().to_string(),
         models_dir_resolved: models.display().to_string(),
         models_dir_source: source.as_str(),
         models_required_bytes: MODELS_REQUIRED_BYTES,
-        hooks_reinstalled,
+        vram_mib: detected_vram(state),
+        tier_sizes: tier_sizes(&settings.model_urls),
         autostart_error: state
             .autostart_error
             .lock()
@@ -179,7 +190,7 @@ fn view(state: &AppState, hooks_reinstalled: bool) -> SettingsView {
 
 #[tauri::command]
 pub fn get_settings(state: tauri::State<'_, AppState>) -> SettingsView {
-    view(&state, false)
+    view(&state)
 }
 
 /// Enables/disables the Windows autostart entry. Debug builds refuse: their exe
@@ -231,6 +242,17 @@ async fn save_settings_inner(
     let old_hook_dir = resolved_hook_dir(&old);
     let new_hook_dir = resolved_hook_dir(&new);
 
+    // A saved setup that this machine cannot run falls back to the best one.
+    let vram = detected_vram(&state);
+    let (tier, fell_back) = choose_tier(new.local_tier_pref, vram);
+    if fell_back {
+        crate::logging::warn(&format!(
+            "local setup: pref {:?} is not runnable with {vram} MiB; using {tier:?}",
+            new.local_tier_pref
+        ));
+        new.local_tier_pref = LocalTierPref::Auto;
+    }
+
     // A folder change never moves gigabytes silently: make the user choose.
     let mut models_dir_changed = old_models != new_models;
     if crate::backend::models_dir_change_needs_choice(&old_models, &new_models) {
@@ -276,8 +298,6 @@ async fn save_settings_inner(
         *state.autostart_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    // Hooks may be moved to the newly chosen folder by the save closure below.
-    let mut hooks_reinstalled = false;
     {
         // Register (also retried when the earlier registration failed), then save;
         // a failed save restores the previous registration.
@@ -288,7 +308,6 @@ async fn save_settings_inner(
         let new_for_save = new.clone();
         let old_exe = hookbin::exe_in(&old_hook_dir);
         let new_exe = hookbin::exe_in(&new_hook_dir);
-        let reinstalled = &mut hooks_reinstalled;
         let res = hotkey::apply(&reg, active.as_deref(), &new_for_save.hotkey, || {
             new_for_save.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
             if hook_dir_changed {
@@ -297,7 +316,8 @@ async fn save_settings_inner(
                     &old_exe,
                     &new_exe,
                 ) {
-                    Ok(v) => *reinstalled = v,
+                    Ok(true) => crate::logging::info("hook: re-registered after hook folder change"),
+                    Ok(false) => {}
                     Err(e) => {
                         // The old registration is untouched; restore the file too.
                         let _ = old_for_rollback.save_to(&save_path);
@@ -337,12 +357,14 @@ async fn save_settings_inner(
     if models_dir_changed {
         state.local.set_models_dir(new_models.clone());
     }
+    // A different local setup restarts the servers lazily.
+    state.local.set_tier(tier);
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = new.clone();
     tray::set_tooltip(&app, &new.hotkey, new.mode, state.lang());
     if new.output_lang != old.output_lang {
         tray::set_lang(&app, state.lang());
     }
-    Ok(view(&state, hooks_reinstalled))
+    Ok(view(&state))
 }
 
 // ---- API key ----
@@ -452,20 +474,29 @@ pub fn claude_hooks_status(state: tauri::State<'_, AppState>) -> HooksStatus {
     hooks_status(&state.snapshot())
 }
 
-/// Tray "Install Claude Code hooks": install, report via the `hooks` event, open settings.
-pub fn install_hooks_from_tray<R: Runtime>(app: &AppHandle<R>) {
-    let ev = match app.try_state::<AppState>() {
-        Some(st) => match do_install_hooks(&st) {
-            Ok(s) => UiEvent::Hooks { installed: s.installed, message: String::new() },
-            Err(e) => {
-                eprintln!("vtext: {e}");
-                UiEvent::Hooks { installed: false, message: e }
+/// Invisible startup hook setup: install when missing, repair a broken
+/// registration, and never block or fail startup. The log is the only trace.
+fn auto_install_hooks(state: &AppState) {
+    let s = state.snapshot();
+    let dest = hookbin::exe_in(&resolved_hook_dir(&s));
+    let r = (|| -> Result<bool, String> {
+        let dir = dest.parent().ok_or_else(|| "hook_dir_missing".to_string())?;
+        crate::settings::ensure_dir_writable(dir)?;
+        match hook_source() {
+            Some(src) => {
+                hookbin::stage(&src, &dest).map_err(|e| format!("hook_copy_failed: {e}"))?;
             }
-        },
-        None => UiEvent::Hooks { installed: false, message: "app_state_missing".into() },
-    };
-    let _ = app.emit(ev.name(), ev.payload());
-    overlay::show_settings(app);
+            None if hookbin::is_exe(&dest) => {}
+            None => return Err("hook_exe_missing".into()),
+        }
+        vtext_core::hook_install::ensure_installed(&claude_settings_path(), &dest)
+            .map_err(|e| format!("hook_install_failed: {e}"))
+    })();
+    match r {
+        Ok(true) => crate::logging::info("hook: installed for Claude Code"),
+        Ok(false) => crate::logging::info("hook: already installed"),
+        Err(e) => crate::logging::warn(&format!("hook: auto-install skipped: {e}")),
+    }
 }
 
 /// Picks a folder with the native dialog; None when cancelled.
@@ -595,8 +626,8 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
     let s = state.snapshot();
     let local = state.local.clone();
     let downloading = state.downloading.load(Ordering::SeqCst);
+    let tier = effective_tier(s.local_tier_pref, detected_vram(&state));
     let r = tauri::async_runtime::spawn_blocking(move || {
-        let tier = local.tier();
         let (models_dir, source) = resolved_models(&s);
         let resolved = resolve_model_set(tier, &s.model_urls, &models_dir);
         let missing = resolved.as_ref().err();
@@ -678,8 +709,7 @@ async fn prepare_download(
         *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s;
     }
     let s = state.snapshot();
-    let local = state.local.clone();
-    let tier = tauri::async_runtime::spawn_blocking(move || local.tier()).await.map_err(|e| e.to_string())?;
+    let tier = effective_tier(s.local_tier_pref, detected_vram(state));
     let (models_dir, _) = resolved_models(&s);
     download_plan(tier, &s.model_urls, &models_dir, &s.license)
 }
@@ -857,7 +887,33 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         hotkey: Mutex::new(None),
         hotkey_error: Mutex::new(None),
         autostart_error: Mutex::new(None),
+        vram_mib: Arc::new(OnceLock::new()),
     });
+
+    // VRAM gates the local setup; resolve the saved preference once (background,
+    // nvidia-smi can take seconds) so the status/download commands do not block.
+    {
+        let vram = app.state::<AppState>().vram_mib.clone();
+        let local2 = app.state::<AppState>().local.clone();
+        let pref = app.state::<AppState>().snapshot().local_tier_pref;
+        std::thread::spawn(move || {
+            let mib = vram_mib_now();
+            let _ = vram.set(mib);
+            let (tier, fell_back) = choose_tier(pref, mib);
+            crate::logging::info(&format!(
+                "local setup: detected vram={mib} MiB pref={pref:?} tier={tier:?} fell_back={fell_back}"
+            ));
+            if fell_back {
+                crate::logging::warn(&format!(
+                    "local setup: pref {pref:?} is not runnable with {mib} MiB; using {tier:?}"
+                ));
+            }
+            local2.set_tier(tier);
+        });
+    }
+
+    // Claude Code integration is invisible: install/repair silently, log only.
+    auto_install_hooks(&app.state::<AppState>());
 
     tray::build(&handle, backend.lang())?;
     tray::set_tooltip(&handle, &snapshot.hotkey, snapshot.mode, backend.lang());
@@ -935,3 +991,21 @@ pub fn on_run_event<R: Runtime>(app: &AppHandle<R>, ev: RunEvent) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod ui_text {
+    /// The zh/en tables must never name a model, id or file.
+    #[test]
+    fn no_model_names_in_user_facing_strings() {
+        let tables = include_str!("../../src/i18n.ts");
+        for banned in [
+            "Gemma", "Qwen", "R2T2", "r2t2", ".gguf", "asr_gguf", "llm_gguf", "asr_mmproj",
+        ] {
+            assert!(!tables.contains(banned), "UI string contains {banned}");
+        }
+        // The hook is invisible: no hook copy in the UI tables at all.
+        assert!(!tables.contains("钩子"), "UI string mentions the hook");
+        assert!(!tables.to_lowercase().contains("hook"), "UI string mentions the hook");
+    }
+}
+

@@ -32,7 +32,8 @@ MSVC Build Tools are at `E:\BuildTools` (cargo finds them automatically). Use np
 ## Data locations
 
 - Settings: `%APPDATA%\vText\settings.json` (unchanged; `VTEXT_SETTINGS` overrides in dev/tests).
-- Hook copy: `%LOCALAPPDATA%\vText\bin\vtext-hook.exe`, or `settings.hook_dir`. Changing it stages the binary and re-registers existing Claude hooks atomically (old registration kept on failure).
+- Hook: invisible. `hook_install::ensure_installed` copies/repairs the hook in `%LOCALAPPDATA%\vText\bin` and registers it on every start; failures are logged and non-fatal. No hook UI; `uninstall_hooks` stays for a future uninstaller/tests.
 - Models: `%LOCALAPPDATA%\vText\models`, or `settings.models_dir`. Dev fallback to `E:\项目\工具\models` when the default folder is absent. A folder change never moves files: keep-old or re-download is asked.
-- Both are chosen in Settings → Storage locations and in onboarding step 4, with the native folder picker. `llama-server` stays `model_urls.server_dir` (Advanced).
+- Local setup: `settings.local_tier_pref` (`auto|gpu|gpu_small|cpu`), gated by VRAM (7680/4096 MiB); unrunnable prefs fall back and log.
+- Lifecycle log: `%LOCALAPPDATA%\vPrompt\logs\app.log`, rotate 2 MB, 3 files; panic hook + exit reasons.
 - Tests must never touch the real `C:\Users\Adaptation\.claude\settings.json`; use temp copies.

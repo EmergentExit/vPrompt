@@ -1,24 +1,24 @@
 import { useState } from "react";
 import { api, errText, useEvent } from "../ipc";
-import type { Mode, SettingsView } from "../ipc";
+import type { LocalTierPref, Mode, SettingsView } from "../ipc";
 import { tr } from "../i18n";
 import { backendErrorText, gb } from "../errors";
 import ApiKeyForm from "../settings/ApiKeyForm";
 import FolderField from "../settings/FolderField";
-import HooksPanel from "../settings/HooksPanel";
 import HotkeyBanner from "../settings/HotkeyBanner";
 import HotkeyField from "../settings/HotkeyField";
 import LocalPanel from "../settings/LocalPanel";
+import TierPicker from "../settings/TierPicker";
 
-const STEPS = 5;
+const STEPS = 4;
 
 export default function Onboarding({ view, onDone }: { view: SettingsView; onDone: (v: SettingsView) => void }) {
   const [step, setStep] = useState(1);
   const [cur, setCur] = useState(view); // latest backend view
   const [hotkey, setHotkey] = useState(view.hotkey);
   const [mode, setMode] = useState<Mode>(view.mode);
-  const [hookDir, setHookDir] = useState(view.hook_dir);
   const [modelsDir, setModelsDir] = useState(view.models_dir);
+  const [tierPref, setTierPref] = useState<LocalTierPref>(view.local_tier_pref);
   const [autostart, setAutostart] = useState(view.autostart);
   const [level, setLevel] = useState(0);
   const [heard, setHeard] = useState(false);
@@ -33,15 +33,15 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
     if (phase !== "listening") setLevel(0);
   });
 
-  // Persist the chosen hotkey/mode/folders (and optionally onboarded) in one call.
+  // Persist the chosen hotkey/mode/folder (and optionally onboarded) in one call.
   const persist = async (onboarded: boolean) => {
     setErr("");
     const payload = {
       ...cur,
       hotkey,
       mode,
-      hook_dir: hookDir,
       models_dir: modelsDir,
+      local_tier_pref: tierPref,
       autostart,
       onboarded,
     };
@@ -146,6 +146,15 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
         <section>
           <h2>{t.obDirsTitle}</h2>
           <p className="muted">{t.obDirsHelp}</p>
+          {mode === "local" && (
+            <TierPicker
+              t={t}
+              vramMib={cur.vram_mib}
+              sizes={cur.tier_sizes}
+              value={tierPref}
+              onChange={setTierPref}
+            />
+          )}
           <FolderField
             t={t}
             label={t.modelsDir}
@@ -165,25 +174,6 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
         </section>
       )}
 
-      {step === 5 && (
-        <section>
-          <h2>{t.obHooksTitle}</h2>
-          <p className="muted">{t.obHooksHelp}</p>
-          <FolderField
-            t={t}
-            label={t.hookDir}
-            value={hookDir}
-            resolved={cur.hook_dir_resolved}
-            hint={t.hookDirHelp}
-            onChange={setHookDir}
-          />
-          <HooksPanel
-            t={t}
-            beforeInstall={async () => (await persist(false)) !== null}
-          />
-        </section>
-      )}
-
       {err && <p className="bad pre-line">{err}</p>}
 
       <div className="actions">
@@ -192,8 +182,8 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
           <button
             className="primary"
             onClick={async () => {
-              // Persist steps 1-4 so the next step (and any download) uses them.
-              if (step >= 1 && step <= 4 && !(await persist(false))) return;
+              // Persist steps so the next step (and any download) uses them.
+              if (step >= 1 && step <= 3 && !(await persist(false))) return;
               setStep(step + 1);
             }}
           >

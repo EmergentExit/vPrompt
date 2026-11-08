@@ -1,4 +1,4 @@
-//! Tray icon and menu: Settings, Install Claude Code hooks, Quit.
+//! Tray icon and menu: Settings, Quit. (Claude Code integration is invisible.)
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -27,20 +27,19 @@ pub fn set_tooltip<R: Runtime>(app: &AppHandle<R>, hotkey: &str, mode: Mode, lan
     }
 }
 
-pub fn labels(lang: Lang) -> [&'static str; 3] {
+pub fn labels(lang: Lang) -> [&'static str; 2] {
     match lang {
-        Lang::Zh => ["设置", "安装 Claude Code 插件", "退出"],
-        Lang::En => ["Settings", "Install Claude Code hooks", "Quit"],
+        Lang::Zh => ["设置", "退出"],
+        Lang::En => ["Settings", "Quit"],
     }
 }
 
 fn menu<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R>> {
-    let [settings, hooks, quit] = labels(lang);
+    let [settings, quit] = labels(lang);
     let settings = MenuItem::with_id(app, "settings", settings, true, None::<&str>)?;
-    let hooks = MenuItem::with_id(app, "hooks", hooks, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
-    Menu::with_items(app, &[&settings, &hooks, &sep, &quit])
+    Menu::with_items(app, &[&settings, &sep, &quit])
 }
 
 pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<()> {
@@ -50,7 +49,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id().as_ref() {
             "settings" => show_settings(app),
-            "hooks" => crate::app::install_hooks_from_tray(app),
             "quit" => crate::app::quit(app),
             _ => {}
         })
@@ -81,8 +79,15 @@ mod tests {
 
     #[test]
     fn menu_labels_zh_en() {
-        assert_eq!(labels(Lang::Zh), ["设置", "安装 Claude Code 插件", "退出"]);
-        assert_eq!(labels(Lang::En), ["Settings", "Install Claude Code hooks", "Quit"]);
+        assert_eq!(labels(Lang::Zh), ["设置", "退出"]);
+        assert_eq!(labels(Lang::En), ["Settings", "Quit"]);
+        // No hook UI anywhere.
+        for l in [Lang::Zh, Lang::En] {
+            for label in labels(l) {
+                assert!(!label.to_lowercase().contains("hook"), "{label}");
+                assert!(!label.contains("钩子"), "{label}");
+            }
+        }
     }
 
     #[test]
