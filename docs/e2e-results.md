@@ -47,6 +47,62 @@
 - 12 条全部成功，0 兜底（早先 `-c 4096` 时 s07 超上下文、s09 被截断，共 2 条兜底）。clean 22/30，clean p50 6.56 s / p90 7.09 s，完成 p50 14.31 s / p90 24.48 s（s09 一条 38.9 s，最慢；统计包含全部 12 条）。
 - suspect 7/12，类型同上（s07 的 `26`、`20` 是数字，疑似假阳性）。
 
+## 后续复测（follow-up 2：本地档达标）
+
+日期 2026-11-08。方法同 follow-up 1：同样的 12 条录音、截断会话、`wt-e2e` 的仓库 worktree 与终端日志（用后删除）。本地档 = GpuSmall：R2T2-Q4 + **Gemma 4 E2B**（默认；均 `-ngl 99`，ASR `-c 4096`，LLM `-c 8192`，`--cache-ram 0`，llama-server b12129）。3 次本地完整运行在**同一对服务**上连续执行；云端 1 次作对照。逐条数据在 `docs/e2e-summary.json` 的 `followup2_*` 键。
+
+### 本地达标检查
+
+| 验收项 | 目标 | 第 1 次 | 第 2 次 | 第 3 次 | 结论 |
+|---|---|---|---|---|---|
+| 名字（clean） | ≥ 26/30 | 28/30 | 28/30 | 28/30 | ✅ |
+| clean p50 | ≤ 1.5 s | 1.22 s | 1.25 s | 1.25 s | ✅ |
+| 兜底 | 0/12，连续 3 次 | 0/12 | 0/12 | 0/12 | ✅ |
+| suspect | ≤ 2/12，且都是真阳性 | 2/12 | 2/12 | 2/12 | ✅ |
+| 显存峰值 | ≤ 5.6 GB | 4607 MiB | 4607 MiB | 4607 MiB | ✅ |
+
+- 3 次运行的逐条结果一致：同样的 2 个丢失名字、同样的 2 条 suspect。clean p90 分别是 1.56 / 2.10 / 2.11 s；持续负载下个别条会到 2.2–4.4 s（见"稳定性"的说明）。完成延迟 p50 6.96–8.34 s（结构化 + refs 的完整生成，不是验收项）。
+- 2 条 suspect 都是真阳性：s06 正文写了 `openai.BadRequestError`（用户只说 "bad request"），s08 正文写了 `project_vocab.py`（用户只说 "vocab"）。名字来自项目词汇或上下文，用户没说过。
+- s11 以前会把上下文里的 `test_struct.py` 写进正文；把本地模型的 agent 轮次从 1500 字截到 400 字后消失。云端仍用 1500 字。
+- 这 3 次运行早于最后一次加宽重复检测（a192603：从 80 字单位放宽到 200 字、尾部 900 字）。逐条检查这 3 次和 60 条浸泡里的全部 Gemma 原始输出，没有一条的尾部满足新规则，所以新规则对这些输入不起作用，表里的数字对最终代码同样成立；在 HEAD 上跑的 60 条重启浸泡每遍也是 28/30、suspect 2/12。
+
+### 名字丢失位置（本地，3 次相同）
+
+| 条 | 名字 | 原始 ASR | 热词修正后转写 | clean | 丢失在 |
+|---|---|---|---|---|---|
+| s06 | `BadRequest` | `openai 的 bad request`（两个词） | 同左 | 同左 | ASR：R2T2 把复合词拆成两个普通词；上下文只有 `BadRequestError`，没有 `BadRequest` 热词 |
+| s12 | `CLI` | `cly` | `cly` | `cly` | ASR：CLI 不在热词里（项目词汇和会话名都没有） |
+
+- s07 的 `test_cli` 是"匹配器没接上、LLM 补回"的例子：R2T2 听成 `test-clangi`，匹配器没有把它接成 `test_cli`，Gemma 用上下文/词汇把它补回，最终 clean 命中。
+- 匹配器修复（58206ba）：`test` 和 `dist` 的 metaphone key 都是 TST，之前 `test` 会被改写成 `dist`（s08 变成 "全部 dist 开头的函数"），名字丢失且语义变了。修复后 s08 的 `test` 命中，clean 从 27/30 到 28/30；golden 不变。
+
+### Gemma 4 E2B vs Qwen3.5-2B（同一 RTX 3060 Laptop，6 GB）
+
+| 模型（同参数、同一套 prompt） | 转写 | clean | 兜底 | suspect | clean p50 / p90 | 显存峰值 |
+|---|---|---|---|---|---|---|
+| **Gemma 4 E2B Q4（GpuSmall 默认）** | 27/30 | **28/30** | 0/12 | **2/12** | 1.25 / 2.11 s | 4607 MiB |
+| Qwen3.5-2B Q4 | 27/30 | 27/30 | 1/12 | 6/12 | 1.07 / 4.39 s | 4423 MiB |
+
+- Gemma 在名字和 suspect 上都更好；显存高 184 MiB，仍远低于 5.6 GB；p50 达标。Qwen 的 suspect 主要是把上下文名字写进正文（真阳性），名字也少；s07 还因为模型把一段 154 字的列表项重复到 token 上限而兜底（修复重复检测后输出从 9583 字截到 1249 字，但 JSON 仍不完整，所以仍兜底）。
+- Qwen 这一次运行遇上 GPU 的 `SW Power Cap`，前几条 clean 4–5 s、后几条恢复到 1.0 s，所以 p50 1.07 s、p90 4.39 s 是在混合状态下测的；follow-up 1 在正常状态下是 p50 1.17 / p90 1.45。Gemma 的 3 次最终运行都在正常状态。
+
+### 稳定性：60 条浸泡
+
+- 服务日志：`llama-server` 的 stdout/stderr 落到 `%LOCALAPPDATA%\vText\logs\llama-{asr,llm}-<纳秒>.log`，每类保留最新 10 个（619939e；App 自己起服务时也走这里）。
+- 第一组（同一对 Gemma 服务连续 5 遍 12 条 = 60 条，back to back）：60 条全部成功，**0 兜底**，服务日志 0 条 error，没有进程退出；每遍都是 clean 28/30、suspect 2/12。这一对服务在浸泡前还连续跑了 3 次完整 e2e 和若干单条实验。前两遍 clean p50 1.23 / 1.26 s；第 3–5 遍遇到下面的电源上限，clean p50 5.6–5.7 s，但结果不变、仍 0 兜底。
+- 第二组（App 的 `LocalRuntime` 起服务，每 10 条杀一次 LLM，共 60 条）：60 条全部成功，**0 兜底**，0 错误；6 次杀进程后，下一次 `ensure` 在 10.8–12.2 s 内丢弃整对并重启，被杀之后的每一条都正常完成；每遍仍是 28/30、suspect 2/12。clean p50 2.82 s / p90 5.80 s（重启后的第一条要付冷 prompt eval，且这一段也遇到电源上限），完成 p50 14.71 s。测试总时长 1367.68 s。
+- 根因：follow-up 1 第一次运行的"LLM 进程消失/极慢"来自 `llama-server` 的 host-RAM prompt cache。ASR 日志里有 `failed to allocate memory for prompt cache state: bad allocation`；默认 8 GiB cache 随请求增长，而 ASR 每个请求要缓存约 100 MiB 音频状态。`--cache-ram 0`（d82e1de）之后 60 条浸泡没有再出现 bad allocation，也没有进程退出；显存峰值 4.5 GiB，不是显存溢出。
+- 观察到与环境有关的降速：GPU 的 SM 时钟在 210 MHz（正常 1.8–1.9 GHz），生成从约 113 token/s 掉到约 24 token/s，持续几分钟后自行恢复；期间服务没有退出、没有兜底（一条 60 s 截止的条最终 JSON 仍完整）。`nvidia-smi -q -d PERFORMANCE` 显示 `SW Power Cap: Active`（温度 69–79 °C，供电在线，电池 94%→98% 在充电），不是 App 或 llama-server 造成的；见报告的 concerns。
+
+### 云端对照
+
+| 模式 | 转写 | clean | 兜底 | suspect | clean p50 / p90 | 完成 p50 / p90 |
+|---|---|---|---|---|---|---|
+| 云端（gpt-4o-transcribe + gpt-6-luna） | 24/30 | 27/30 | 0/12 | 1/12 | 2.55 / 3.31 s | 4.15 / 4.95 s |
+
+- 云端只丢 3 个，全部在 ASR：s05 `ab report`（云端听成 `ab-report`，连字符导致子串不匹配）、s11 `RAW_HEADER` 和 `test_struct`。s03 的 `timeout_s` 又是上下文名字写进正文，真阳性（和 follow-up 1 一样）。
+- 本地这次名字（28/30）比云端（27/30）多 1 个，suspect 多 1 条（2 对 1）；云端 clean p50 2.55 s，本地 1.22–1.25 s。
+
 ## 早先结果汇总（fidelity 规则改动前）
 
 重新跑过：第一次云端有 2 条兜底，查明后修了两处代码（见"兜底的原因与修复"），下表是修复后重跑的结果；本地 CPU 也在修复后重跑。
