@@ -139,11 +139,14 @@ async fn stream_error_still_emits_done() {
     assert!(matches!(ev.last().unwrap(), PipelineEvent::Done(o) if o.clean == TRANSCRIPT));
 }
 
+// Fake OpenAI-shaped key, split so the source has no contiguous key-shaped string.
+const OPENAI_KEY: &str = concat!("sk-", "proj-", "abcdefghijklmnopqrstuvwxyz123456");
+
 fn ctx_with_key() -> CapturedContext {
     CapturedContext {
         session: None,
         git: None,
-        terminal: "$ export KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456\nerror: failed".into(),
+        terminal: format!("$ export KEY={OPENAI_KEY}\nerror: failed"),
         project_vocab: vec![],
         label: "t".into(),
     }
@@ -157,11 +160,11 @@ fn joined(llm: &FakeLlm) -> String {
 async fn cloud_redacts_context_but_local_does_not() {
     let cloud = FakeLlm::chunks(&["{}"]);
     collect(utt(Some(ctx_with_key()), true), &FakeAsr(Ok(TRANSCRIPT.into())), &cloud).await;
-    assert!(!joined(&cloud).contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"));
+    assert!(!joined(&cloud).contains(OPENAI_KEY));
     assert!(joined(&cloud).contains("error: failed"));
     let local = FakeLlm::chunks(&["{}"]);
     collect(utt(Some(ctx_with_key()), false), &FakeAsr(Ok(TRANSCRIPT.into())), &local).await;
-    assert!(joined(&local).contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"));
+    assert!(joined(&local).contains(OPENAI_KEY));
 }
 
 #[tokio::test]
@@ -229,12 +232,14 @@ impl Asr for RecAsr {
     }
 }
 
-const STRIPE: &str = "sk_live_51HxAbC9dEfGhIjKlMnOpQrStUvWx";
-const DJANGO: &str = "django_insecure_9f8e7d6c5b4a3f2e1d0c9b8a";
-const HF: &str = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+// Fake secrets for the redaction tests. Each is split with concat! so the source never
+// contains a contiguous key-shaped string (keeps secret scanners from flagging test data).
+const STRIPE: &str = concat!("sk_", "live_", "51HxAbC9dEfGhIjKlMnOpQrStUvWx");
+const DJANGO: &str = concat!("django_", "insecure_", "9f8e7d6c5b4a3f2e1d0c9b8a");
+const HF: &str = concat!("hf_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
 const DB_PW: &str = "s3cret_pw";
-const GOOGLE: &str = "AIzaSyD-abc_DEF0123456789abcdefghijklmn";
-const NPM: &str = "npm_a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6";
+const GOOGLE: &str = concat!("AI", "za", "SyD-abc_DEF0123456789abcdefghijklmn");
+const NPM: &str = concat!("npm_", "a1B2c3D4e5F6a1B2c3D4e5F6a1B2c3D4e5F6");
 const SESSION_PW: &str = "Pa55w0rd_hunter_2024";
 
 fn secret_ctx() -> CapturedContext {
