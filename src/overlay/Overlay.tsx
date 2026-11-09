@@ -308,6 +308,10 @@ export default function Overlay() {
           {listening ? t.listening : phase === "processing" && !out && !error ? note || t.processing : ""}
           {copied && " " + t.copied}
         </span>
+        {/* Visible way out of an accidental press: same as Esc (restores the original window). */}
+        <button className="ov-discard" title={t.discardTitle} onClick={cancel} disabled={updating}>
+          {t.discard}
+        </button>
       </div>
 
       {menu && (
