@@ -94,6 +94,7 @@ async fn soak_real_servers() {
                         lang: Lang::Zh,
                         cloud: false,
                         local_turn_chars: crate::local::hardware::context_turn_chars(rt.tier()),
+                        template: None,
                     };
                     let (tx, mut rx) = mpsc::channel(256);
                     let t1 = Instant::now();

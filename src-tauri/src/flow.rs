@@ -846,6 +846,7 @@ impl Controller {
             lang,
             cloud: clients.cloud,
             local_turn_chars: clients.local_turn_chars,
+            template: None,
         };
         {
             let mut st = lock(&self.st);

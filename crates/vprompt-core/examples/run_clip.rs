@@ -151,7 +151,7 @@ async fn main() {
     } else {
         vprompt_core::context::vocab::LOCAL_TURN_CHARS
     };
-    let u = Utterance { wav, context, lang: Lang::Zh, cloud, local_turn_chars };
+    let u = Utterance { wav, context, lang: Lang::Zh, cloud, local_turn_chars, template: None };
     let (tx, mut rx) = mpsc::channel(256);
     let t0 = Instant::now(); // "release": the WAV is loaded, the pipeline starts now
     let producer = run(u, asr.as_ref(), llm.as_ref(), tx);

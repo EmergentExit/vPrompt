@@ -7,15 +7,19 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::PromptContext;
-use crate::check::output::{Fallback, StructOut, enforce_fidelity, partial_field, postprocess_struct};
+use crate::check::output::{
+    Fallback, StructOut, enforce_fidelity, parse_output, partial_field, postprocess_struct, postprocess_template,
+};
 use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
 use crate::context::claude::{SessionContext, Turn, backtick_names};
 use crate::context::git::GitContext;
 use crate::context::vocab::{context_vocab, prompt_context, prompt_context_local, with_file_stems};
 use crate::prompt::lang::Lang;
-use crate::prompt::schema::struct_schema;
+use crate::prompt::schema::{clean_schema, output_schema, struct_schema, template_schema};
 use crate::prompt::struct_prompt::build_struct_messages_with;
+use crate::prompt::template_prompt::{build_output_messages, build_template_messages};
+use crate::template::page_lang;
 use crate::redact::{is_secret_like, redact};
 use crate::text::matcher::HotwordMatcher;
 use crate::text::phonetic::join_mixed_vocab;
@@ -45,6 +49,61 @@ pub struct Utterance {
     /// Chars of each recent agent turn in the prompt when `cloud` is false (the app picks it per
     /// hardware tier: `LOCAL_TURN_CHARS` for GpuSmall/Cpu, `TURN_CHARS` for the GPU tier).
     pub local_turn_chars: usize,
+    /// A non-agent template; None is the agent template (today's structured prompt).
+    pub template: Option<TemplateJob>,
+}
+
+/// What a non-agent utterance generates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateJob {
+    pub id: String,
+    /// Shape instructions; None for plain (clean only).
+    pub instructions: Option<String>,
+    /// Output language; None: the spoken language (else `Utterance::lang`).
+    pub lang: Option<Lang>,
+}
+
+/// Template / language switch: one call from the current clean text, only
+/// `output` back. Err when the model fails or returns no output.
+pub async fn generate_output(
+    clean: &str,
+    lang: Lang,
+    instructions: &str,
+    llm: &dyn ChatStream,
+) -> Result<String, String> {
+    let msgs = build_output_messages(clean, lang, instructions);
+    let schema = output_schema(true);
+    let deadline = Instant::now() + LLM_DEADLINE;
+    let started = tokio::time::timeout_at(deadline, llm.stream(&msgs, &schema, clean.chars().count())).await;
+    let Ok(Ok(mut stream)) = started else {
+        return Err("switch: model stream failed".into());
+    };
+    let mut raw = String::new();
+    loop {
+        let item = tokio::time::timeout_at(deadline, stream.next()).await;
+        let Ok(Some(Ok(chunk))) = item else { break };
+        raw.push_str(&chunk);
+        if looping(&raw) {
+            break;
+        }
+    }
+    parse_output(&raw)
+        .or_else(|| match partial_field(&raw, "output") {
+            Some((o, true)) if !o.trim().is_empty() => Some(o.trim().to_string()),
+            _ => None,
+        })
+        .ok_or_else(|| "switch: no output".to_string())
+}
+
+/// Output language of a template utterance: pinned, else the spoken language, else `fallback`.
+pub fn template_lang(job: &TemplateJob, transcript: &str, fallback: Lang) -> Lang {
+    job.lang.unwrap_or_else(|| page_lang(None, transcript, fallback))
+}
+
+/// Only the project vocabulary is kept for non-agent templates: no session,
+/// terminal or git context is used or sent.
+fn vocab_only(c: &CapturedContext) -> CapturedContext {
+    CapturedContext { project_vocab: c.project_vocab.clone(), ..Default::default() }
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +224,9 @@ pub fn redact_context(c: &CapturedContext) -> CapturedContext {
 /// Runs one utterance. Always ends with `Done` or `Failed` unless the receiver was dropped,
 /// in which case it returns as soon as that is noticed.
 pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc::Sender<PipelineEvent>) {
+    if u.template.is_some() {
+        u.context = u.context.as_ref().map(vocab_only);
+    }
     if u.cloud {
         // Mask the source text first, so names are extracted from masked text only.
         u.context = u.context.as_ref().map(redact_context);
@@ -218,12 +280,23 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
         vocab.retain(|w| !is_secret_like(w));
     }
     let has_ctx = u.context.is_some();
-    let msgs = build_struct_messages_with(&text, &vocab, u.lang, has_ctx.then_some(&pc), !u.cloud);
+    let (msgs, schema, out_key) = match &u.template {
+        None => (
+            build_struct_messages_with(&text, &vocab, u.lang, has_ctx.then_some(&pc), !u.cloud),
+            struct_schema(true),
+            "structured",
+        ),
+        Some(job) => {
+            let lang = template_lang(job, &text, u.lang);
+            let ins = job.instructions.as_deref();
+            let schema = if ins.is_some() { template_schema(true) } else { clean_schema(true) };
+            (build_template_messages(&text, &vocab, lang, ins, !u.cloud), schema, "output")
+        }
+    };
 
     let deadline = Instant::now() + LLM_DEADLINE;
     let mut raw = String::new();
     let (mut last_clean, mut clean_done, mut last_struct) = (String::new(), false, String::new());
-    let schema = struct_schema(true);
     let started = tokio::select! {
         r = tokio::time::timeout_at(deadline, llm.stream(&msgs, &schema, text.chars().count())) => r,
         _ = tx.closed() => return,
@@ -256,7 +329,7 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
                     }
                 }
             }
-            if let Some((s, _)) = partial_field(&raw, "structured") {
+            if let Some((s, _)) = partial_field(&raw, out_key) {
                 if s != last_struct {
                     last_struct = s.clone();
                     if tx.send(PipelineEvent::StructuredPartial(s)).await.is_err() {
@@ -272,6 +345,17 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
         }
     }
 
+    if let Some(job) = &u.template {
+        // No refs and no fidelity check: greetings, a subject and similar are expected.
+        let mut out = postprocess_template(&text, &raw, &job.id);
+        if out.fallback == Some(Fallback::BadJson) {
+            if let Some(salvaged) = salvage_template(&raw) {
+                out = postprocess_template(&text, &salvaged, &job.id);
+            }
+        }
+        let _ = tx.send(PipelineEvent::Done(out)).await;
+        return;
+    }
     let mut out = postprocess_struct(&text, &raw, &hotwords, &pc);
     if out.fallback == Some(Fallback::BadJson) {
         if let Some(salvaged) = salvage(&raw) {
@@ -313,4 +397,14 @@ fn salvage(raw: &str) -> Option<String> {
         _ => String::new(),
     };
     Some(serde_json::json!({"clean": clean, "structured": structured, "template": template, "refs": []}).to_string())
+}
+
+/// Broken template JSON whose `clean` string is complete: clean plus the output if complete.
+fn salvage_template(raw: &str) -> Option<String> {
+    let (clean, true) = partial_field(raw, "clean")? else { return None };
+    let output = match partial_field(raw, "output") {
+        Some((o, true)) => o,
+        _ => String::new(),
+    };
+    Some(serde_json::json!({"clean": clean, "output": output}).to_string())
 }

@@ -11,7 +11,7 @@ use vprompt_core::client::chat_stream::ChatStream;
 use vprompt_core::client::openai_asr::Asr;
 use vprompt_core::client::{ClientError, Result};
 use vprompt_core::context::claude::SessionContext;
-use vprompt_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
+use vprompt_core::pipeline::{CapturedContext, PipelineEvent, TemplateJob, Utterance, generate_output, run};
 use vprompt_core::prompt::lang::Lang;
 use vprompt_core::prompt::struct_prompt::ChatMessage;
 
@@ -75,6 +75,7 @@ fn utt(ctx: Option<CapturedContext>, cloud: bool) -> Utterance {
         lang: Lang::Zh,
         cloud,
         local_turn_chars: vprompt_core::context::vocab::TURN_CHARS,
+        template: None,
     }
 }
 
@@ -445,6 +446,7 @@ async fn local_turn_budget_reaches_the_prompt() {
                 lang: Lang::Zh,
                 cloud: false,
                 local_turn_chars: chars,
+                template: None,
             };
             collect(u, &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
             // The <context> block lives in the final user message, not the system message.
@@ -536,4 +538,109 @@ fn ordinary_long_output_is_not_a_loop() {
     assert!(looping(&format!("{text}{}", "- 是否需要保留 `raw` 字段？
 ".repeat(60))));
     assert!(!looping("short"));
+}
+
+// ---- non-agent templates ----
+
+fn tpl(id: &str, lang: Option<Lang>) -> Option<TemplateJob> {
+    Some(TemplateJob {
+        id: id.into(),
+        instructions: vprompt_core::template::builtin_instructions(id).map(str::to_string),
+        lang,
+    })
+}
+
+const MAIL_SAID: &str = "帮我跟王老师说一下作业我要晚交两天因为生病了";
+
+#[tokio::test]
+async fn template_utterance_streams_clean_and_output_without_context() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let asr = RecAsr { text: MAIL_SAID.into(), seen: seen.clone() };
+    let reply = serde_json::json!({
+        "clean": "帮我跟王老师说一下，作业我要晚交两天，因为生病了。",
+        "output": "主题：作业延期
+
+王老师，您好：
+我生病了，作业要晚交两天。
+
+[你的名字]",
+    })
+    .to_string();
+    let mid = reply.char_indices().nth(reply.chars().count() / 2).unwrap().0;
+    let (a, b) = reply.split_at(mid);
+    let llm = FakeLlm::chunks(&[a, b]);
+    let mut u = utt(Some(secret_ctx()), false);
+    u.template = tpl("email", None);
+    let (tx, mut rx) = mpsc::channel(256);
+    timeout(Duration::from_secs(2), run(u, &asr, &llm, tx)).await.unwrap();
+    let mut ev = vec![];
+    while let Ok(e) = rx.try_recv() {
+        ev.push(e);
+    }
+    // Only the project vocabulary is used as hotwords; no session/terminal/git words.
+    let words = seen.lock().unwrap().clone();
+    assert!(words.iter().any(|w| w == "vprompt_core"), "{words:?}");
+    for leak in ["token_count", "load_settings", "connect_db", "app.py", "settings.py"] {
+        assert!(!words.iter().any(|w| w == leak), "context word {leak} used: {words:?}");
+    }
+    let sent = joined(&llm);
+    assert!(!sent.contains("<context>") && !sent.contains("token_count") && !sent.contains("load_settings"), "{sent}");
+    assert!(sent.contains("主题行"), "email instructions in the prompt");
+    assert!(ev.iter().any(|e| matches!(e, PipelineEvent::CleanDone(_))));
+    assert!(ev.iter().any(|e| matches!(e, PipelineEvent::StructuredPartial(s) if s.starts_with("主题"))));
+    match ev.last().unwrap() {
+        PipelineEvent::Done(o) => {
+            assert_eq!(o.template, "email");
+            assert!(o.structured.contains("王老师，您好"));
+            assert!(o.refs.is_empty() && !o.suspect, "no refs, no fidelity check");
+        }
+        e => panic!("last event {e:?}"),
+    }
+}
+
+#[tokio::test]
+async fn template_language_follows_the_job_or_the_speech() {
+    let reply = r#"{"clean": "tell John the meeting moved to Friday.", "output": "Hi John"}"#;
+    let system_for = |job: Option<TemplateJob>, said: &'static str| async move {
+        let llm = FakeLlm::chunks(&[reply]);
+        let mut u = utt(None, true);
+        u.template = job;
+        collect(u, &FakeAsr(Ok(said.into())), &llm).await;
+        llm.seen.lock().unwrap()[0].content.clone()
+    };
+    // Pinned by the page / template.
+    assert!(system_for(tpl("teams", Some(Lang::En)), "跟他说会议改到周五了").await.contains("English"));
+    assert!(!system_for(tpl("teams", Some(Lang::Zh)), "tell John the meeting moved to Friday").await.contains("English"));
+    // Undecided page: the spoken language.
+    assert!(system_for(tpl("teams", None), "tell John the meeting moved to Friday").await.contains("English"));
+    assert!(!system_for(tpl("teams", None), "跟他说会议改到周五了").await.contains("English"));
+}
+
+#[tokio::test]
+async fn plain_template_asks_for_clean_only() {
+    let llm = FakeLlm::chunks(&[r#"{"clean": "帮我跟王老师说一下，作业我要晚交两天，因为生病了。"}"#]);
+    let mut u = utt(None, false);
+    u.template = tpl("plain", None);
+    let ev = collect(u, &FakeAsr(Ok(MAIL_SAID.into())), &llm).await;
+    assert!(!joined(&llm).contains("output"));
+    match ev.last().unwrap() {
+        PipelineEvent::Done(o) => {
+            assert_eq!(o.template, "none");
+            assert_eq!(o.structured, o.clean);
+        }
+        e => panic!("last event {e:?}"),
+    }
+}
+
+#[tokio::test]
+async fn switch_generates_only_the_output_from_the_clean_text() {
+    let llm = FakeLlm::chunks(&[r#"{"output": "Hi John,
+the meeting moved to Friday."}"#]);
+    let out = generate_output("跟 John 说会议改到周五。", Lang::En, "一条 Teams 消息", &llm).await.unwrap();
+    assert_eq!(out, "Hi John,
+the meeting moved to Friday.");
+    let seen = llm.seen.lock().unwrap().clone();
+    assert_eq!(seen[1].content, "<clean>跟 John 说会议改到周五。</clean>");
+    let bad = FakeLlm::chunks(&["{}"]);
+    assert!(generate_output("x", Lang::Zh, "y", &bad).await.is_err());
 }
