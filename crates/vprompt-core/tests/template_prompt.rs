@@ -120,3 +120,11 @@ fn switch_reply_is_the_output_field() {
     assert_eq!(parse_output(r#"{"output": ""}"#), None);
     assert_eq!(parse_output("nope"), None);
 }
+
+#[test]
+fn double_wrapped_output_is_unwrapped() {
+    let raw = r#"{"output": "{\"output\":\"Hi, ok\"}"}"#;
+    assert_eq!(parse_output(raw).as_deref(), Some("Hi, ok"));
+    let main = r#"{"clean": "Hi ok.", "output": "{\"output\":\"Hello ok.\"}"}"#;
+    assert_eq!(postprocess_template("hi ok", main, "teams").structured, "Hello ok.");
+}

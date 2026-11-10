@@ -2,6 +2,8 @@
 //!
 //! Usage: run_clip --wav <file.wav> --mode cloud|local [--session <jsonl>] [--repo <dir>]
 //!                 [--terminal <file>] [--names "a,b,c"] [--out <json>] [--raw-out <json>] [--asr-url U --llm-url U]
+//! Template tests (no ASR): `--text <transcript> --template agent|email|piazza|teams|linkedin|plain --lang zh|en`
+//! replaces `--wav`; add `--switch-lang zh|en` to also run the output-language switch call on the clean text.
 //! Cloud needs OPENAI_API_KEY in the environment (never printed). Local expects llama-server
 //! instances already running at --asr-url / --llm-url.
 //! WAV only (16 kHz mono PCM16); convert other formats beforehand.
@@ -23,7 +25,8 @@ use vprompt_core::client::openai_asr::{Asr, OpenAiAsr};
 use vprompt_core::context::claude::read_claude_session;
 use vprompt_core::context::git::git_context;
 use vprompt_core::context::project_vocab::extract_project_vocab;
-use vprompt_core::pipeline::{CapturedContext, PipelineEvent, Utterance, run};
+use vprompt_core::pipeline::{CapturedContext, PipelineEvent, TemplateJob, Utterance, generate_output, run};
+use vprompt_core::template::builtin_instructions;
 use vprompt_core::prompt::lang::Lang;
 
 // Same values as the app's cloud defaults (src-tauri/src/backend.rs).
@@ -72,6 +75,16 @@ impl ChatStream for Recording {
     }
 }
 
+/// Returns a fixed transcript (template tests without audio).
+struct TextAsr(String);
+
+#[async_trait::async_trait]
+impl Asr for TextAsr {
+    async fn transcribe(&self, _wav: &[u8], _hotwords: &[String]) -> ClientResult<String> {
+        Ok(self.0.clone())
+    }
+}
+
 /// Wraps an ASR client and records the hotwords it was given and the raw transcript (before rules/matcher).
 struct RecordingAsr {
     inner: Box<dyn Asr>,
@@ -104,14 +117,19 @@ fn hits(names: &[String], text: &str) -> Vec<String> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let wav_path = arg(&args, "--wav").expect("--wav required");
+    let text_in = arg(&args, "--text");
+    let wav_path = arg(&args, "--wav");
+    assert!(wav_path.is_some() || text_in.is_some(), "--wav or --text required");
     let mode = arg(&args, "--mode").expect("--mode cloud|local required");
     let cloud = match mode.as_str() {
         "cloud" => true,
         "local" => false,
         _ => panic!("--mode must be cloud or local"),
     };
-    let wav = std::fs::read(&wav_path).expect("read wav");
+    let wav = match &wav_path {
+        Some(p) => std::fs::read(p).expect("read wav"),
+        None => b"RIFF".to_vec(),
+    };
     assert!(wav.starts_with(b"RIFF"), "run_clip takes WAV input only");
 
     let session = arg(&args, "--session").map(|p| read_claude_session(Path::new(&p), 200));
@@ -141,6 +159,10 @@ async fn main() {
         (Box::new(LlamaAsr::new(a)), Box::new(LlamaChat::new(l)))
     };
 
+    let asr: Box<dyn Asr> = match &text_in {
+        Some(t) => Box::new(TextAsr(t.clone())),
+        None => asr,
+    };
     let asr_log = Arc::new(Mutex::new((Vec::new(), String::new())));
     let asr: Box<dyn Asr> = Box::new(RecordingAsr { inner: asr, log: asr_log.clone() });
     let rec_log = Arc::new(Mutex::new((String::new(), Vec::new())));
@@ -151,7 +173,18 @@ async fn main() {
     } else {
         vprompt_core::context::vocab::LOCAL_TURN_CHARS
     };
-    let u = Utterance { wav, context, lang: Lang::Zh, cloud, local_turn_chars, template: None };
+    let lang = match arg(&args, "--lang").as_deref() {
+        Some("en") => Lang::En,
+        _ => Lang::Zh,
+    };
+    let tpl_id = arg(&args, "--template").unwrap_or_else(|| "agent".into());
+    let instructions: Option<String> = builtin_instructions(&tpl_id).map(str::to_string);
+    let template = if tpl_id == "agent" {
+        None
+    } else {
+        Some(TemplateJob { id: tpl_id.clone(), instructions: instructions.clone(), lang: Some(lang) })
+    };
+    let u = Utterance { wav, context, lang, cloud, local_turn_chars, template };
     let (tx, mut rx) = mpsc::channel(256);
     let t0 = Instant::now(); // "release": the WAV is loaded, the pipeline starts now
     let producer = run(u, asr.as_ref(), llm.as_ref(), tx);
@@ -193,7 +226,18 @@ async fn main() {
     // The clean text the user sees is the Done one (post-checked); CleanDone is the streamed one.
     let clean_shown = if final_clean.is_empty() { clean.clone() } else { final_clean };
     let (hotwords_sent, raw_asr) = asr_log.lock().unwrap().clone();
+    let switched = match (arg(&args, "--switch-lang"), instructions.as_deref()) {
+        (Some(l), Some(ins)) => {
+            let l = if l == "en" { Lang::En } else { Lang::Zh };
+            let t1 = Instant::now();
+            let r = generate_output(&clean_shown, l, ins, llm.as_ref()).await;
+            Some(json!({"lang": format!("{l:?}"), "result": r.clone().unwrap_or_default(), "error": r.err(), "secs": t1.elapsed().as_secs_f64()}))
+        }
+        _ => None,
+    };
     let summary = json!({
+        "template": tpl_id,
+        "switched": switched,
         "mode": mode,
         "raw_asr": raw_asr,
         "hotwords": hotwords_sent,

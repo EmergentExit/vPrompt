@@ -728,7 +728,7 @@ pub fn postprocess_template(text: &str, raw: &str, id: &str) -> StructOut {
     }
     let (clean, false_start) = crate::text::rules::collapse_false_starts(&clean);
     let plain = id == crate::template::PLAIN;
-    let output = if plain { String::new() } else { field("output").unwrap_or_default() };
+    let output = if plain { String::new() } else { field("output").map(|o| unwrap_nested_output(&o)).unwrap_or_default() };
     StructOut {
         structured: if output.is_empty() { clean.clone() } else { output },
         clean,
@@ -742,9 +742,23 @@ pub fn postprocess_template(text: &str, raw: &str, id: &str) -> StructOut {
     }
 }
 
+/// Some replies double-wrap: the `output` string is itself `{"output": "..."}`. Returns the inner text.
+fn unwrap_nested_output(s: &str) -> String {
+    let t = s.trim();
+    if t.starts_with('{') {
+        if let Some(inner) = serde_json::from_str::<Value>(t)
+            .ok()
+            .and_then(|v| v.get("output").and_then(Value::as_str).map(|x| x.trim().to_string()))
+        {
+            return inner;
+        }
+    }
+    t.to_string()
+}
+
 /// The `output` field of a template / language switch reply; None when missing or empty.
 pub fn parse_output(raw: &str) -> Option<String> {
     let data = parse_json_lenient(raw)?;
-    let out = data.get("output")?.as_str()?.trim().to_string();
+    let out = unwrap_nested_output(data.get("output")?.as_str()?);
     (!out.is_empty()).then_some(out)
 }
