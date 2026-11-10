@@ -1,6 +1,7 @@
 //! Turn raw LLM output into checked results (port of asr-bench correct/output.py struct part).
 use std::collections::HashSet;
 
+use regex::Regex;
 use serde_json::Value;
 
 use super::numbers::{bare_numbers, norm_num, numbers_said, numbers_said_readings};
@@ -761,4 +762,167 @@ pub fn parse_output(raw: &str) -> Option<String> {
     let data = parse_json_lenient(raw)?;
     let out = unwrap_nested_output(data.get("output")?.as_str()?);
     (!out.is_empty()).then_some(out)
+}
+
+// ---- deterministic tidy-up of template output (non-agent) ----
+
+const HEADING_WORDS: [&str; 14] = [
+    "background", "what i tried", "what i've tried", "question", "questions", "context", "details",
+    "背景", "我尝试过的", "我尝试过的方法", "已尝试", "问题", "具体问题", "详情",
+];
+
+/// `Some((name, rest))` when the line is a heading: `# x`, `**x**`, or a known heading word,
+/// optionally followed by `:`/`：` and inline text. `rest` is the inline text.
+fn heading_of(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(m) = Regex::new(r"^#{1,6}\s*(.+?)\s*#*$").unwrap().captures(t) {
+        return Some((m[1].trim_matches('*').trim().to_string(), String::new()));
+    }
+    if let Some(m) = Regex::new(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$").unwrap().captures(t) {
+        return Some((m[1].trim().trim_end_matches([':', '：']).to_string(), m[2].to_string()));
+    }
+    let (name, rest) = match t.find([':', '：']) {
+        Some(i) => (t[..i].trim(), t[i..].trim_start_matches([':', '：']).trim()),
+        None => (t, ""),
+    };
+    HEADING_WORDS.contains(&name.to_lowercase().as_str()).then(|| (name.to_string(), rest.to_string()))
+}
+
+/// Nothing but punctuation, brackets, or a "no content" word.
+fn is_placeholder(s: &str) -> bool {
+    let core: String = s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    ["", "na", "none", "nil", "null", "tbd", "无", "暂无", "没有", "略"].contains(&core.as_str())
+}
+
+/// Drops headings whose section is empty or only placeholders (`N/A`, `无`, `[...]`, `-`).
+/// The first non-empty line (the title) is never dropped; an output with fewer than two
+/// headings is left as is.
+fn drop_empty_sections(out: &str) -> String {
+    let lines: Vec<&str> = out.lines().collect();
+    let first = lines.iter().position(|l| !l.trim().is_empty());
+    let heads: Vec<usize> = (0..lines.len())
+        .filter(|&i| Some(i) != first && heading_of(lines[i]).is_some())
+        .collect();
+    if heads.len() < 2 {
+        return out.to_string();
+    }
+    let mut drop = vec![false; lines.len()];
+    for (k, &h) in heads.iter().enumerate() {
+        let end = heads.get(k + 1).copied().unwrap_or(lines.len());
+        let (_, rest) = heading_of(lines[h]).unwrap();
+        if is_placeholder(&rest) && lines[h + 1..end].iter().all(|l| is_placeholder(l)) {
+            (h..end).for_each(|i| drop[i] = true);
+        }
+    }
+    if !drop.iter().any(|d| *d) {
+        return out.to_string();
+    }
+    let kept: Vec<&str> = lines.iter().enumerate().filter(|(i, _)| !drop[*i]).map(|(_, l)| *l).collect();
+    let mut res: Vec<&str> = Vec::new();
+    for l in kept {
+        if l.trim().is_empty() && res.last().is_none_or(|p| p.trim().is_empty()) {
+            continue;
+        }
+        res.push(l);
+    }
+    res.join("\n").trim_end().to_string()
+}
+
+/// A greeting in the wrong language ("Hi," in a Chinese output, "您好：" in an English one).
+fn fix_greeting(out: &str, lang: crate::prompt::lang::Lang) -> String {
+    use crate::prompt::lang::Lang;
+    let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
+    let idx: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).take(5).collect();
+    for i in idx {
+        let t = lines[i].trim().to_string();
+        let new = match lang {
+            Lang::Zh => {
+                let re = Regex::new(r"^(Hi|Hello|Hey|Dear)\s*([A-Za-z][A-Za-z .'-]*?)?\s*[,:]?\s*$").unwrap();
+                let Some(m) = re.captures(&t) else { continue };
+                let name = m.get(2).map(|x| x.as_str().trim()).unwrap_or("");
+                match (m[1].to_lowercase().as_str(), name.is_empty()) {
+                    ("dear", true) => "您好：".to_string(),
+                    ("dear", false) => format!("尊敬的{name}："),
+                    (_, true) => "你好，".to_string(),
+                    (_, false) => format!("{name} 你好，"),
+                }
+            }
+            Lang::En => {
+                if let Some(m) = Regex::new(r"^尊敬的\s*(.+?)\s*[，,:：]?$").unwrap().captures(&t) {
+                    format!("Dear {},", &m[1])
+                } else if let Some(m) =
+                    Regex::new(r"^(.{0,30}?)\s*[，,]?\s*(?:你好|您好)\s*[，,:：!！]?$").unwrap().captures(&t)
+                {
+                    let name = m[1].trim();
+                    if name.is_empty() { "Hi,".to_string() } else { format!("Hi {name},") }
+                } else {
+                    continue;
+                }
+            }
+        };
+        lines[i] = new;
+        break;
+    }
+    lines.join("\n")
+}
+
+/// Post-processing of a non-agent template's output text for the target language.
+pub fn tidy_output(out: &str, lang: crate::prompt::lang::Lang) -> String {
+    fix_greeting(&drop_empty_sections(out), lang)
+}
+
+#[cfg(test)]
+mod tidy_tests {
+    use super::*;
+    use crate::prompt::lang::Lang;
+
+    #[test]
+    fn empty_sections_dropped() {
+        let o = "Title here\n\nBackground\n\nWhat I tried\n\nQuestion\n\n1. Why?\n2. How?";
+        assert_eq!(tidy_output(o, Lang::En), "Title here\n\nQuestion\n\n1. Why?\n2. How?");
+        let o = "Title\n\nBackground\nHW3 q2\n\nWhat I tried\n\nQuestion\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), "Title\n\nBackground\nHW3 q2\n\nQuestion\nWhy?");
+    }
+
+    #[test]
+    fn non_empty_kept_and_styles() {
+        let o = "Title\n\n**Background**\nHW3\n\n**What I tried**\nprint\n\n**Question**\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), o);
+        let o = "Title\n\n## Background\n\n## Question\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), "Title\n\n## Question\nWhy?");
+    }
+
+    #[test]
+    fn zh_and_placeholders() {
+        let o = "快速排序为什么慢？\n\n背景\n今天课上讲的\n\n我尝试过的\n无\n\n问题\n为什么？";
+        assert_eq!(tidy_output(o, Lang::Zh), "快速排序为什么慢？\n\n背景\n今天课上讲的\n\n问题\n为什么？");
+        let o = "T\n\nBackground\n[...]\n\nWhat I tried: N/A\n\nQuestion\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), "T\n\nQuestion\nWhy?");
+        let o = "T\n\n我尝试过的：无\n\n问题：为什么？";
+        assert_eq!(tidy_output(o, Lang::Zh), "T\n\n问题：为什么？");
+    }
+
+    #[test]
+    fn single_section_and_title_intact() {
+        let o = "Title\n\nQuestion\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), o);
+        let o = "Question\n\nBackground\n\nQuestion\nWhy?";
+        assert!(tidy_output(o, Lang::En).starts_with("Question\n"));
+    }
+
+    #[test]
+    fn greeting_language() {
+        let zh = "主题：回复\n\nHi,\n\n我对职位感兴趣。\n\n[你的名字]";
+        assert_eq!(tidy_output(zh, Lang::Zh), "主题：回复\n\n你好，\n\n我对职位感兴趣。\n\n[你的名字]");
+        assert_eq!(tidy_output("Hello David,\n\n正文", Lang::Zh), "David 你好，\n\n正文");
+        assert_eq!(tidy_output("Dear Dr. Smith,\n\n正文", Lang::Zh), "尊敬的Dr. Smith：\n\n正文");
+        assert_eq!(tidy_output("您好：\n\nBody", Lang::En), "Hi,\n\nBody");
+        assert_eq!(tidy_output("David 你好，\n\nBody", Lang::En), "Hi David,\n\nBody");
+        assert_eq!(tidy_output("尊敬的李老师：\n\nBody", Lang::En), "Dear 李老师,\n\nBody");
+        assert_eq!(tidy_output("Hi John,\n\nBody", Lang::En), "Hi John,\n\nBody");
+        assert_eq!(tidy_output("老师，您好：\n\n正文", Lang::Zh), "老师，您好：\n\n正文");
+    }
 }

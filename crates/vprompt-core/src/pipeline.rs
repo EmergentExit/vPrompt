@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::PromptContext;
 use crate::check::output::{
-    Fallback, StructOut, enforce_fidelity, parse_output, partial_field, postprocess_struct, postprocess_template,
+    Fallback, StructOut, enforce_fidelity, parse_output, partial_field, postprocess_struct, postprocess_template, tidy_output,
 };
 use crate::client::chat_stream::ChatStream;
 use crate::client::openai_asr::Asr;
@@ -92,6 +92,7 @@ pub async fn generate_output(
             Some((o, true)) if !o.trim().is_empty() => Some(o.trim().to_string()),
             _ => None,
         })
+        .map(|o| tidy_output(&o, lang))
         .ok_or_else(|| "switch: no output".to_string())
 }
 
@@ -352,6 +353,9 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
             if let Some(salvaged) = salvage_template(&raw) {
                 out = postprocess_template(&text, &salvaged, &job.id);
             }
+        }
+        if job.instructions.is_some() && out.fallback.is_none() && out.structured != out.clean {
+            out.structured = tidy_output(&out.structured, template_lang(job, &text, u.lang));
         }
         let _ = tx.send(PipelineEvent::Done(out)).await;
         return;
