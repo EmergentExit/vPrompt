@@ -778,7 +778,7 @@ fn heading_of(line: &str) -> Option<(String, String)> {
     if t.is_empty() {
         return None;
     }
-    if let Some(m) = Regex::new(r"^#{1,6}\s*(.+?)\s*#*$").unwrap().captures(t) {
+    if let Some(m) = Regex::new(r"^#{1,6}\s+(.+?)\s*#*$").unwrap().captures(t) {
         return Some((m[1].trim_matches('*').trim().to_string(), String::new()));
     }
     if let Some(m) = Regex::new(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$").unwrap().captures(t) {
@@ -803,8 +803,19 @@ fn is_placeholder(s: &str) -> bool {
 fn drop_empty_sections(out: &str) -> String {
     let lines: Vec<&str> = out.lines().collect();
     let first = lines.iter().position(|l| !l.trim().is_empty());
+    // Fence lines and everything between them are code: never headings, never dropped.
+    let mut fenced = vec![false; lines.len()];
+    let mut inside = false;
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim_start().starts_with("```") {
+            fenced[i] = true;
+            inside = !inside;
+        } else {
+            fenced[i] = inside;
+        }
+    }
     let heads: Vec<usize> = (0..lines.len())
-        .filter(|&i| Some(i) != first && heading_of(lines[i]).is_some())
+        .filter(|&i| Some(i) != first && !fenced[i] && heading_of(lines[i]).is_some())
         .collect();
     if heads.len() < 2 {
         return out.to_string();
@@ -813,7 +824,7 @@ fn drop_empty_sections(out: &str) -> String {
     for (k, &h) in heads.iter().enumerate() {
         let end = heads.get(k + 1).copied().unwrap_or(lines.len());
         let (_, rest) = heading_of(lines[h]).unwrap();
-        if is_placeholder(&rest) && lines[h + 1..end].iter().all(|l| is_placeholder(l)) {
+        if is_placeholder(&rest) && (h + 1..end).all(|i| !fenced[i] && is_placeholder(lines[i])) {
             (h..end).for_each(|i| drop[i] = true);
         }
     }
@@ -832,40 +843,50 @@ fn drop_empty_sections(out: &str) -> String {
 }
 
 /// A greeting in the wrong language ("Hi," in a Chinese output, "您好：" in an English one).
+/// Only the first non-empty line is looked at (the first one after a Subject/主题 line).
 fn fix_greeting(out: &str, lang: crate::prompt::lang::Lang) -> String {
     use crate::prompt::lang::Lang;
     let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
-    let idx: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).take(5).collect();
-    for i in idx {
-        let t = lines[i].trim().to_string();
-        let new = match lang {
-            Lang::Zh => {
-                let re = Regex::new(r"^(Hi|Hello|Hey|Dear)\s*([A-Za-z][A-Za-z .'-]*?)?\s*[,:]?\s*$").unwrap();
-                let Some(m) = re.captures(&t) else { continue };
-                let name = m.get(2).map(|x| x.as_str().trim()).unwrap_or("");
-                match (m[1].to_lowercase().as_str(), name.is_empty()) {
-                    ("dear", true) => "您好：".to_string(),
-                    ("dear", false) => format!("尊敬的{name}："),
-                    (_, true) => "你好，".to_string(),
-                    (_, false) => format!("{name} 你好，"),
-                }
-            }
-            Lang::En => {
-                if let Some(m) = Regex::new(r"^尊敬的\s*(.+?)\s*[，,:：]?$").unwrap().captures(&t) {
-                    format!("Dear {},", &m[1])
-                } else if let Some(m) =
-                    Regex::new(r"^(.{0,30}?)\s*[，,]?\s*(?:你好|您好)\s*[，,:：!！]?$").unwrap().captures(&t)
-                {
-                    let name = m[1].trim();
-                    if name.is_empty() { "Hi,".to_string() } else { format!("Hi {name},") }
-                } else {
-                    continue;
-                }
-            }
-        };
-        lines[i] = new;
-        break;
+    let mut nonempty = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty());
+    let Some(mut i) = nonempty.next() else { return out.to_string() };
+    if Regex::new(r"(?i)^(subject|主题)\s*[:：]").unwrap().is_match(lines[i].trim()) {
+        let Some(n) = nonempty.next() else { return out.to_string() };
+        i = n;
     }
+    let t = lines[i].trim().to_string();
+    let group = |n: &str| ["all", "everyone", "everybody", "team", "folks", "all,"].contains(&n.to_lowercase().as_str());
+    let new = match lang {
+        Lang::Zh => {
+            let re = Regex::new(r"^(Hi|Hello|Hey|Dear)(?:\s+([A-Za-z][A-Za-z .'-]*?))?\s*[,:]?\s*$").unwrap();
+            let Some(m) = re.captures(&t) else { return out.to_string() };
+            let name = m.get(2).map(|x| x.as_str().trim()).unwrap_or("");
+            match (m[1].to_lowercase().as_str(), name.is_empty(), group(name)) {
+                (_, false, true) => "大家好，".to_string(),
+                ("dear", true, _) => "您好：".to_string(),
+                ("dear", false, _) => format!("尊敬的{name}："),
+                (_, true, _) => "你好，".to_string(),
+                (_, false, _) => format!("{name} 你好，"),
+            }
+        }
+        Lang::En => {
+            if Regex::new(r"^大家好\s*[，,:：!！]?$").unwrap().is_match(&t) {
+                "Hi all,".to_string()
+            } else if let Some(m) = Regex::new(r"^尊敬的\s*(.+?)\s*[，,:：]?$").unwrap().captures(&t) {
+                format!("Dear {},", &m[1])
+            } else if let Some(m) = Regex::new(
+                r"^([^\sA-Za-z，,:：]{1,10}|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)*)?\s*[，,]?\s*(?:你好|您好)\s*[，,:：!！]?$",
+            )
+            .unwrap()
+            .captures(&t)
+            {
+                let name = m.get(1).map(|x| x.as_str().trim()).unwrap_or("");
+                if name.is_empty() { "Hi,".to_string() } else { format!("Hi {name},") }
+            } else {
+                return out.to_string();
+            }
+        }
+    };
+    lines[i] = new;
     lines.join("\n")
 }
 
@@ -924,5 +945,45 @@ mod tidy_tests {
         assert_eq!(tidy_output("尊敬的李老师：\n\nBody", Lang::En), "Dear 李老师,\n\nBody");
         assert_eq!(tidy_output("Hi John,\n\nBody", Lang::En), "Hi John,\n\nBody");
         assert_eq!(tidy_output("老师，您好：\n\n正文", Lang::Zh), "老师，您好：\n\n正文");
+    }
+
+    #[test]
+    fn hashtags_are_not_headings() {
+        let o = "Excited to share my project.\n\nIt was a great ride.\n\n#AI\n#Jobs";
+        assert_eq!(tidy_output(o, Lang::En), o);
+        let o = "Post\n\nBackground\n\n#AI\n\nQuestion\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), o);
+    }
+
+    #[test]
+    fn fenced_code_survives() {
+        let o = "Title\n\nBackground\nRunning:\n\n```bash\n# build it\ncargo build\n```\n\nWhat I tried\n\nQuestion\nWhy?";
+        let want = "Title\n\nBackground\nRunning:\n\n```bash\n# build it\ncargo build\n```\n\nQuestion\nWhy?";
+        assert_eq!(tidy_output(o, Lang::En), want);
+        let o2 = "Title\n\nBackground\n```\n#\n```\n\nQuestion\nWhy?";
+        assert_eq!(tidy_output(o2, Lang::En), o2);
+    }
+
+    #[test]
+    fn greeting_word_boundaries_and_position() {
+        assert_eq!(tidy_output("History of sorting\n\n正文", Lang::Zh), "History of sorting\n\n正文");
+        assert_eq!(tidy_output("Dearborn office\n\n正文", Lang::Zh), "Dearborn office\n\n正文");
+        assert_eq!(tidy_output("Hiking trip\n\n正文", Lang::Zh), "Hiking trip\n\n正文");
+        // only the first line: a later "Hi," is left alone
+        assert_eq!(tidy_output("正文第一句\n\nHi,\n\n后面", Lang::Zh), "正文第一句\n\nHi,\n\n后面");
+    }
+
+    #[test]
+    fn group_greetings_both_directions() {
+        assert_eq!(tidy_output("Hi all,\n\n正文", Lang::Zh), "大家好，\n\n正文");
+        assert_eq!(tidy_output("Hello team,\n\n正文", Lang::Zh), "大家好，\n\n正文");
+        assert_eq!(tidy_output("Hi everyone,\n\n正文", Lang::Zh), "大家好，\n\n正文");
+        assert_eq!(tidy_output("大家好，\n\nBody", Lang::En), "Hi all,\n\nBody");
+    }
+
+    #[test]
+    fn mid_sentence_nihao_untouched() {
+        assert_eq!(tidy_output("I said 你好", Lang::En), "I said 你好");
+        assert_eq!(tidy_output("He greeted me with 你好.\n\nBody", Lang::En), "He greeted me with 你好.\n\nBody");
     }
 }
