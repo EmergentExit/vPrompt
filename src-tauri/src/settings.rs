@@ -84,6 +84,38 @@ pub struct Settings {
     pub autostart: bool,
     /// What the window close button does.
     pub close_action: CloseAction,
+    /// User templates; matched before the built-ins.
+    pub templates: Vec<CustomTemplate>,
+}
+
+/// A user template from Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomTemplate {
+    /// Stable id (`u-...`), never a built-in id.
+    pub id: String,
+    pub name: String,
+    /// What the output should look like (free text).
+    pub instructions: String,
+    /// Process names (with or without `.exe`).
+    pub processes: Vec<String>,
+    /// Window-title keywords.
+    pub title_keywords: Vec<String>,
+    /// "auto" | "zh" | "en".
+    pub lang: String,
+}
+
+impl Default for CustomTemplate {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            instructions: String::new(),
+            processes: Vec::new(),
+            title_keywords: Vec::new(),
+            lang: "auto".into(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -102,6 +134,7 @@ impl Default for Settings {
             onboarded: false,
             autostart: true,
             close_action: CloseAction::Ask,
+            templates: Vec::new(),
         }
     }
 }
@@ -181,12 +214,46 @@ impl Settings {
         std::fs::rename(&tmp, path)
     }
 
+    /// Match rules of the user templates, in list order.
+    pub fn template_rules(&self) -> Vec<vprompt_core::template::TemplateRule> {
+        self.templates
+            .iter()
+            .map(|t| vprompt_core::template::TemplateRule {
+                id: t.id.clone(),
+                processes: t.processes.clone(),
+                title_keywords: t.title_keywords.clone(),
+            })
+            .collect()
+    }
+
+    /// The user template with this id.
+    pub fn template(&self, id: &str) -> Option<&CustomTemplate> {
+        self.templates.iter().find(|t| t.id == id)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !OUTPUT_LANGS.contains(&self.output_lang.as_str()) {
             return Err(format!("invalid output_lang {:?} (auto, zh, en)", self.output_lang));
         }
         if self.hotkey.trim().is_empty() {
             return Err("hotkey is empty".into());
+        }
+        // Error codes carry the list index; the UI shows them next to that template.
+        let mut ids = std::collections::HashSet::new();
+        for (i, t) in self.templates.iter().enumerate() {
+            let id = t.id.trim();
+            if id.is_empty() || vprompt_core::template::is_builtin(id) || !ids.insert(id) {
+                return Err(format!("template_id_invalid: {i}"));
+            }
+            if t.name.trim().is_empty() {
+                return Err(format!("template_name_empty: {i}"));
+            }
+            if t.instructions.trim().is_empty() {
+                return Err(format!("template_instructions_empty: {i}"));
+            }
+            if !OUTPUT_LANGS.contains(&t.lang.as_str()) {
+                return Err(format!("template_lang_invalid: {i}"));
+            }
         }
         Ok(())
     }
@@ -316,6 +383,60 @@ mod tests {
         assert!(!start_hidden(&args(&["vprompt.exe", "--autostart=1"])));
         assert!(autostart_supported(false));
         assert!(!autostart_supported(true));
+    }
+
+    fn tpl(id: &str, name: &str, instructions: &str) -> CustomTemplate {
+        CustomTemplate {
+            id: id.into(),
+            name: name.into(),
+            instructions: instructions.into(),
+            processes: vec!["Slack.exe".into()],
+            title_keywords: vec!["Jira".into()],
+            lang: "auto".into(),
+        }
+    }
+
+    #[test]
+    fn custom_templates_roundtrip_and_old_files_have_none() {
+        let s: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Shift+Space"}"#).unwrap();
+        assert!(s.templates.is_empty());
+        // A template saved without a language is "auto".
+        let s: Settings =
+            serde_json::from_str(r#"{"templates":[{"id":"u-1","name":"Slack","instructions":"short"}]}"#).unwrap();
+        assert_eq!(s.templates[0].lang, "auto");
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let mut s = Settings::default();
+        s.templates = vec![tpl("u-1", "Slack", "一条简短的消息")];
+        s.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), s);
+        let rules = s.template_rules();
+        assert_eq!(rules[0].id, "u-1");
+        assert_eq!(rules[0].processes, vec!["Slack.exe".to_string()]);
+        assert_eq!(rules[0].title_keywords, vec!["Jira".to_string()]);
+    }
+
+    #[test]
+    fn custom_templates_are_validated() {
+        let ok = |t: Vec<CustomTemplate>| {
+            let mut s = Settings::default();
+            s.templates = t;
+            s.validate()
+        };
+        assert!(ok(vec![tpl("u-1", "Slack", "short")]).is_ok());
+        assert_eq!(ok(vec![tpl("u-1", "  ", "short")]).unwrap_err(), "template_name_empty: 0");
+        assert_eq!(
+            ok(vec![tpl("u-1", "a", "x"), tpl("u-2", "b", " 
+ ")]).unwrap_err(),
+            "template_instructions_empty: 1"
+        );
+        let mut bad_lang = tpl("u-1", "a", "x");
+        bad_lang.lang = "fr".into();
+        assert_eq!(ok(vec![bad_lang]).unwrap_err(), "template_lang_invalid: 0");
+        // Ids: present, unique, never a built-in.
+        assert_eq!(ok(vec![tpl("", "a", "x")]).unwrap_err(), "template_id_invalid: 0");
+        assert_eq!(ok(vec![tpl("email", "a", "x")]).unwrap_err(), "template_id_invalid: 0");
+        assert_eq!(ok(vec![tpl("u-1", "a", "x"), tpl("u-1", "b", "y")]).unwrap_err(), "template_id_invalid: 1");
     }
 
     #[test]
