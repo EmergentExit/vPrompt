@@ -250,7 +250,7 @@ struct TemplateState {
     by: DetectedBy,
     /// Language the window title clearly is (non-agent templates follow the page).
     title_lang: Option<Lang>,
-    /// Output language of the right column; None until known (spoken language).
+    /// Output language of the template column; None until known (spoken language).
     lang: Option<Lang>,
     /// The 中/EN toggle was used: keep that language across template switches.
     lang_overridden: bool,
@@ -471,8 +471,8 @@ impl Controller {
                     (o, false)
                 }
                 CleanSync::Regenerate => {
-                    // The user's edited clean is authoritative; only the right column is regenerated.
-                    (self.right_column(&old, &text, &tpl_id, lang, context.as_ref()).await?, false)
+                    // The user's edited clean is authoritative; only the template column is regenerated.
+                    (self.template_column(&old, &text, &tpl_id, lang, context.as_ref()).await?, false)
                 }
             },
             EditPane::Structured => match sync_after_structured_edit(&old.structured, &text, &old.clean) {
@@ -506,10 +506,10 @@ impl Controller {
         Ok((out, unmatched))
     }
 
-    /// The right column for `clean` in template `id` / `lang`: the agent's
+    /// The template column for `clean` in template `id` / `lang`: the agent's
     /// structuring pass, a non-agent output-only call, or nothing for plain.
     /// `clean` stays as given. No fidelity check here (callers apply it for agent).
-    async fn right_column(
+    async fn template_column(
         &self,
         base: &StructOut,
         clean: &str,
@@ -550,7 +550,7 @@ impl Controller {
         }
     }
 
-    /// Overlay template dropdown / 中-EN toggle: regenerates the right column of
+    /// Overlay template dropdown / 中-EN toggle: regenerates the template column of
     /// the shown utterance from the current (possibly edited) clean text.
     /// `lang` None keeps a toggled language, else uses the template's default.
     /// Copy, edits and other switches are blocked while it runs; Discard (cancel)
@@ -588,7 +588,7 @@ impl Controller {
         let me = self.clone();
         let (id2, ctx2) = (id.clone(), context.clone());
         let h = self.rt.spawn(async move {
-            let r = me.right_column(&old, &old.clean, &id2, new_lang, ctx2.as_ref()).await;
+            let r = me.template_column(&old, &old.clean, &id2, new_lang, ctx2.as_ref()).await;
             let _ = otx.send(r);
         });
         {
@@ -877,7 +877,8 @@ impl Controller {
             // Never copy text that is still streaming: the structured version only after
             // Done, the clean version once its field is closed.
             let text = match (&st.results.done, v) {
-                (Some(o), _) => copy_text(o, v, st.lang),
+                // The context heading follows the template column's language (the 中/EN toggle).
+                (Some(o), _) => copy_text(o, v, st.tpl.lang.unwrap_or(st.lang)),
                 (None, Version::Clean) => match &st.results.clean_done {
                     Some(c) => c.clone(),
                     None => return Err("clean version not finished yet".into()),
@@ -2403,6 +2404,44 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn non_agent_hotwords_are_the_personal_vocab_only() {
+        let llm = RoutingChat::new(MAIL);
+        let mut ctx = FakeCtx::plain(vec![session("s1", "a")]);
+        ctx.personal = vec![];
+        let r = rig_full(Arc::new(ctx), FakeAsr::new(MAIL, false), llm.clone());
+        *r.focus.info.lock().unwrap() = WindowInfo { process: "ms-teams.exe".into(), title: "Chat".into() };
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        // The session's project vocab (HotwordMatcher) is not used: no hotwords, no vocab line.
+        assert!(r.backend.asr.hotwords.lock().unwrap()[0].is_empty());
+        let user = llm.last_user();
+        assert!(!user.contains("项目词汇") && !user.contains("HotwordMatcher"), "{user}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn copy_uses_the_toggled_language_for_the_context_heading() {
+        let text = "还是那个报错：登录页面提交按钮点了没反应，帮我看看这个文件为什么没反应";
+        let reply = serde_json::json!({
+            "clean": text,
+            "structured": "## 任务\n修复登录页面提交按钮没反应的问题",
+            "template": "bug",
+            "refs": [{"source": "terminal", "text": "npm ERR! code E404"}],
+        })
+        .to_string();
+        let mut ctx = FakeCtx::plain(vec![session("s1", "a")]);
+        ctx.terminal = "npm ERR! code E404".into();
+        let r = rig_full(Arc::new(ctx), FakeAsr::new(text, false), Arc::new(FixedChat(reply)));
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.switch_template("agent".into(), Some(Lang::En)).await.unwrap();
+        assert_eq!(out.refs.len(), 1);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Structured)).await.unwrap().unwrap();
+        let copied = r.clip.text.lock().unwrap().clone().unwrap();
+        assert!(copied.contains("## Referenced context"), "{copied}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn english_page_title_sets_the_output_language() {
         let llm = RoutingChat::new(MAIL);
         let r = template_rig("msedge.exe", "Question about homework three | Piazza - Microsoft Edge", llm.clone());
@@ -2498,7 +2537,7 @@ pub(crate) mod tests {
         // A later template switch keeps the toggled language.
         let out = r.c.switch_template("linkedin".into(), None).await.unwrap();
         assert_eq!(out.structured, "OUTPUT-EN");
-        // Switching to plain needs no model call and drops the right column.
+        // Switching to plain needs no model call and drops the template column.
         let calls = llm.count();
         let out = r.c.switch_template("plain".into(), None).await.unwrap();
         assert_eq!(llm.count(), calls);

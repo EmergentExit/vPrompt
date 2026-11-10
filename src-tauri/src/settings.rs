@@ -255,6 +255,11 @@ impl Settings {
             if !OUTPUT_LANGS.contains(&t.lang.as_str()) {
                 return Err(format!("template_lang_invalid: {i}"));
             }
+            // A title keyword applies to any window: short ones would match almost everything.
+            let min = vprompt_core::template::detect::MIN_KEYWORD_CHARS;
+            if t.title_keywords.iter().any(|k| !k.trim().is_empty() && k.trim().chars().count() < min) {
+                return Err(format!("template_keyword_short: {i}"));
+            }
         }
         Ok(())
     }
@@ -438,6 +443,13 @@ mod tests {
         assert_eq!(ok(vec![tpl("", "a", "x")]).unwrap_err(), "template_id_invalid: 0");
         assert_eq!(ok(vec![tpl("email", "a", "x")]).unwrap_err(), "template_id_invalid: 0");
         assert_eq!(ok(vec![tpl("u-1", "a", "x"), tpl("u-1", "b", "y")]).unwrap_err(), "template_id_invalid: 1");
+        // Title keywords apply to any window: at least 3 characters.
+        let mut short = tpl("u-1", "a", "x");
+        short.title_keywords = vec!["Jira".into(), "ab".into()];
+        assert_eq!(ok(vec![short]).unwrap_err(), "template_keyword_short: 0");
+        let mut cjk = tpl("u-1", "a", "x");
+        cjk.title_keywords = vec!["周报会".into()];
+        assert!(ok(vec![cjk]).is_ok());
     }
 
     #[test]

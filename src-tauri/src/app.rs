@@ -693,7 +693,7 @@ pub fn builtin_template_instructions(id: String) -> String {
     vprompt_core::template::builtin_instructions(&id).unwrap_or("").to_string()
 }
 
-/// Overlay template dropdown / 中-EN toggle: regenerate the right column.
+/// Overlay template dropdown / 中-EN toggle: regenerate the template column.
 /// `lang` "zh" | "en" overrides the output language; omitted keeps the default.
 #[tauri::command]
 pub async fn switch_template(
