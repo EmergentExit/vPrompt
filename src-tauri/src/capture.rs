@@ -187,6 +187,29 @@ impl ContextSource for AppContext {
         cwd_of(s).map(|c| git_context(&c))
     }
 
+    /// Non-agent templates: the Settings project folder, else the last project
+    /// that produced vocab. No session is read.
+    fn personal_vocab(&self) -> Vec<String> {
+        let mut order: Vec<PathBuf> = Vec::new();
+        if let Some(c) = (self.project_dir)().filter(|p| p.is_dir()) {
+            order.push(c);
+        }
+        if let Some(last) = self.last_project.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if last.is_dir() && !order.contains(&last) {
+                order.push(last);
+            }
+        }
+        for dir in order {
+            let compute = self.compute_vocab.clone();
+            let d = dir.clone();
+            let v = self.vocab.get(&dir, self.clock.now(), move || compute(&d));
+            if !v.is_empty() {
+                return v;
+            }
+        }
+        Vec::new()
+    }
+
     fn project_vocab(&self, s: &SessionRef) -> Vec<String> {
         let mut order: Vec<PathBuf> = Vec::new();
         // 1. The folder chosen in Settings always wins.

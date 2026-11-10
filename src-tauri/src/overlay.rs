@@ -96,6 +96,9 @@ pub enum UiEvent {
     Copied { version: Version },
     Error { message: String },
     Download(DownloadProgress),
+    /// Template of the shown utterance and its output language (None: not known
+    /// yet, it follows the speech). Never carries the window title.
+    Template { id: String, lang: Option<Lang> },
 }
 
 pub fn pipeline_kind(e: &PipelineEvent) -> &'static str {
@@ -153,6 +156,7 @@ impl UiEvent {
             UiEvent::Copied { .. } => "copied",
             UiEvent::Error { .. } => "error",
             UiEvent::Download(_) => "download",
+            UiEvent::Template { .. } => "template",
         }
     }
 
@@ -166,6 +170,13 @@ impl UiEvent {
             UiEvent::Copied { version } => json!({"version": version}),
             UiEvent::Error { message } => json!({"message": message}),
             UiEvent::Download(d) => json!(d),
+            UiEvent::Template { id, lang } => json!({
+                "id": id,
+                "lang": lang.map(|l| match l {
+                    Lang::Zh => "zh",
+                    Lang::En => "en",
+                }),
+            }),
         }
     }
 }
@@ -441,6 +452,11 @@ mod tests {
         assert_eq!(UiEvent::Copied { version: Version::Clean }.payload(), serde_json::json!({"version": "clean"}));
         assert_eq!(UiEvent::Copied { version: Version::Clean }.name(), "copied");
         assert_eq!(UiEvent::Error { message: "复制失败".into() }.payload(), serde_json::json!({"message": "复制失败"}));
+        let e = UiEvent::Template { id: "email".into(), lang: Some(Lang::En) };
+        assert_eq!(e.name(), "template");
+        assert_eq!(e.payload(), serde_json::json!({"id": "email", "lang": "en"}));
+        let e = UiEvent::Template { id: "plain".into(), lang: None };
+        assert_eq!(e.payload(), serde_json::json!({"id": "plain", "lang": null}));
     }
 
     #[test]

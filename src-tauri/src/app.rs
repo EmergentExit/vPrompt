@@ -687,6 +687,28 @@ pub async fn apply_edit(
     logged("apply_edit", r)
 }
 
+/// Overlay template dropdown / 中-EN toggle: regenerate the right column.
+/// `lang` "zh" | "en" overrides the output language; omitted keeps the default.
+#[tauri::command]
+pub async fn switch_template(
+    state: tauri::State<'_, AppState>,
+    template: String,
+    lang: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let lang = match lang.as_deref() {
+        None => Ok(None),
+        Some(l) => Lang::parse(l).map(Some).ok_or_else(|| format!("unknown lang {l:?}")),
+    };
+    let r = match lang {
+        Ok(lang) => {
+            let c = state.controller.clone();
+            c.switch_template(template, lang).await.map(|out| overlay::struct_out_json(&out))
+        }
+        Err(e) => Err(e),
+    };
+    logged("switch_template", r)
+}
+
 // ---- local mode ----
 
 #[derive(Serialize)]

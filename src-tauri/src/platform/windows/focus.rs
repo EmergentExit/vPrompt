@@ -1,15 +1,18 @@
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SW_RESTORE,
+    GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, SW_RESTORE,
     SetForegroundWindow, ShowWindow,
 };
 
-use crate::platform::{Focus, WindowHandle};
+use crate::platform::{Focus, WindowHandle, WindowInfo};
 
 pub struct WinFocus;
 
@@ -20,6 +23,37 @@ fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
+fn window_title(hwnd: HWND) -> String {
+    unsafe {
+        let n = GetWindowTextLengthW(hwnd);
+        if n <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; n as usize + 1];
+        let got = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..got.max(0) as usize])
+    }
+}
+
+/// File name of the process owning `hwnd` (e.g. `chrome.exe`).
+fn process_name(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        ok.ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit(['\\', '/']).next().map(str::to_string)
+    }
+}
+
 fn is_foreground(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
@@ -27,6 +61,17 @@ fn is_foreground(hwnd: HWND) -> bool {
 impl Focus for WinFocus {
     fn foreground(&self) -> WindowHandle {
         WindowHandle(unsafe { GetForegroundWindow() }.0 as isize)
+    }
+
+    fn window_info(&self, h: WindowHandle) -> Option<WindowInfo> {
+        if h.0 == 0 {
+            return None;
+        }
+        let hwnd = HWND(h.0 as *mut _);
+        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            return None;
+        }
+        Some(WindowInfo { process: process_name(hwnd).unwrap_or_default(), title: window_title(hwnd) })
     }
 
     /// Windows often refuses `SetForegroundWindow` from a background process.

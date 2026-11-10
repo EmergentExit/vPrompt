@@ -593,6 +593,10 @@ impl Backend for AppBackend {
         resolve_output_lang(&s.output_lang, ui_langid())
     }
 
+    fn custom_templates(&self) -> Vec<crate::settings::CustomTemplate> {
+        self.settings.read().unwrap_or_else(|e| e.into_inner()).templates.clone()
+    }
+
     async fn clients(&self, ui: Arc<dyn Ui>) -> Result<Clients, String> {
         let (mode, urls) = self.snapshot();
         let lang = self.lang();

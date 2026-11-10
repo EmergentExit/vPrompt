@@ -54,6 +54,7 @@ pub fn run() {
             app::pick_session,
             app::choose,
             app::apply_edit,
+            app::switch_template,
             app::start_mic_test,
             app::stop_mic_test,
             app::cancel,

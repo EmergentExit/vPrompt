@@ -56,9 +56,21 @@ pub trait Clipboard {
     fn set_text(&self, s: &str) -> Result<()>;
 }
 
+/// Process file name and title of a window. Read locally for template
+/// detection; never logged or sent.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WindowInfo {
+    pub process: String,
+    pub title: String,
+}
+
 pub trait Focus {
     fn foreground(&self) -> WindowHandle;
     fn restore(&self, h: WindowHandle);
+    /// Process name and title of `h`; None when unavailable.
+    fn window_info(&self, _h: WindowHandle) -> Option<WindowInfo> {
+        None
+    }
 }
 
 pub trait Credentials {

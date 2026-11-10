@@ -105,6 +105,18 @@ pub struct CustomTemplate {
     pub lang: String,
 }
 
+/// Match rules of user templates, in list order.
+pub fn template_rules(templates: &[CustomTemplate]) -> Vec<vprompt_core::template::TemplateRule> {
+    templates
+        .iter()
+        .map(|t| vprompt_core::template::TemplateRule {
+            id: t.id.clone(),
+            processes: t.processes.clone(),
+            title_keywords: t.title_keywords.clone(),
+        })
+        .collect()
+}
+
 impl Default for CustomTemplate {
     fn default() -> Self {
         Self {
@@ -215,20 +227,9 @@ impl Settings {
     }
 
     /// Match rules of the user templates, in list order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn template_rules(&self) -> Vec<vprompt_core::template::TemplateRule> {
-        self.templates
-            .iter()
-            .map(|t| vprompt_core::template::TemplateRule {
-                id: t.id.clone(),
-                processes: t.processes.clone(),
-                title_keywords: t.title_keywords.clone(),
-            })
-            .collect()
-    }
-
-    /// The user template with this id.
-    pub fn template(&self, id: &str) -> Option<&CustomTemplate> {
-        self.templates.iter().find(|t| t.id == id)
+        template_rules(&self.templates)
     }
 
     pub fn validate(&self) -> Result<(), String> {

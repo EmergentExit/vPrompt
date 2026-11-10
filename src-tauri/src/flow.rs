@@ -18,12 +18,14 @@ use vprompt_core::context::claude::SessionContext;
 use vprompt_core::context::current::{SessionRef, pick_current};
 use vprompt_core::context::git::GitContext;
 use vprompt_core::edit::{CleanSync, StructuredSync, sync_after_clean_edit, sync_after_structured_edit};
-use vprompt_core::pipeline::{self, CapturedContext, PipelineEvent, Utterance};
+use vprompt_core::pipeline::{self, CapturedContext, PipelineEvent, TemplateJob, Utterance};
 use vprompt_core::prompt::lang::Lang;
+use vprompt_core::template::{self as tpl, DetectedBy};
 
 use crate::audio_proc::{TARGET_RATE, encode_wav, to_mono_16k, too_short, trim_silence};
 use crate::overlay::{self, Phase, SessionInfo, UiEvent, Version, copy_text};
 use crate::platform::{Captured, Clipboard, Focus, WindowHandle};
+use crate::settings::CustomTemplate;
 
 /// Presses shorter than this are ignored (no API call).
 pub const MIN_HOLD: Duration = Duration::from_millis(300);
@@ -82,6 +84,11 @@ pub trait ContextSource: Send + Sync {
     fn git(&self, s: &SessionRef) -> Option<GitContext>;
     /// Project vocab of the session's cwd.
     fn project_vocab(&self, s: &SessionRef) -> Vec<String>;
+    /// Hotwords for non-agent templates: the personal / project vocabulary only
+    /// (no session, terminal or git is read).
+    fn personal_vocab(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub struct Clients {
@@ -103,6 +110,10 @@ pub trait Backend: Send + Sync {
     async fn clients(&self, ui: Arc<dyn Ui>) -> Result<Clients, String>;
     /// Called on press: lets a backend start slow resources early. Must not block.
     fn warm_up(&self, _ui: Arc<dyn Ui>) {}
+    /// User templates from Settings (matched before the built-ins).
+    fn custom_templates(&self) -> Vec<CustomTemplate> {
+        Vec::new()
+    }
 }
 
 pub trait Ui: Send + Sync {
@@ -137,6 +148,8 @@ struct Capture {
     vocab: Vec<String>,
     /// Parts (session, git, vocab) still being read.
     pending: usize,
+    /// Non-agent template: only the personal / project vocabulary is captured.
+    vocab_only: bool,
 }
 
 enum Part {
@@ -162,6 +175,10 @@ impl Capture {
     /// The context from whatever parts are ready. None when there is nothing at all.
     fn context(&self) -> Option<CapturedContext> {
         let (terminal, current) = self.base.as_ref()?;
+        if self.vocab_only {
+            return (!self.vocab.is_empty())
+                .then(|| CapturedContext { project_vocab: self.vocab.clone(), ..Default::default() });
+        }
         if current.is_none() && terminal.trim().is_empty() {
             return None;
         }
@@ -219,11 +236,65 @@ struct State {
     clean_at: Option<Instant>,
     tier: &'static str,
     mic_test_started: Option<Instant>,
+    /// Template of the shown utterance.
+    tpl: TemplateState,
+    /// Last per-utterance log line (tests check it has no title text).
+    last_line: String,
+}
+
+/// Template of one utterance. Only derived values are kept: the window title
+/// itself is never stored, logged or sent.
+#[derive(Debug, Clone)]
+struct TemplateState {
+    id: String,
+    by: DetectedBy,
+    /// Language the window title clearly is (non-agent templates follow the page).
+    title_lang: Option<Lang>,
+    /// Output language of the right column; None until known (spoken language).
+    lang: Option<Lang>,
+    /// The 中/EN toggle was used: keep that language across template switches.
+    lang_overridden: bool,
+}
+
+impl Default for TemplateState {
+    fn default() -> Self {
+        Self { id: tpl::AGENT.into(), by: DetectedBy::Fallback, title_lang: None, lang: None, lang_overridden: false }
+    }
+}
+
+/// What a template generates: the agent prompt (None), or a non-agent job.
+/// Err for an unknown id.
+fn template_job(id: &str, custom: &[CustomTemplate], lang: Option<Lang>) -> Result<Option<TemplateJob>, String> {
+    if id == tpl::AGENT {
+        return Ok(None);
+    }
+    if id == tpl::PLAIN {
+        return Ok(Some(TemplateJob { id: id.into(), instructions: None, lang }));
+    }
+    let instructions = match tpl::builtin_instructions(id) {
+        Some(i) => i.to_string(),
+        None => custom.iter().find(|t| t.id == id).map(|t| t.instructions.clone()).ok_or_else(|| format!("unknown template {id:?}"))?,
+    };
+    Ok(Some(TemplateJob { id: id.into(), instructions: Some(instructions), lang }))
+}
+
+/// Language a user template pins (None: auto).
+fn pinned_lang(id: &str, custom: &[CustomTemplate]) -> Option<Lang> {
+    custom.iter().find(|t| t.id == id).and_then(|t| Lang::parse(&t.lang))
+}
+
+fn lang_str(l: Lang) -> &'static str {
+    match l {
+        Lang::Zh => "zh",
+        Lang::En => "en",
+    }
 }
 
 /// One INFO line per utterance, with no transcript/clean text:
 /// asr_ms = release→Transcript, clean_ms = Transcript→CleanDone ("na" if the
 /// model never closed the clean field), done_ms = release→Done.
+/// `template` / `lang` / `detected_by` say which template ran; never the window title.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn utterance_line(
     mode: &str,
     tier: &str,
@@ -231,13 +302,18 @@ pub(crate) fn utterance_line(
     clean_ms: Option<u128>,
     done_ms: u128,
     out: &StructOut,
+    template: &str,
+    lang: Lang,
+    detected_by: DetectedBy,
 ) -> String {
     let clean = clean_ms.map(|n| n.to_string()).unwrap_or_else(|| "na".into());
     format!(
-        "utterance: mode={mode} tier={tier} asr_ms={asr_ms} clean_ms={clean} done_ms={done_ms} fallback={} refs={} suspect={}",
+        "utterance: mode={mode} tier={tier} asr_ms={asr_ms} clean_ms={clean} done_ms={done_ms} fallback={} refs={} suspect={} template={template} lang={} detected_by={}",
         out.fallback.map(|f| f.as_str()).unwrap_or("none"),
         out.refs.len(),
-        out.suspect
+        out.suspect,
+        lang_str(lang),
+        detected_by.as_str()
     )
 }
 
@@ -331,6 +407,8 @@ impl Controller {
                 clean_at: None,
                 tier: "unknown",
                 mic_test_started: None,
+                tpl: TemplateState::default(),
+                last_line: String::new(),
             }),
         })
     }
@@ -338,6 +416,12 @@ impl Controller {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn phase(&self) -> Phase {
         lock(&self.st).phase
+    }
+
+    /// The last per-utterance log line.
+    #[cfg(test)]
+    pub fn last_utterance_line(&self) -> String {
+        lock(&self.st).last_line.clone()
     }
 
     /// Final result of the current utterance, if it finished.
@@ -367,14 +451,15 @@ impl Controller {
         if text.trim().is_empty() {
             return Err("edit: empty text".into());
         }
-        let (seq, old, lang, context, transcript, cloud, turn_chars) = {
+        let (seq, old, lang, context, transcript, cloud, turn_chars, tpl_id) = {
             let _op = lock(&self.ops);
             let st = lock(&self.st);
             if st.phase != Phase::Processing {
                 return Err("edit: nothing on screen".into());
             }
             let old = st.results.done.clone().ok_or_else(|| "edit: result not finished".to_string())?;
-            (st.seq, old, st.lang, st.context.clone(), st.transcript.clone(), st.cloud, st.local_turn_chars)
+            let lang = st.tpl.lang.unwrap_or(st.lang);
+            (st.seq, old, lang, st.context.clone(), st.transcript.clone(), st.cloud, st.local_turn_chars, st.tpl.id.clone())
         };
         let (mut out, unmatched) = match pane {
             EditPane::Clean => match sync_after_clean_edit(&old.clean, &text, &old) {
@@ -386,27 +471,8 @@ impl Controller {
                     (o, false)
                 }
                 CleanSync::Regenerate => {
-                    let clients = self.d.backend.clients(self.d.ui.clone()).await?;
-                    let (vocab, pc, _, has_ctx) = pipeline::prompt_inputs(
-                        context.as_ref(),
-                        clients.cloud,
-                        clients.local_turn_chars,
-                    );
-                    let o = pipeline::restructure(
-                        &text,
-                        &vocab,
-                        lang,
-                        &pc,
-                        has_ctx,
-                        !clients.cloud,
-                        clients.llm.as_ref(),
-                    )
-                    .await?;
-                    // The user's edited clean is authoritative; take only the
-                    // structured part (and refs) from the model.
-                    let mut o = o;
-                    o.clean = text.clone();
-                    (o, false)
+                    // The user's edited clean is authoritative; only the right column is regenerated.
+                    (self.right_column(&old, &text, &tpl_id, lang, context.as_ref()).await?, false)
                 }
             },
             EditPane::Structured => match sync_after_structured_edit(&old.structured, &text, &old.clean) {
@@ -423,8 +489,11 @@ impl Controller {
                 }
             },
         };
-        let (_, _, known, _) = pipeline::prompt_inputs(context.as_ref(), cloud, turn_chars);
-        out = vprompt_core::check::output::enforce_fidelity(out, &transcript, &known);
+        if tpl_id == tpl::AGENT {
+            // Fidelity check: agent only (other templates add greetings, a subject, ...).
+            let (_, _, known, _) = pipeline::prompt_inputs(context.as_ref(), cloud, turn_chars);
+            out = vprompt_core::check::output::enforce_fidelity(out, &transcript, &known);
+        }
         {
             let _op = lock(&self.ops);
             let mut st = lock(&self.st);
@@ -435,6 +504,130 @@ impl Controller {
             st.results.clean_done = Some(out.clean.clone());
         }
         Ok((out, unmatched))
+    }
+
+    /// The right column for `clean` in template `id` / `lang`: the agent's
+    /// structuring pass, a non-agent output-only call, or nothing for plain.
+    /// `clean` stays as given. No fidelity check here (callers apply it for agent).
+    async fn right_column(
+        &self,
+        base: &StructOut,
+        clean: &str,
+        id: &str,
+        lang: Lang,
+        context: Option<&CapturedContext>,
+    ) -> Result<StructOut, String> {
+        let job = template_job(id, &self.d.backend.custom_templates(), Some(lang))?;
+        let mut o = base.clone();
+        o.clean = clean.to_string();
+        o.refs.clear();
+        o.additions.clear();
+        o.drops.clear();
+        o.suspect = false;
+        o.fallback = None;
+        match job {
+            Some(TemplateJob { instructions: None, .. }) => {
+                o.structured = clean.to_string();
+                o.template = "none".into();
+                Ok(o)
+            }
+            Some(TemplateJob { instructions: Some(ins), .. }) => {
+                let clients = self.d.backend.clients(self.d.ui.clone()).await?;
+                o.structured = pipeline::generate_output(clean, lang, &ins, clients.llm.as_ref()).await?;
+                o.template = id.to_string();
+                Ok(o)
+            }
+            None => {
+                let clients = self.d.backend.clients(self.d.ui.clone()).await?;
+                let (vocab, pc, _, has_ctx) =
+                    pipeline::prompt_inputs(context, clients.cloud, clients.local_turn_chars);
+                let mut r =
+                    pipeline::restructure(clean, &vocab, lang, &pc, has_ctx, !clients.cloud, clients.llm.as_ref())
+                        .await?;
+                r.clean = clean.to_string();
+                Ok(r)
+            }
+        }
+    }
+
+    /// Overlay template dropdown / 中-EN toggle: regenerates the right column of
+    /// the shown utterance from the current (possibly edited) clean text.
+    /// `lang` None keeps a toggled language, else uses the template's default.
+    /// Copy, edits and other switches are blocked while it runs; Discard (cancel)
+    /// aborts it, and a result for a replaced utterance is dropped.
+    pub async fn switch_template(self: &Arc<Self>, id: String, lang: Option<Lang>) -> Result<StructOut, String> {
+        let custom = self.d.backend.custom_templates();
+        if !tpl::is_builtin(&id) && !custom.iter().any(|t| t.id == id) {
+            return Err(format!("unknown template {id:?}"));
+        }
+        let (seq, old, new_lang, context, transcript, cloud, turn_chars) = {
+            let _op = lock(&self.ops);
+            let mut st = lock(&self.st);
+            if st.phase != Phase::Processing {
+                return Err("switch: nothing on screen".into());
+            }
+            if st.edit_busy {
+                return Err("switch: an edit is in progress".into());
+            }
+            let old = st.results.done.clone().ok_or_else(|| "switch: result not finished".to_string())?;
+            let new_lang = match lang {
+                Some(l) => l,
+                None if st.tpl.lang_overridden => st.tpl.lang.unwrap_or(st.lang),
+                None if id == tpl::AGENT => st.lang,
+                None => pinned_lang(&id, &custom)
+                    .or(st.tpl.title_lang)
+                    .unwrap_or_else(|| tpl::page_lang(None, &old.clean, st.lang)),
+            };
+            st.edit_busy = true;
+            (st.seq, old, new_lang, st.context.clone(), st.transcript.clone(), st.cloud, st.local_turn_chars)
+        };
+        let _guard = EditBusy(&self.st);
+        // The work runs as the utterance task: Discard / a new press aborts it,
+        // which drops the sender and ends the wait below.
+        let (otx, orx) = tokio::sync::oneshot::channel();
+        let me = self.clone();
+        let (id2, ctx2) = (id.clone(), context.clone());
+        let h = self.rt.spawn(async move {
+            let r = me.right_column(&old, &old.clean, &id2, new_lang, ctx2.as_ref()).await;
+            let _ = otx.send(r);
+        });
+        {
+            let mut st = lock(&self.st);
+            if st.seq != seq || st.phase != Phase::Processing {
+                h.abort();
+                return Err("switch: utterance changed".into());
+            }
+            st.task = Some(h);
+        }
+        let mut out = match orx.await {
+            Ok(r) => r?,
+            Err(_) => return Err("switch: cancelled".into()),
+        };
+        if id == tpl::AGENT {
+            let (_, _, known, _) = pipeline::prompt_inputs(context.as_ref(), cloud, turn_chars);
+            out = vprompt_core::check::output::enforce_fidelity(out, &transcript, &known);
+        }
+        let ev = {
+            let _op = lock(&self.ops);
+            let mut st = lock(&self.st);
+            if st.seq != seq || st.phase != Phase::Processing {
+                // A late result for a replaced (or discarded) utterance is ignored.
+                return Err("switch: utterance changed".into());
+            }
+            st.results.done = Some(out.clone());
+            st.results.clean_done = Some(out.clean.clone());
+            st.tpl.id = id.clone();
+            st.tpl.lang = Some(new_lang);
+            if lang.is_some() {
+                st.tpl.lang_overridden = true;
+            }
+            UiEvent::Template { id, lang: Some(new_lang) }
+        };
+        if let UiEvent::Template { id, .. } = &ev {
+            crate::logging::info(&format!("template switch: template={id} lang={}", lang_str(new_lang)));
+        }
+        self.d.ui.emit(ev);
+        Ok(out)
     }
 
     /// Recent sessions and the id of the current one (manual pick honoured).
@@ -470,7 +663,9 @@ impl Controller {
     /// Hotkey down.
     pub fn press(self: &Arc<Self>) {
         let _op = lock(&self.ops);
-        let (seq, manual, target) = {
+        let custom = self.d.backend.custom_templates();
+        let settings_lang = self.d.backend.lang();
+        let (seq, manual, target, tpl_ev) = {
             let mut st = lock(&self.st);
             // Inert during onboarding (and while the mic test owns the recorder).
             if !st.hotkey_enabled {
@@ -512,9 +707,22 @@ impl Controller {
             st.released_at = None;
             st.transcript_at = None;
             st.clean_at = None;
-            (st.seq, st.manual.clone(), st.term_target)
+            // Template detection: process name and title of the window the user came
+            // from, read here and dropped; only the derived id / language are kept.
+            let info = self.d.focus.window_info(st.focus).unwrap_or_default();
+            let found = tpl::detect(&info.process, &info.title, &crate::settings::template_rules(&custom));
+            let title_lang = tpl::title_lang(&info.title);
+            let lang = if found.id == tpl::AGENT {
+                Some(settings_lang)
+            } else {
+                pinned_lang(&found.id, &custom).or(title_lang)
+            };
+            st.tpl = TemplateState { id: found.id, by: found.by, title_lang, lang, lang_overridden: false };
+            let ev = UiEvent::Template { id: st.tpl.id.clone(), lang: st.tpl.lang };
+            (st.seq, st.manual.clone(), st.term_target, ev)
         };
         self.d.ui.emit(UiEvent::Phase(Phase::Listening));
+        self.d.ui.emit(tpl_ev);
         // Capture first: it reads the terminal while it is still the foreground window.
         let rx = self.spawn_capture(seq, manual, target);
         lock(&self.st).capture = Some(rx);
@@ -769,6 +977,20 @@ impl Controller {
         let (tx, rx) = watch::channel(Capture::default());
         let tx = Arc::new(tx);
         let me = self.clone();
+        if lock(&self.st).tpl.id != tpl::AGENT {
+            // Privacy: no session, terminal or git for non-agent templates.
+            self.rt.spawn_blocking(move || {
+                let vocab = me.d.context.personal_vocab();
+                me.emit_if(seq, UiEvent::Session(session_info(None)));
+                tx.send_modify(|c| {
+                    c.vocab_only = true;
+                    c.vocab = vocab;
+                    c.base = Some((String::new(), None));
+                    c.pending = 0;
+                });
+            });
+            return rx;
+        }
         self.rt.spawn_blocking(move || {
             let terminal = me.d.context.terminal_text(target);
             let now = me.d.clock.wall();
@@ -840,13 +1062,24 @@ impl Controller {
                 return;
             }
         };
+        let (tpl_id, tpl_lang) = {
+            let st = lock(&self.st);
+            (st.tpl.id.clone(), st.tpl.lang)
+        };
+        let job = match template_job(&tpl_id, &self.d.backend.custom_templates(), tpl_lang) {
+            Ok(j) => j,
+            Err(e) => {
+                crate::logging::warn(&format!("template: {e}; using plain"));
+                template_job(tpl::PLAIN, &[], tpl_lang).expect("plain")
+            }
+        };
         let u = Utterance {
             wav: wav.as_ref().clone(),
             context: context.clone(),
             lang,
             cloud: clients.cloud,
             local_turn_chars: clients.local_turn_chars,
-            template: None,
+            template: job,
         };
         {
             let mut st = lock(&self.st);
@@ -874,6 +1107,7 @@ impl Controller {
     fn record(&self, seq: u64, ev: PipelineEvent) -> bool {
         let mut log_line: Option<(&'static str, String)> = None;
         let mut false_start = false;
+        let mut tpl_ev: Option<UiEvent> = None;
         {
             let mut st = lock(&self.st);
             if st.seq != seq {
@@ -900,21 +1134,29 @@ impl Controller {
                         .released_at
                         .map(|r| now.saturating_duration_since(r).as_millis())
                         .unwrap_or(0);
-                    log_line = Some((
-                        "INFO",
-                        utterance_line(
-                            if st.cloud { "cloud" } else { "local" },
-                            st.tier,
-                            asr_ms,
-                            clean_ms,
-                            done_ms,
-                            o,
-                        ),
-                    ));
+                    let line = utterance_line(
+                        if st.cloud { "cloud" } else { "local" },
+                        st.tier,
+                        asr_ms,
+                        clean_ms,
+                        done_ms,
+                        o,
+                        &st.tpl.id,
+                        st.tpl.lang.unwrap_or(st.lang),
+                        st.tpl.by,
+                    );
+                    st.last_line = line.clone();
+                    log_line = Some(("INFO", line));
                 }
                 PipelineEvent::Transcript(t) => {
                     st.transcript = t.clone();
                     st.transcript_at = Some(self.d.clock.now());
+                    if st.tpl.lang.is_none() {
+                        // Same rule as the pipeline: the spoken language, else Settings.
+                        let l = tpl::page_lang(None, t, st.lang);
+                        st.tpl.lang = Some(l);
+                        tpl_ev = Some(UiEvent::Template { id: st.tpl.id.clone(), lang: Some(l) });
+                    }
                 }
                 PipelineEvent::Failed(m) => {
                     log_line = Some((
@@ -934,6 +1176,9 @@ impl Controller {
         }
         if false_start {
             crate::logging::debug("clean: collapsed a false start");
+        }
+        if let Some(e) = tpl_ev {
+            self.d.ui.emit(e);
         }
         self.d.ui.emit(UiEvent::Pipeline(ev));
         true
@@ -958,7 +1203,8 @@ pub(crate) mod tests {
     use vprompt_core::prompt::struct_prompt::ChatMessage;
 
     use crate::overlay::{Phase, UiEvent, Version, copy_text};
-    use crate::platform::{Captured, Clipboard, Focus, PlatformError, WindowHandle};
+    use crate::platform::{Captured, Clipboard, Focus, PlatformError, WindowHandle, WindowInfo};
+    use crate::settings::CustomTemplate;
 
     // ---- fakes ----
 
@@ -1039,6 +1285,9 @@ pub(crate) mod tests {
         pub terminal: String,
         pub reads: Mutex<Vec<Option<String>>>,
         pub terminal_targets: Mutex<Vec<Option<WindowHandle>>>,
+        /// Personal / project vocabulary for non-agent templates.
+        pub personal: Vec<String>,
+        pub session_lists: AtomicUsize,
     }
     impl FakeCtx {
         pub fn new(sessions: Vec<SessionRef>) -> Arc<Self> {
@@ -1052,6 +1301,8 @@ pub(crate) mod tests {
                 terminal: String::new(),
                 reads: Mutex::new(vec![]),
                 terminal_targets: Mutex::new(vec![]),
+                personal: vec!["PersonalWord".into()],
+                session_lists: AtomicUsize::new(0),
             }
         }
     }
@@ -1063,7 +1314,11 @@ pub(crate) mod tests {
             self.terminal.clone()
         }
         fn sessions(&self, _now: SystemTime) -> Vec<SessionRef> {
+            self.session_lists.fetch_add(1, Ordering::SeqCst);
             self.sessions.clone()
+        }
+        fn personal_vocab(&self) -> Vec<String> {
+            self.personal.clone()
         }
         fn session(&self, s: &SessionRef) -> Option<SessionContext> {
             std::thread::sleep(self.read_delay);
@@ -1241,20 +1496,24 @@ pub(crate) mod tests {
 
     pub struct FakeBackend {
         pub asr: Arc<FakeAsr>,
-        pub llm: Arc<dyn ChatStream>,
+        pub llm: Mutex<Arc<dyn ChatStream>>,
         pub calls: AtomicUsize,
         pub lang: Lang,
+        pub templates: Mutex<Vec<CustomTemplate>>,
     }
     #[async_trait]
     impl Backend for FakeBackend {
         fn lang(&self) -> Lang {
             self.lang
         }
+        fn custom_templates(&self) -> Vec<CustomTemplate> {
+            self.templates.lock().unwrap().clone()
+        }
         async fn clients(&self, _ui: Arc<dyn Ui>) -> Result<Clients, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(Clients {
                 asr: self.asr.clone(),
-                llm: self.llm.clone(),
+                llm: self.llm.lock().unwrap().clone(),
                 cloud: false,
                 local_turn_chars: vprompt_core::context::vocab::TURN_CHARS,
                 tier: "test",
@@ -1283,10 +1542,18 @@ pub(crate) mod tests {
     pub struct FakeFocus {
         pub fg: Mutex<WindowHandle>,
         pub restored: Mutex<Vec<WindowHandle>>,
+        /// Process and title of every window (the fake has one app at a time).
+        pub info: Mutex<WindowInfo>,
+        pub info_reads: Mutex<Vec<WindowHandle>>,
     }
     impl Default for FakeFocus {
         fn default() -> Self {
-            Self { fg: Mutex::new(WindowHandle(4242)), restored: Mutex::new(vec![]) }
+            Self {
+                fg: Mutex::new(WindowHandle(4242)),
+                restored: Mutex::new(vec![]),
+                info: Mutex::new(WindowInfo { process: "WindowsTerminal.exe".into(), title: "pwsh".into() }),
+                info_reads: Mutex::new(vec![]),
+            }
         }
     }
     impl Focus for FakeFocus {
@@ -1295,6 +1562,10 @@ pub(crate) mod tests {
         }
         fn restore(&self, h: WindowHandle) {
             self.restored.lock().unwrap().push(h);
+        }
+        fn window_info(&self, h: WindowHandle) -> Option<WindowInfo> {
+            self.info_reads.lock().unwrap().push(h);
+            Some(self.info.lock().unwrap().clone())
         }
     }
 
@@ -1307,6 +1578,13 @@ pub(crate) mod tests {
         pub backend: Arc<FakeBackend>,
         pub clip: Arc<FakeClip>,
         pub focus: Arc<FakeFocus>,
+    }
+
+    impl Rig {
+        /// Swaps the model used by later calls.
+        pub fn set_llm(&self, llm: Arc<dyn ChatStream>) {
+            *self.backend.llm.lock().unwrap() = llm;
+        }
     }
 
     /// Streams `chunks`, then never ends (Done only after the 60 s deadline).
@@ -1333,7 +1611,13 @@ pub(crate) mod tests {
         let rec = Arc::new(FakeRec::default());
         *rec.samples.lock().unwrap() = speech(1.0);
         let ui = Arc::new(FakeUi::default());
-        let backend = Arc::new(FakeBackend { asr, llm, calls: AtomicUsize::new(0), lang: Lang::Zh });
+        let backend = Arc::new(FakeBackend {
+            asr,
+            llm: Mutex::new(llm),
+            calls: AtomicUsize::new(0),
+            lang: Lang::Zh,
+            templates: Mutex::new(vec![]),
+        });
         let clip = Arc::new(FakeClip::default());
         let focus = Arc::new(FakeFocus::default());
         let c = Controller::new(
@@ -1470,7 +1754,7 @@ pub(crate) mod tests {
             suspect: false,
             false_start: false,
         };
-        let line = utterance_line("local", "gpu_small", 120, None, 340, &out);
+        let line = utterance_line("local", "gpu_small", 120, None, 340, &out, "email", Lang::En, DetectedBy::Title);
         assert!(line.starts_with("utterance:"), "{line}");
         for field in [
             "mode=local",
@@ -1481,15 +1765,20 @@ pub(crate) mod tests {
             "fallback=none",
             "refs=0",
             "suspect=false",
+            "template=email",
+            "lang=en",
+            "detected_by=title",
         ] {
             assert!(line.contains(field), "{field} missing: {line}");
         }
         assert!(!line.contains("SECRET"), "no transcript/clean text: {line}");
-        let line = utterance_line("cloud", "cloud", 1, Some(2), 3, &out);
+        let line = utterance_line("cloud", "cloud", 1, Some(2), 3, &out, "agent", Lang::Zh, DetectedBy::Process);
         assert!(line.contains("clean_ms=2"), "{line}");
+        assert!(line.contains("template=agent lang=zh detected_by=process"), "{line}");
         let mut fb = out;
         fb.fallback = Some(Fallback::Ratio);
-        assert!(utterance_line("local", "cpu", 0, None, 0, &fb).contains("fallback=ratio"));
+        assert!(utterance_line("local", "cpu", 0, None, 0, &fb, "plain", Lang::Zh, DetectedBy::Fallback)
+            .contains("fallback=ratio"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2003,6 +2292,273 @@ pub(crate) mod tests {
             .unwrap();
         assert!(unmatched);
         assert_eq!(out.clean, before);
+    }
+
+    // ---- templates ----
+
+    /// Answers by the requested schema: agent `{clean, structured, ...}`,
+    /// template `{clean, output}`, plain `{clean}`, switch `{output}`. Records
+    /// every request's messages.
+    pub struct RoutingChat {
+        pub clean: String,
+        pub seen: Mutex<Vec<Vec<ChatMessage>>>,
+        pub delay: Duration,
+    }
+    impl RoutingChat {
+        pub fn new(clean: &str) -> Arc<Self> {
+            Arc::new(Self { clean: clean.into(), seen: Mutex::new(vec![]), delay: Duration::ZERO })
+        }
+        pub fn slow(clean: &str, delay: Duration) -> Arc<Self> {
+            Arc::new(Self { clean: clean.into(), seen: Mutex::new(vec![]), delay })
+        }
+        fn systems(&self) -> Vec<String> {
+            self.seen.lock().unwrap().iter().map(|m| m[0].content.clone()).collect()
+        }
+        fn last_user(&self) -> String {
+            self.seen.lock().unwrap().last().unwrap().last().unwrap().content.clone()
+        }
+        fn count(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+    #[async_trait]
+    impl ChatStream for RoutingChat {
+        async fn stream(
+            &self,
+            m: &[ChatMessage],
+            s: &Value,
+            _n: usize,
+        ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
+            self.seen.lock().unwrap().push(m.to_vec());
+            tokio::time::sleep(self.delay).await;
+            let en = m[0].content.contains("English");
+            let req: Vec<String> =
+                s["required"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+            let output = if en { "OUTPUT-EN" } else { "OUTPUT-ZH" };
+            let json = if req.contains(&"structured".to_string()) {
+                serde_json::json!({"clean": self.clean, "structured": format!("## 任务\n{}", self.clean), "template": "task", "refs": []})
+            } else if req == ["output"] {
+                serde_json::json!({"output": output})
+            } else if req == ["clean", "output"] {
+                serde_json::json!({"clean": self.clean, "output": output})
+            } else {
+                serde_json::json!({"clean": self.clean})
+            }
+            .to_string();
+            Ok(futures::stream::iter(vec![Ok(json)]).boxed())
+        }
+    }
+
+    const MAIL: &str = "帮我跟王老师说一下作业我要晚交两天因为生病了";
+
+    fn template_rig(process: &str, title: &str, llm: Arc<RoutingChat>) -> Rig {
+        let mut ctx = FakeCtx::plain(vec![session("s1", "a")]);
+        ctx.terminal = "error: parse_header_v2 failed".into();
+        let r = rig_full(Arc::new(ctx), FakeAsr::new(MAIL, false), llm);
+        *r.focus.info.lock().unwrap() = WindowInfo { process: process.into(), title: title.into() };
+        r
+    }
+
+    fn template_events(r: &Rig) -> Vec<(String, Option<Lang>)> {
+        r.ui.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::Template { id, lang } => Some((id.clone(), *lang)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn browser_mail_gets_email_template_and_no_agent_context() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("chrome.exe", "Inbox - SECRETSUBJ - Gmail - Google Chrome", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.last_result().unwrap();
+        assert_eq!(out.template, "email");
+        assert_eq!(out.structured, "OUTPUT-ZH", "page undecided: spoken Chinese");
+        // Privacy: no terminal, session list, transcript or git read; personal vocab only.
+        assert!(r.ctx.terminal_targets.lock().unwrap().is_empty(), "terminal read");
+        assert_eq!(r.ctx.session_lists.load(Ordering::SeqCst), 0, "sessions listed");
+        assert!(r.ctx.reads.lock().unwrap().is_empty(), "session read");
+        assert_eq!(r.backend.asr.hotwords.lock().unwrap()[0], vec!["PersonalWord".to_string()]);
+        let sent = llm.systems().join("\n") + &llm.last_user();
+        assert!(!sent.contains("parse_header_v2") && !sent.contains("<context>"), "{sent}");
+        assert!(!sent.contains("SECRETSUBJ") && !sent.contains("Gmail - Google"), "title must not be sent");
+        // Overlay told the template; lang known once the transcript is in.
+        let evs = template_events(&r);
+        assert_eq!(evs.first().unwrap(), &("email".to_string(), None));
+        assert_eq!(evs.last().unwrap(), &("email".to_string(), Some(Lang::Zh)));
+        // Log line: template fields, no title text.
+        let line = r.c.last_utterance_line();
+        assert!(line.contains("template=email lang=zh detected_by=title"), "{line}");
+        assert!(!line.contains("SECRETSUBJ") && !line.contains("Inbox"), "{line}");
+        // Enter copies the template version.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Preferred)).await.unwrap().unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some("OUTPUT-ZH"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn english_page_title_sets_the_output_language() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("msedge.exe", "Question about homework three | Piazza - Microsoft Edge", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        assert_eq!(r.c.last_result().unwrap().structured, "OUTPUT-EN");
+        assert_eq!(template_events(&r)[0], ("piazza".to_string(), Some(Lang::En)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn terminal_keeps_the_agent_template() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("WindowsTerminal.exe", "pwsh", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.last_result().unwrap();
+        assert!(out.structured.starts_with("## 任务"), "{out:?}");
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![None]);
+        assert!(llm.last_user().contains("parse_header_v2"), "agent context still sent");
+        assert!(r.c.last_utterance_line().contains("template=agent lang=zh detected_by=process"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unknown_app_is_plain_clean_only() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("notepad.exe", "notes.txt - Notepad", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.last_result().unwrap();
+        assert_eq!(out.template, "none", "single column");
+        assert_eq!(out.structured, out.clean);
+        assert!(!llm.systems()[0].contains("output"));
+        assert!(r.c.last_utterance_line().contains("template=plain"), "{}", r.c.last_utterance_line());
+        assert!(r.c.last_utterance_line().contains("detected_by=fallback"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn user_template_matches_first_with_its_language() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("Code.exe", "main.rs", llm.clone());
+        *r.backend.templates.lock().unwrap() = vec![CustomTemplate {
+            id: "u-1".into(),
+            name: "Commit".into(),
+            instructions: "USER-INSTRUCTIONS".into(),
+            processes: vec!["code".into()],
+            title_keywords: vec![],
+            lang: "en".into(),
+        }];
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.last_result().unwrap();
+        assert_eq!(out.template, "u-1");
+        assert_eq!(out.structured, "OUTPUT-EN");
+        assert!(llm.systems()[0].contains("USER-INSTRUCTIONS"));
+        assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
+        assert!(r.c.last_utterance_line().contains("template=u-1 lang=en detected_by=user"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_template_regenerates_from_the_edited_clean() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("notepad.exe", "x", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        // The user edits the clean text first (structural edit: plain needs no call).
+        let edited = format!("{}，谢谢老师", r.c.last_result().unwrap().clean);
+        let calls = llm.count();
+        r.c.apply_edit(EditPane::Clean, edited.clone()).await.unwrap();
+        assert_eq!(llm.count(), calls, "plain: no model call for an edit");
+
+        let out = r.c.switch_template("teams".into(), None).await.unwrap();
+        assert_eq!(out.clean, edited, "clean is never regenerated");
+        assert_eq!(out.structured, "OUTPUT-ZH");
+        assert_eq!(out.template, "teams");
+        assert_eq!(llm.last_user(), format!("<clean>{edited}</clean>"));
+        assert_eq!(template_events(&r).last().unwrap(), &("teams".to_string(), Some(Lang::Zh)));
+        // Enter now copies the Teams version.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Preferred)).await.unwrap().unwrap();
+        assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some("OUTPUT-ZH"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn language_toggle_regenerates_in_the_other_language_and_sticks() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("chrome.exe", "Inbox - Gmail - Google Chrome", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let clean = r.c.last_result().unwrap().clean;
+        let out = r.c.switch_template("email".into(), Some(Lang::En)).await.unwrap();
+        assert_eq!(out.structured, "OUTPUT-EN");
+        assert_eq!(out.clean, clean, "the clean column is never translated");
+        // A later template switch keeps the toggled language.
+        let out = r.c.switch_template("linkedin".into(), None).await.unwrap();
+        assert_eq!(out.structured, "OUTPUT-EN");
+        // Switching to plain needs no model call and drops the right column.
+        let calls = llm.count();
+        let out = r.c.switch_template("plain".into(), None).await.unwrap();
+        assert_eq!(llm.count(), calls);
+        assert_eq!(out.template, "none");
+        // Back to agent: the structured prompt, still without any context.
+        let out = r.c.switch_template("agent".into(), None).await.unwrap();
+        assert!(out.structured.starts_with("## 任务"), "{out:?}");
+        assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
+        assert!(r.c.switch_template("nope".into(), None).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switch_blocks_copy_and_edits_and_discard_cancels_it() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("notepad.exe", "x", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        // Make the switch call slow from now on.
+        let slow = RoutingChat::slow(MAIL, Duration::from_secs(3));
+        r.set_llm(slow.clone());
+        let c = r.c.clone();
+        let task = tokio::spawn(async move { c.switch_template("email".into(), None).await });
+        wait_until("switch call", 5, || slow.count() == 1).await;
+        // Keys and copy are blocked while generating.
+        let c = r.c.clone();
+        let err = tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap_err();
+        assert!(err.contains("in progress"), "{err}");
+        assert!(r.c.switch_template("teams".into(), None).await.is_err());
+        assert!(r.c.apply_edit(EditPane::Clean, "别的".into()).await.is_err());
+        // Discard cancels it promptly.
+        let t = Instant::now();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), task).await.expect("switch not cancelled").unwrap();
+        assert!(res.is_err());
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(r.c.phase(), Phase::Idle);
+        assert_eq!(*r.clip.text.lock().unwrap(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn late_switch_result_for_a_replaced_utterance_is_ignored() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("notepad.exe", "x", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let slow = RoutingChat::slow(MAIL, Duration::from_millis(400));
+        r.set_llm(slow.clone());
+        let c = r.c.clone();
+        let task = tokio::spawn(async move { c.switch_template("email".into(), None).await });
+        wait_until("switch call", 5, || slow.count() == 1).await;
+        // A new utterance replaces the shown one.
+        r.set_llm(llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
+        assert!(task.await.unwrap().is_err());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let out = r.c.last_result().unwrap();
+        assert_eq!(out.template, "none", "the new utterance's result stays");
+        assert!(!r.ui.events.lock().unwrap().iter().any(|e| matches!(e, UiEvent::Template { id, .. } if id == "email")));
     }
 
 }
