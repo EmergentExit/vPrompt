@@ -703,3 +703,48 @@ pub fn partial_field(raw_so_far: &str, key: &str) -> Option<(String, bool)> {
     }
     None
 }
+
+fn parse_json_lenient(raw: &str) -> Option<Value> {
+    serde_json::from_str(raw.trim()).ok().or_else(|| serde_json::from_str(&clean_output(raw)).ok())
+}
+
+/// Raw `{clean, output}` JSON of a non-agent template -> result. Same clean
+/// checks as the agent path (empty / ratio fall back to the transcript); no
+/// refs, no fidelity check, no short-input rule. A missing output falls back to
+/// the clean text. `id` "plain" gives a clean-only result (template "none").
+pub fn postprocess_template(text: &str, raw: &str, id: &str) -> StructOut {
+    let Some(data) = parse_json_lenient(raw) else {
+        return fallback_out(text, Fallback::BadJson);
+    };
+    let field = |k: &str| data.as_object().and_then(|o| o.get(k)).and_then(Value::as_str).map(|s| s.trim().to_string());
+    let Some(clean) = field("clean") else {
+        return fallback_out(text, Fallback::BadJson);
+    };
+    if clean.is_empty() {
+        return fallback_out(text, Fallback::Empty);
+    }
+    if !ratio_ok(text, &clean) {
+        return fallback_out(text, Fallback::Ratio);
+    }
+    let (clean, false_start) = crate::text::rules::collapse_false_starts(&clean);
+    let plain = id == crate::template::PLAIN;
+    let output = if plain { String::new() } else { field("output").unwrap_or_default() };
+    StructOut {
+        structured: if output.is_empty() { clean.clone() } else { output },
+        clean,
+        template: if plain { "none".to_string() } else { id.to_string() },
+        refs: Vec::new(),
+        fallback: None,
+        additions: Vec::new(),
+        drops: Vec::new(),
+        suspect: false,
+        false_start,
+    }
+}
+
+/// The `output` field of a template / language switch reply; None when missing or empty.
+pub fn parse_output(raw: &str) -> Option<String> {
+    let data = parse_json_lenient(raw)?;
+    let out = data.get("output")?.as_str()?.trim().to_string();
+    (!out.is_empty()).then_some(out)
+}
