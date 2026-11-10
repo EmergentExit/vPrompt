@@ -3,8 +3,6 @@
 
 use crate::prompt::lang::Lang;
 
-/// Browser names at the end of a title (the active tab's title comes first).
-const BROWSER_SUFFIXES: &[&str] = &["Google Chrome", "Microsoft Edge", "Mozilla Firefox", "Brave", "Opera", "Arc"];
 /// Site names say nothing about the page language.
 const BRANDS: &[&str] = &["Microsoft Teams", "Gmail", "Outlook", "Piazza", "LinkedIn"];
 
@@ -37,19 +35,10 @@ fn counts(s: &str) -> (usize, usize, usize) {
     (cjk, letters, words)
 }
 
-/// The title without the browser name, site names and e-mail addresses.
+/// The title without the browser's own text (name, Edge profile, "and N more
+/// pages"), site names and e-mail addresses.
 fn page_part(title: &str) -> String {
-    let mut t: String = title
-        .chars()
-        .filter(|c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
-        .collect();
-    for b in BROWSER_SUFFIXES {
-        for sep in [" - ", " \u{2014} ", " \u{2013} "] {
-            if let Some(rest) = t.strip_suffix(&format!("{sep}{b}")) {
-                t = rest.to_string();
-            }
-        }
-    }
+    let mut t = super::title::page_segments(title, true).join(" - ");
     for b in BRANDS {
         t = t.replace(b, " ");
     }
@@ -100,6 +89,22 @@ mod tests {
         // Browser suffix, brand names and the address do not count against it.
         assert_eq!(title_lang("收件箱 (12) - name@gmail.com - Gmail - Google Chrome"), Some(Lang::Zh));
         assert_eq!(title_lang("关于 Rust 异步的问题 | Piazza"), Some(Lang::Zh));
+    }
+
+    #[test]
+    fn edge_and_chrome_chrome_text_does_not_count() {
+        // Multi-tab tail and profile name are browser text, not the page.
+        assert_eq!(title_lang("Inbox - Gmail and 12 more pages - Personal - Microsoft\u{200b} Edge"), None);
+        assert_eq!(title_lang("Inbox - Gmail and 1 more page - Work - Microsoft Edge"), None);
+        assert_eq!(title_lang("收件箱 - Gmail 和另外 12 个页面 - 个人 - Microsoft\u{200b} Edge"), Some(Lang::Zh));
+        assert_eq!(title_lang("收件箱 - Gmail - Personal - Microsoft\u{200b} Edge"), Some(Lang::Zh));
+        assert_eq!(title_lang("收件箱 (3) - me@gmail.com - Gmail - Google Chrome"), Some(Lang::Zh));
+        assert_eq!(title_lang("Inbox (3) - me@gmail.com - Gmail - Google Chrome"), None);
+        assert_eq!(
+            title_lang("Question about homework three | Piazza - Personal - Microsoft\u{200b} Edge"),
+            Some(Lang::En)
+        );
+        assert_eq!(title_lang("关于作业三的问题 | Piazza — Mozilla Firefox Private Browsing"), Some(Lang::Zh));
     }
 
     #[test]

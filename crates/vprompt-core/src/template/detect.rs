@@ -44,9 +44,15 @@ const AGENT_PROCESSES: &[&str] = &[
     "idea64", "idea", "pycharm64", "pycharm", "webstorm64", "webstorm", "clion64", "clion",
     "goland64", "goland", "rider64", "rider", "rustrover64", "rustrover", "phpstorm64", "phpstorm",
     "rubymine64", "rubymine", "datagrip64", "datagrip", "dataspell64", "studio64", "fleet",
+    // Other terminals: Git Bash, WezTerm, Alacritty, Warp, Tabby, Hyper.
+    "mintty", "wezterm-gui", "alacritty", "warp", "tabby", "hyper",
+    // Other editors / IDEs: Visual Studio, Zed, Sublime Text.
+    "devenv", "zed", "sublime_text",
     // Claude desktop, Codex desktop.
     "claude", "codex",
 ];
+/// User title keywords shorter than this would match almost any window.
+pub const MIN_KEYWORD_CHARS: usize = 3;
 const EMAIL_PROCESSES: &[&str] = &["outlook", "olk"];
 const TEAMS_PROCESSES: &[&str] = &["ms-teams", "teams"];
 const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "arc", "opera"];
@@ -74,21 +80,44 @@ fn has_word(hay: &str, needle: &str) -> bool {
     false
 }
 
-/// Built-in title rules for browsers, in table order.
+/// Site names a page segment can be (sites put their name in a segment of
+/// their own, usually the last one: "Inbox - Gmail", "CS 101 | Piazza").
+const SITE_SEGMENTS: &[(&str, &str)] = &[
+    ("piazza", super::PIAZZA),
+    ("linkedin", super::LINKEDIN),
+    ("microsoft teams", super::TEAMS),
+    ("gmail", super::EMAIL),
+    ("outlook", super::EMAIL),
+    ("mail", super::EMAIL),
+    ("邮件", super::EMAIL),
+];
+
+/// A segment without a leading unread count: "(3) LinkedIn" -> "linkedin".
+fn segment_key(seg: &str) -> String {
+    let s = seg.trim();
+    let s = match s.strip_prefix('(').and_then(|r| r.split_once(')')) {
+        Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '+') => rest.trim(),
+        _ => s,
+    };
+    s.to_lowercase()
+}
+
+/// Built-in title rules for browsers. A site-name segment decides, last segment
+/// first; otherwise Piazza / LinkedIn / Microsoft Teams anywhere in the title.
+/// Mail words only count as a whole segment ("Mail merge tutorial" is not mail).
 fn builtin_title(title: &str) -> Option<&'static str> {
-    if ["Gmail", "Outlook", "Mail"].iter().any(|w| has_word(title, w)) || title.contains("邮件") {
-        return Some(super::EMAIL);
+    let segs = super::title::page_segments(title, false);
+    for seg in segs.iter().rev() {
+        let key = segment_key(seg);
+        if let Some((_, id)) = SITE_SEGMENTS.iter().find(|(name, _)| *name == key) {
+            return Some(id);
+        }
     }
-    if has_word(title, "Piazza") {
-        return Some(super::PIAZZA);
-    }
-    if has_word(title, "Microsoft Teams") {
-        return Some(super::TEAMS);
-    }
-    if has_word(title, "LinkedIn") {
-        return Some(super::LINKEDIN);
-    }
-    None
+    let page = segs.join(" - ");
+    [("Piazza", super::PIAZZA), ("LinkedIn", super::LINKEDIN), ("Microsoft Teams", super::TEAMS)]
+        .into_iter()
+        .find(|(w, _)| has_word(&page, w))
+        .map(|(_, id)| id)
 }
 
 fn user_match(r: &TemplateRule, process: &str, title_lc: &str) -> bool {
@@ -97,7 +126,7 @@ fn user_match(r: &TemplateRule, process: &str, title_lc: &str) -> bool {
             .title_keywords
             .iter()
             .map(|k| k.trim().to_lowercase())
-            .any(|k| !k.is_empty() && title_lc.contains(&k))
+            .any(|k| k.chars().count() >= MIN_KEYWORD_CHARS && title_lc.contains(&k))
 }
 
 /// User templates first (first match wins), then the built-ins, then `plain`.
@@ -152,6 +181,15 @@ mod tests {
             "webstorm64.exe",
             "claude.exe",
             "Codex.exe",
+            "mintty.exe",
+            "wezterm-gui.exe",
+            "alacritty.exe",
+            "warp.exe",
+            "tabby.exe",
+            "Hyper.exe",
+            "devenv.exe",
+            "zed.exe",
+            "sublime_text.exe",
             r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe",
         ] {
             assert_eq!(d(p, "anything"), ("agent".into(), DetectedBy::Process), "{p}");
@@ -184,6 +222,25 @@ mod tests {
     }
 
     #[test]
+    fn site_segment_wins_over_mail_words_in_the_page_title() {
+        let cases = [
+            ("chrome.exe", "HW3: mail server question | Piazza - Google Chrome", "piazza"),
+            ("msedge.exe", "Reply to the Gmail outage post | LinkedIn - Personal - Microsoft\u{200b} Edge", "linkedin"),
+            ("chrome.exe", "Outlook calendar sync help | General | Microsoft Teams - Google Chrome", "teams"),
+            // Edge multi-tab and Chinese UI tails.
+            ("msedge.exe", "Inbox - me@gmail.com - Gmail and 12 more pages - Personal - Microsoft\u{200b} Edge", "email"),
+            ("msedge.exe", "收件箱 - Gmail 和另外 3 个页面 - 个人 - Microsoft\u{200b} Edge", "email"),
+            ("firefox.exe", "(3) Feed | LinkedIn — Mozilla Firefox Private Browsing", "linkedin"),
+        ];
+        for (p, t, id) in cases {
+            assert_eq!(d(p, t), (id.into(), DetectedBy::Title), "{p} {t}");
+        }
+        // A mail word inside a page title is not the mail site.
+        assert_eq!(d("chrome.exe", "Mail merge in Word tutorial - Google Chrome").0, "plain");
+        assert_eq!(d("chrome.exe", "Gmail API quotas explained - Google Chrome").0, "plain");
+    }
+
+    #[test]
     fn mail_must_be_a_word_and_other_titles_fall_back() {
         // "email" inside another word is not the Mail app.
         assert_eq!(d("chrome.exe", "How to write an email - Google Chrome").0, "plain");
@@ -213,5 +270,10 @@ mod tests {
         assert_eq!(detect("Code.exe", "x", &user).id, "u-code");
         // Blank keywords never match everything.
         assert_eq!(detect("notepad.exe", "x", &user[1..2]).id, "plain");
+        // Keywords shorter than 3 characters are ignored (they would match almost any window).
+        let short = vec![TemplateRule { id: "u-s".into(), processes: vec![], title_keywords: vec!["ab".into(), "邮".into()] }];
+        assert_eq!(detect("chrome.exe", "about lab - 邮件 - Google Chrome", &short).id, "email");
+        let ok = vec![TemplateRule { id: "u-s".into(), processes: vec![], title_keywords: vec!["周报会".into()] }];
+        assert_eq!(detect("notepad.exe", "本周周报会议", &ok).id, "u-s");
     }
 }

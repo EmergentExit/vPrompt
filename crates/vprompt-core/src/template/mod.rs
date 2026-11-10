@@ -4,6 +4,7 @@
 
 pub mod detect;
 pub mod page_lang;
+mod title;
 
 pub use detect::{DetectedBy, Detection, TemplateRule, detect};
 pub use page_lang::{page_lang, spoken_lang, title_lang};
