@@ -158,7 +158,8 @@ export default function Settings() {
           try {
             const v = await api.saveSettings({ ...toData(view), templates: list });
             setView(v);
-            setDraft({ ...draft, templates: v.templates });
+            // Functional update: edits made while the save was in flight are kept.
+            setDraft((d) => (d ? { ...d, templates: v.templates } : d));
             return "";
           } catch (e) {
             return backendErrorText(e, t, t.hotkeyUnavailableSave);

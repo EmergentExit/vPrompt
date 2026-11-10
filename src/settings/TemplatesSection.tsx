@@ -25,10 +25,14 @@ interface Draft {
   lang: CustomTemplate["lang"];
 }
 
+/** Shortest title keyword (it applies to any window); same rule as the backend. */
+const MIN_KEYWORD_CHARS = 3;
+
 /** Inline check before saving; the backend validates the same rules. */
-export function templateError(d: { name: string; instructions: string }, t: Strings): string {
+export function templateError(d: { name: string; instructions: string; titles: string }, t: Strings): string {
   if (!d.name.trim()) return t.tplNameEmpty;
   if (!d.instructions.trim()) return t.tplInstructionsEmpty;
+  if (toList(d.titles).some((k) => [...k].length < MIN_KEYWORD_CHARS)) return t.tplKeywordShort;
   return "";
 }
 
@@ -56,6 +60,7 @@ function Editor({
       <input value={d.processes} onChange={(e) => set("processes", e.target.value)} />
       <label className="small">{t.tplTitles}</label>
       <input value={d.titles} onChange={(e) => set("titles", e.target.value)} />
+      {toList(d.titles).length > 0 && <p className="muted small">{t.tplKeywordWarn}</p>}
       <label className="small">{t.tplLang}</label>
       <select value={d.lang} onChange={(e) => set("lang", e.target.value as Draft["lang"])}>
         <option value="auto">{t.tplLangAuto}</option>

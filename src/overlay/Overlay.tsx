@@ -47,7 +47,7 @@ export default function Overlay() {
   const [tplId, setTplId] = useState("agent");
   const [tplLang, setTplLang] = useState<Lang | null>(null);
   const [custom, setCustom] = useState<CustomTemplate[]>([]);
-  // A template / language switch is generating the right column (target template).
+  // A template / language switch is generating the template column (target template).
   const [generating, setGenerating] = useState<string | null>(null);
   const busyTimer = useRef<number | undefined>(undefined);
   const t = tr(lang);
@@ -145,7 +145,7 @@ export default function Overlay() {
     api.cancel().catch((e) => setError(errText(e)));
   }, []);
 
-  /** Regenerate the right column for another template / language (this utterance only). */
+  /** Regenerate the template column for another template / language (this utterance only). */
   const switchTo = async (id: string, to?: Lang) => {
     if (!out || busy || editing) return;
     const prev = tplId;
@@ -212,7 +212,7 @@ export default function Overlay() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // While the right column says 更新中… / 生成中… no key may copy or cancel
+      // While the template column says 更新中… / 生成中… no key may copy or cancel
       // (Discard stays clickable).
       if (busy) {
         if (e.key === "Enter" || e.key === "Escape") e.preventDefault();
@@ -234,7 +234,7 @@ export default function Overlay() {
         else cancel();
       } else if (e.key === "Enter" && !menu) {
         e.preventDefault();
-        // Enter: the right column, or clean when the fidelity check is suspicious (the backend decides).
+        // Enter: the template column, or clean when the fidelity check is suspicious (the backend decides).
         choose(e.shiftKey ? "clean" : "preferred");
       }
     };
@@ -274,8 +274,8 @@ export default function Overlay() {
       ? t[`tpl_${id}` as "tpl_agent"]
       : (custom.find((c) => c.id === id)?.name ?? id);
   const controlsOff = !out || busy || !!editing;
-  // Template dropdown and 中/EN toggle: in the right column header, or in the
-  // clean header when there is no right column.
+  // Template dropdown and 中/EN toggle: in the template column header, or in the
+  // clean header when there is no template column.
   const tplControls = (
     <span className="ov-tpl" onClick={(e) => e.stopPropagation()}>
       <select
