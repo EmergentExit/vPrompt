@@ -19,6 +19,9 @@ export function backendErrorText(e: unknown, t: Strings, hotkeyUnavailableSave: 
   if (s.includes("folder_not_writable")) return t.folderErrNotWritable;
   if (s.includes("folder_create_failed")) return t.folderErrCreateFailed;
   if (s.includes("folder_is_empty")) return t.folderErrEmpty;
+  if (s.startsWith("template_name_empty")) return t.tplNameEmpty;
+  if (s.startsWith("template_instructions_empty")) return t.tplInstructionsEmpty;
+  if (s.startsWith("template_lang_invalid") || s.startsWith("template_id_invalid")) return t.tplInvalid;
   if (s === "autostart_dev_build") return t.autostartDevBuild;
   if (s.startsWith("autostart_failed")) return `${t.autostartFailed}${s}`;
   return s;

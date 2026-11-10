@@ -117,3 +117,20 @@ kbd { font: inherit; font-size: 10px; border: 1px solid #4a505a; border-radius: 
 .ov-note { flex: none; font-size: 11px; color: #e0a458; margin-top: 4px; }
 .ov-error { flex: none; color: #f28b82; font-size: 12px; margin-top: 4px; }
 .ov-foot { flex: none; margin-top: 6px; font-size: 11px; color: #8a9099; text-align: center; }
+
+/* ---------- templates ---------- */
+.ov-tpl { display: inline-flex; gap: 4px; align-items: center; margin-right: 4px; vertical-align: middle; }
+.ov-tpl-select {
+  min-width: 0; padding: 0 4px; font-size: 11px; height: 18px; background: #23262d; color: #e8eaed;
+  border: 1px solid #3a3f48; border-radius: 4px;
+}
+.ov-lang { padding: 0 6px; font-size: 11px; height: 18px; line-height: 16px; background: transparent; color: #e8eaed; border: 1px solid #3a3f48; border-radius: 4px; }
+.ov-title .ov-tpl + kbd, .ov-title kbd + .ov-tpl { margin-left: 6px; }
+.tpl-list { list-style: none; padding: 0; margin: 6px 0; }
+.tpl-list li { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid #e5e7eb; }
+.tpl-name { font-weight: 600; min-width: 90px; }
+.tpl-tag { font-size: 11px; color: #6b7280; border: 1px solid #d1d5db; border-radius: 4px; padding: 0 4px; }
+.tpl-where { flex: 1; }
+.tpl-list button { padding: 2px 10px; font-size: 12px; }
+.tpl-editor { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; padding: 10px; background: #fff; border: 1px solid #c7ccd4; border-radius: 8px; }
+.tpl-editor textarea { font: inherit; padding: 6px 8px; border: 1px solid #c7ccd4; border-radius: 6px; resize: vertical; }

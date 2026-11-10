@@ -68,6 +68,16 @@ mod smoke {
 
     #[test]
     #[ignore]
+    fn window_info_of_foreground() {
+        let p = default_platform();
+        let h = p.focus.foreground();
+        let info = p.focus.window_info(h).expect("window info");
+        println!("foreground process {:?}, title chars {}", info.process, info.title.chars().count());
+        assert!(info.process.to_lowercase().ends_with(".exe"), "{info:?}");
+    }
+
+    #[test]
+    #[ignore]
     fn credentials_roundtrip_test_service() {
         let c = credentials::WinCredentials::with_service("vPrompt-test");
         c.set("dummy-secret").expect("set");

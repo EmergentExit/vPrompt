@@ -9,6 +9,7 @@ import FolderField from "./FolderField";
 import HotkeyBanner from "./HotkeyBanner";
 import HotkeyField from "./HotkeyField";
 import LocalPanel from "./LocalPanel";
+import TemplatesSection from "./TemplatesSection";
 import TierPicker from "./TierPicker";
 
 function toData(v: SettingsView): SettingsData {
@@ -148,6 +149,22 @@ export default function Settings() {
           <option value="en">{t.langEn}</option>
         </select>
       </section>
+
+      <TemplatesSection
+        t={t}
+        templates={view.templates}
+        onSave={async (list) => {
+          // Only the template list is saved here; other unsaved edits stay in the draft.
+          try {
+            const v = await api.saveSettings({ ...toData(view), templates: list });
+            setView(v);
+            setDraft({ ...draft, templates: v.templates });
+            return "";
+          } catch (e) {
+            return backendErrorText(e, t, t.hotkeyUnavailableSave);
+          }
+        }}
+      />
 
       <section>
         <label>{t.hotkey}</label>

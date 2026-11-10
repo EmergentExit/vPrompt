@@ -687,6 +687,12 @@ pub async fn apply_edit(
     logged("apply_edit", r)
 }
 
+/// Instructions of a built-in template (Settings «Duplicate»); "" for agent / plain.
+#[tauri::command]
+pub fn builtin_template_instructions(id: String) -> String {
+    vprompt_core::template::builtin_instructions(&id).unwrap_or("").to_string()
+}
+
 /// Overlay template dropdown / 中-EN toggle: regenerate the right column.
 /// `lang` "zh" | "en" overrides the output language; omitted keeps the default.
 #[tauri::command]
@@ -1159,6 +1165,31 @@ mod ui_text {
         // The hook is invisible: no hook copy in the UI tables at all.
         assert!(!tables.contains("钩子"), "UI string mentions the hook");
         assert!(!tables.to_lowercase().contains("hook"), "UI string mentions the hook");
+    }
+
+    /// Template UI: zh + en strings, the overlay dropdown / 中-EN toggle, and
+    /// the Settings section; no model names.
+    #[test]
+    fn template_ui_has_both_languages() {
+        let tables = include_str!("../../src/i18n.ts");
+        for s in [
+            "templates: \"模板\"",
+            "templates: \"Templates\"",
+            "duplicate: \"复制\"",
+            "duplicate: \"Duplicate\"",
+            "generating: \"生成中…\"",
+            "generating: \"Generating…\"",
+            "tpl_plain: \"纯文字\"",
+            "tpl_plain: \"Plain\"",
+        ] {
+            assert!(tables.contains(s), "missing {s}");
+        }
+        let overlay = include_str!("../../src/overlay/Overlay.tsx");
+        assert!(overlay.contains("api.switchTemplate") && overlay.contains("ov-lang"));
+        let section = include_str!("../../src/settings/TemplatesSection.tsx");
+        for banned in ["Gemma", "Qwen", "Claude", "GPT"] {
+            assert!(!section.contains(banned), "{banned}");
+        }
     }
 
     /// Onboarding must not claim the hotkey is unavailable just because it is

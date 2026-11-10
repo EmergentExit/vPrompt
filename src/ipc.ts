@@ -24,6 +24,19 @@ export interface TierSizes {
   cpu: number;
 }
 
+/** A user template (Settings «模板 / Templates»). */
+export interface CustomTemplate {
+  id: string;
+  name: string;
+  instructions: string;
+  processes: string[];
+  title_keywords: string[];
+  lang: "auto" | "zh" | "en";
+}
+
+export const BUILTIN_TEMPLATES = ["agent", "email", "piazza", "teams", "linkedin", "plain"] as const;
+export type BuiltinTemplate = (typeof BUILTIN_TEMPLATES)[number];
+
 export interface Settings {
   mode: Mode;
   output_lang: "auto" | "zh" | "en";
@@ -38,6 +51,7 @@ export interface Settings {
   onboarded: boolean;
   autostart: boolean;
   close_action: CloseAction;
+  templates: CustomTemplate[];
 }
 
 export interface SettingsView extends Settings {
@@ -131,6 +145,8 @@ export interface EventMap {
   copied: { version: "structured" | "clean" };
   error: { message: string };
   download: DownloadEvent;
+  /** Template of the shown utterance; lang null until known (follows the speech). */
+  template: { id: string; lang: Lang | null };
 }
 
 export const api = {
@@ -147,6 +163,9 @@ export const api = {
   choose: (version: "structured" | "clean" | "preferred") => invoke<null>("choose", { version }),
   applyEdit: (pane: "clean" | "structured", text: string) =>
     invoke<EditResult>("apply_edit", { pane, text }),
+  switchTemplate: (template: string, lang?: Lang) =>
+    invoke<PipelineOut>("switch_template", { template, lang: lang ?? null }),
+  builtinTemplateInstructions: (id: string) => invoke<string>("builtin_template_instructions", { id }),
   startMicTest: () => invoke<null>("start_mic_test"),
   stopMicTest: () => invoke<null>("stop_mic_test"),
   cancel: () => invoke<null>("cancel"),

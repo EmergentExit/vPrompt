@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errText, useEvent } from "../ipc";
-import type { Lang, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { api, BUILTIN_TEMPLATES, errText, useEvent } from "../ipc";
+import type { CustomTemplate, Lang, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
 import { tr } from "../i18n";
 
 type Phase = "listening" | "processing" | "idle";
@@ -20,6 +21,11 @@ function Stream({ text, muted }: { text: string; muted?: boolean }) {
   );
 }
 
+/** Keeps Enter / Space on a control from reaching the window shortcuts. */
+const stopKeys = (e: ReactKeyboardEvent) => {
+  if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+};
+
 export default function Overlay() {
   const [lang, setLang] = useState<Lang>("zh");
   const [phase, setPhase] = useState<Phase>("idle");
@@ -37,11 +43,26 @@ export default function Overlay() {
   const [draft, setDraft] = useState("");
   const [updating, setUpdating] = useState(false);
   const [cleanNote, setCleanNote] = useState("");
+  // Template of this utterance (the next press re-detects it).
+  const [tplId, setTplId] = useState("agent");
+  const [tplLang, setTplLang] = useState<Lang | null>(null);
+  const [custom, setCustom] = useState<CustomTemplate[]>([]);
+  // A template / language switch is generating the right column (target template).
+  const [generating, setGenerating] = useState<string | null>(null);
   const busyTimer = useRef<number | undefined>(undefined);
   const t = tr(lang);
 
+  const loadSettings = () =>
+    api
+      .getSettings()
+      .then((s) => {
+        setLang(s.resolved_lang);
+        setCustom(s.templates ?? []);
+      })
+      .catch(() => {});
+
   useEffect(() => {
-    api.getSettings().then((s) => setLang(s.resolved_lang)).catch(() => {});
+    void loadSettings();
   }, []);
 
   const reset = () => {
@@ -55,6 +76,7 @@ export default function Overlay() {
     setEditing(null);
     setUpdating(false);
     setCleanNote("");
+    setGenerating(null);
   };
 
   useEvent("phase", ({ phase }) => {
@@ -62,7 +84,7 @@ export default function Overlay() {
     if (phase === "listening") {
       reset();
       setLevel(0);
-      api.getSettings().then((s) => setLang(s.resolved_lang)).catch(() => {});
+      void loadSettings();
     } else if (phase === "processing") {
       // Also fires again after pick_session: clear the shown result.
       reset();
@@ -70,6 +92,10 @@ export default function Overlay() {
   });
   useEvent("listening", ({ level }) => setLevel(Math.max(0, Math.min(1, level))));
   useEvent("session", setSession);
+  useEvent("template", ({ id, lang }) => {
+    setTplId(id);
+    setTplLang(lang);
+  });
   useEvent("pipeline", (ev) => {
     switch (ev.kind) {
       case "CleanPartial":
@@ -101,24 +127,50 @@ export default function Overlay() {
     else setNote("");
   });
 
+  // Keys and copy wait while an edit applies or a template switch generates.
+  const busy = updating || generating !== null;
+
   // Never copy streaming text: structured only after Done, clean once its field closed.
   const canStructured = !!out;
   const canClean = !!out || cleanDone;
   const choose = useCallback(
     (v: "structured" | "clean" | "preferred") => {
-      if (updating) return; // never copy the stale result while an edit applies
+      if (busy) return; // never copy the stale result
       if (v === "clean" ? !canClean : !canStructured) return;
       api.choose(v).catch((e) => setError(errText(e)));
     },
-    [canStructured, canClean, updating],
+    [canStructured, canClean, busy],
   );
   const cancel = useCallback(() => {
     api.cancel().catch((e) => setError(errText(e)));
   }, []);
 
+  /** Regenerate the right column for another template / language (this utterance only). */
+  const switchTo = async (id: string, to?: Lang) => {
+    if (!out || busy || editing) return;
+    const prev = tplId;
+    setTplId(id);
+    setGenerating(id);
+    setCopied("");
+    setError("");
+    try {
+      const r = await api.switchTemplate(id, to);
+      setOut(r);
+      setClean(r.clean);
+      setStructured(r.structured);
+    } catch (e) {
+      setTplId(prev);
+      // Discarded, or a late result for an utterance that was replaced: quiet.
+      const msg = errText(e);
+      if (!msg.includes("utterance changed") && !msg.includes("cancelled")) setError(msg);
+    } finally {
+      setGenerating(null);
+    }
+  };
+
   const startEdit = (pane: Pane) => {
     // Editing needs a finished result (the model may still be streaming).
-    if (!out || editing || updating) return;
+    if (!out || editing || busy) return;
     setDraft(pane === "clean" ? clean : structured);
     setEditing(pane);
     setCleanNote("");
@@ -160,8 +212,9 @@ export default function Overlay() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // While the structured pane says 更新中… no key may copy or cancel.
-      if (updating) {
+      // While the right column says 更新中… / 生成中… no key may copy or cancel
+      // (Discard stays clickable).
+      if (busy) {
         if (e.key === "Enter" || e.key === "Escape") e.preventDefault();
         return;
       }
@@ -181,13 +234,13 @@ export default function Overlay() {
         else cancel();
       } else if (e.key === "Enter" && !menu) {
         e.preventDefault();
-        // Enter: structured, or clean when the fidelity check is suspicious (the backend decides).
+        // Enter: the right column, or clean when the fidelity check is suspicious (the backend decides).
         choose(e.shiftKey ? "clean" : "preferred");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [choose, cancel, menu, editing, updating, cancelEdit, confirmEdit]);
+  }, [choose, cancel, menu, editing, busy, cancelEdit, confirmEdit]);
 
   useEffect(() => () => window.clearTimeout(busyTimer.current), []);
 
@@ -205,25 +258,77 @@ export default function Overlay() {
   };
 
   const fallback = !!out?.fallback;
-  // Short inputs (template "none") and fallbacks only have the clean version.
-  const single = fallback || out?.template === "none";
-  const suspect = !!out?.suspect && !fallback;
+  // Plain, short agent inputs (template "none") and fallbacks only have the clean
+  // version; while a switch generates, the target decides.
+  const single =
+    generating !== null
+      ? generating === "plain"
+      : fallback || (out ? out.template === "none" : tplId === "plain");
+  const suspect = !!out?.suspect && !fallback && !single;
   const agentIcon = session?.agent === "codex" ? "⌘" : session?.agent === "claude" ? "✺" : "○";
   const listening = phase === "listening";
+  const outLang: Lang = tplLang ?? lang;
+
+  const tplName = (id: string) =>
+    (BUILTIN_TEMPLATES as readonly string[]).includes(id)
+      ? t[`tpl_${id}` as "tpl_agent"]
+      : (custom.find((c) => c.id === id)?.name ?? id);
+  const controlsOff = !out || busy || !!editing;
+  // Template dropdown and 中/EN toggle: in the right column header, or in the
+  // clean header when there is no right column.
+  const tplControls = (
+    <span className="ov-tpl" onClick={(e) => e.stopPropagation()}>
+      <select
+        className="ov-tpl-select"
+        title={t.templateLabel}
+        value={tplId}
+        disabled={controlsOff}
+        onKeyDown={stopKeys}
+        onChange={(e) => void switchTo(e.target.value)}
+      >
+        {BUILTIN_TEMPLATES.map((id) => (
+          <option key={id} value={id}>
+            {tplName(id)}
+          </option>
+        ))}
+        {custom.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+        {!(BUILTIN_TEMPLATES as readonly string[]).includes(tplId) && !custom.some((c) => c.id === tplId) && (
+          <option value={tplId}>{tplId}</option>
+        )}
+      </select>
+      {tplId !== "plain" && (
+        <button
+          className="ov-lang"
+          title={t.langToggleTitle}
+          disabled={controlsOff}
+          onKeyDown={stopKeys}
+          onClick={() => void switchTo(tplId, outLang === "zh" ? "en" : "zh")}
+        >
+          {outLang === "zh" ? "中" : "EN"}
+        </button>
+      )}
+    </span>
+  );
 
   const pane = (which: Pane) => {
     const isEditing = editing === which;
     const text = which === "clean" ? clean : structured;
-    const title = which === "clean" ? t.cleanTitle : t.structuredTitle;
     const hasText = text.trim().length > 0;
+    const right = which === "structured";
     // Explicit pane copy: clean never adds refs, structured always does.
-    const copyEnabled = !updating && !isEditing && (which === "structured" ? !!out : !!out || cleanDone);
+    const copyEnabled = !busy && !isEditing && (right ? !!out : !!out || cleanDone);
     return (
       <div className={"ov-col" + (which === "clean" ? (canClean ? "" : " waiting") : canStructured ? "" : " waiting")}>
         <div className="ov-pane-head">
           <div className="ov-title" onClick={() => startEdit(which)}>
-            {title} {which === "clean" && <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>}
-            {which === "structured" && !suspect && <kbd>Enter</kbd>}
+            {right ? tplControls : t.cleanTitle}
+            {which === "clean" && <kbd>{single || suspect ? "Enter" : "Shift+Enter"}</kbd>}
+            {right && !suspect && <kbd>Enter</kbd>}
+            {which === "clean" && single && tplControls}
           </div>
           {hasText && (
             <button
@@ -234,10 +339,7 @@ export default function Overlay() {
                 e.stopPropagation();
                 choose(which);
               }}
-              onKeyDown={(e) => {
-                // The window Enter handler must not copy again.
-                if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-              }}
+              onKeyDown={stopKeys}
             >
               {copied === which ? t.copied : t.copy}
             </button>
@@ -257,14 +359,16 @@ export default function Overlay() {
               <button onClick={cancelEdit}>{t.cancelEdit}</button>
             </div>
           </>
-        ) : which === "structured" && updating ? (
+        ) : right && generating !== null ? (
+          <div className="ov-text muted">{t.generating}</div>
+        ) : right && updating ? (
           <div className="ov-text muted">{t.updating}</div>
         ) : (
           <div onClick={() => startEdit(which)} className="ov-pane-body">
             <Stream text={text} />
           </div>
         )}
-        {which === "structured" && !isEditing && (
+        {right && !isEditing && generating === null && (
           <>
             {suspect && out && out.additions.length > 0 && (
               <div className="ov-note">{t.suspectAdded(out.additions.join(", "))}</div>
@@ -296,11 +400,13 @@ export default function Overlay() {
     );
   };
 
+  const hints = suspect ? t.hintsSuspect : single ? t.hintsSingle : tplId === "agent" ? t.hints : t.hintsTemplate;
+
   return (
     <div className="ov">
       <div className="ov-top">
         <span className={"ov-agent " + (session?.agent ?? "none")}>{agentIcon}</span>
-        <span className="ov-label">{session?.id ? session.label : t.noSession}</span>
+        <span className="ov-label">{session?.id ? session.label : tplId === "agent" ? t.noSession : tplName(tplId)}</span>
         <button className="ov-switch" title={t.switchSession} onClick={toggleMenu} disabled={listening}>
           ▾
         </button>
@@ -308,7 +414,8 @@ export default function Overlay() {
           {listening ? t.listening : phase === "processing" && !out && !error ? note || t.processing : ""}
           {copied && " " + t.copied}
         </span>
-        {/* Visible way out of an accidental press: same as Esc (restores the original window). */}
+        {/* Visible way out of an accidental press: same as Esc (restores the original window).
+            It also cancels a template switch that is generating. */}
         <button className="ov-discard" title={t.discardTitle} onClick={cancel} disabled={updating}>
           {t.discard}
         </button>
@@ -339,7 +446,7 @@ export default function Overlay() {
       )}
 
       {error && <div className="ov-error">{error}</div>}
-      <div className="ov-foot">{suspect ? t.hintsSuspect : t.hints}</div>
+      <div className="ov-foot">{hints}</div>
     </div>
   );
 }

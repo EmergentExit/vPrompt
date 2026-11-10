@@ -55,6 +55,7 @@ pub fn run() {
             app::choose,
             app::apply_edit,
             app::switch_template,
+            app::builtin_template_instructions,
             app::start_mic_test,
             app::stop_mic_test,
             app::cancel,
