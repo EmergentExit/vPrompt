@@ -10,5 +10,6 @@ pub mod pipeline;
 pub mod prompt;
 pub mod redact;
 pub mod refs;
+pub mod template;
 pub mod text;
 pub use context_text::PromptContext;
