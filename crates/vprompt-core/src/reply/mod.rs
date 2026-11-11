@@ -5,4 +5,5 @@
 pub mod analysis;
 pub mod conversation;
 pub mod prompt;
+pub mod quality;
 pub mod run;

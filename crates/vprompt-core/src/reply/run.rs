@@ -5,9 +5,12 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::time::Instant;
 
-use super::analysis::{Analysis, analysis_schema, parse_analysis, parse_rewrite, rewrite_schema};
+use super::analysis::{
+    Analysis, MIN_REPLIES, analysis_schema, option_schema, parse_analysis, parse_option, parse_rewrite, rewrite_schema,
+};
 use super::conversation::Conversation;
-use super::prompt::{build_analysis_messages, build_rewrite_messages};
+use super::prompt::{build_analysis_messages, build_repair_messages, build_rewrite_messages};
+use super::quality::{Issue, check_options};
 use crate::client::chat_stream::ChatStream;
 use crate::pipeline::looping;
 use crate::prompt::lang::Lang;
@@ -16,15 +19,34 @@ use crate::prompt::struct_prompt::ChatMessage;
 /// Analysis (local models can be slow on the first call).
 pub const ANALYZE_DEADLINE: Duration = Duration::from_secs(90);
 pub const REWRITE_DEADLINE: Duration = Duration::from_secs(60);
+/// One repair call (a single short option).
+pub const REPAIR_DEADLINE: Duration = Duration::from_secs(20);
+/// Repair calls per analysis at most (each regenerates one reply), so a bad
+/// analysis cannot double the latency.
+pub const MAX_REPAIRS: usize = 2;
 
 /// One analysis call; one retry when the reply does not validate (e.g. only
-/// two replies). `cloud` redacts secrets and uses the strict schema.
+/// two replies). `cloud` redacts secrets and uses the strict schema. Then the
+/// quality pass: each failing reply is regenerated once for its slot.
 pub async fn analyze(conv: &Conversation, lang: Lang, cloud: bool, llm: &dyn ChatStream) -> Result<Analysis, String> {
+    let deadline = Instant::now() + ANALYZE_DEADLINE;
+    let a = analyze_once(conv, lang, cloud, llm, deadline).await?;
+    Ok(repair(a, conv, lang, cloud, llm, deadline).await)
+}
+
+/// The analysis call (with its one retry) without the quality pass (the eval
+/// tool uses it to measure the first-pass quality).
+pub async fn analyze_once(
+    conv: &Conversation,
+    lang: Lang,
+    cloud: bool,
+    llm: &dyn ChatStream,
+    deadline: Instant,
+) -> Result<Analysis, String> {
     let msgs = build_analysis_messages(conv, lang, cloud);
-    // OpenAI strict mode gets the plain schema; llama-server's grammar also bounds the array.
+    // OpenAI strict mode gets the flat schema; llama-server's grammar pins the stance slots.
     let schema = analysis_schema(!cloud);
     let chars = conv.target_text().chars().count() + conv.context.iter().map(|m| m.text.chars().count()).sum::<usize>();
-    let deadline = Instant::now() + ANALYZE_DEADLINE;
     let mut last = String::new();
     for _ in 0..2 {
         let raw = collect(llm, &msgs, &schema, chars, deadline).await?;
@@ -34,6 +56,66 @@ pub async fn analyze(conv: &Conversation, lang: Lang, cloud: bool, llm: &dyn Cha
         }
     }
     Err(last)
+}
+
+/// Issues of every reply of `a` (`message`/`source` as in `quality::reply_issues`).
+fn issues_of(a: &Analysis, message: &str, source: &str, lang: Lang) -> Vec<Vec<Issue>> {
+    let texts: Vec<&str> = a.replies.iter().map(|r| r.text.as_str()).collect();
+    let stances: Vec<_> = a.replies.iter().map(|r| r.stance).collect();
+    check_options(&texts, &stances, message, source, lang)
+}
+
+/// The quality pass. A failing reply gets one short call that rewrites only its
+/// slot (same stance), at most `MAX_REPAIRS` calls in all; the new version is
+/// kept when it has fewer problems. Replies that still fail are dropped (worst
+/// first) while more than `MIN_REPLIES` remain. A failed repair call never
+/// fails the analysis.
+async fn repair(
+    mut a: Analysis,
+    conv: &Conversation,
+    lang: Lang,
+    cloud: bool,
+    llm: &dyn ChatStream,
+    deadline: Instant,
+) -> Analysis {
+    let message = conv.target_text();
+    let source =
+        conv.context.iter().map(|m| m.text.as_str()).chain([message.as_str()]).collect::<Vec<_>>().join("\n");
+    let mut issues = issues_of(&a, &message, &source, lang);
+    let mut calls = 0;
+    for i in 0..a.replies.len() {
+        if issues[i].is_empty() || calls >= MAX_REPAIRS {
+            continue;
+        }
+        calls += 1;
+        let others: Vec<&str> =
+            a.replies.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, r)| r.text.as_str()).collect();
+        let old = &a.replies[i];
+        let msgs = build_repair_messages(conv, lang, cloud, old.stance, &others, &old.text, &issues[i]);
+        let until = deadline.min(Instant::now() + REPAIR_DEADLINE);
+        let Ok(raw) = collect(llm, &msgs, &option_schema(), old.text.chars().count() + message.chars().count(), until).await
+        else {
+            continue;
+        };
+        let Ok(new) = parse_option(&raw, old.stance) else { continue };
+        let mut cand = a.clone();
+        cand.replies[i] = new;
+        let ci = issues_of(&cand, &message, &source, lang);
+        if ci[i].len() < issues[i].len() {
+            a = cand;
+            issues = ci;
+        }
+    }
+    // Drop what still fails, worst first, down to the minimum.
+    let mut failing: Vec<usize> = (0..a.replies.len()).filter(|&i| !issues[i].is_empty()).collect();
+    failing.sort_by_key(|&i| std::cmp::Reverse(issues[i].len()));
+    let drop: Vec<usize> = failing.into_iter().take(a.replies.len().saturating_sub(MIN_REPLIES)).collect();
+    let mut k = 0;
+    a.replies.retain(|_| {
+        k += 1;
+        !drop.contains(&(k - 1))
+    });
+    a
 }
 
 /// Rewrites `reply` by the spoken `instruction`.
@@ -85,6 +167,7 @@ mod tests {
     use super::*;
     use crate::client::Result as CResult;
     use crate::prompt::struct_prompt::ChatMessage;
+    use crate::reply::analysis::{MIN_REPLIES, Stance};
     use async_trait::async_trait;
     use futures::stream::{BoxStream, StreamExt};
     use serde_json::{Value, json};
@@ -119,8 +202,9 @@ mod tests {
     }
 
     fn answer(n: usize) -> String {
+        let texts = ["好的，没问题。", "可以，但需要[条件]。", "我先确认，[时间]前回你。", "我手上排不开，换个人行吗"];
         let replies: Vec<Value> =
-            (0..n).map(|i| json!({"text": format!("回复{i}"), "reason": "r", "analysis": "a"})).collect();
+            (0..n).map(|i| json!({"text": texts[i % 4], "reason": "r", "analysis": "a"})).collect();
         json!({"intent": "催上线", "risk": {"level": "high", "reason": "承诺"}, "replies": replies}).to_string()
     }
 
@@ -146,7 +230,7 @@ mod tests {
         let llm = Script::new(vec![answer(3)]);
         analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
         let seen = llm.seen.lock().unwrap();
-        assert_eq!(seen[0].1["properties"]["replies"]["minItems"], json!(3));
+        assert_eq!(seen[0].1, analysis_schema(true), "llama-server gets the stance-slot grammar");
         assert!(seen[0].0[1].content.contains("hunter2secret99"));
     }
 
@@ -161,6 +245,100 @@ mod tests {
         let e = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap_err();
         assert!(e.contains("replies"), "{e}");
         assert_eq!(llm.calls(), 2, "only one retry");
+    }
+
+    /// An `ask` analysis with these reply texts (stances from the plan).
+    fn ask(texts: &[&str]) -> String {
+        let plan = crate::reply::analysis::Kind::Ask.plan();
+        let replies: Vec<Value> = texts
+            .iter()
+            .zip(plan)
+            .map(|(t, s)| json!({"stance": s.as_str(), "text": t, "reason": "好处", "analysis": "效果"}))
+            .collect();
+        json!({"intent": "催上线", "kind": "ask", "risk": {"level": "high", "reason": "承诺"}, "replies": replies}).to_string()
+    }
+
+    fn option(text: &str) -> String {
+        json!({"text": text, "reason": "新好处", "analysis": "新效果"}).to_string()
+    }
+
+    const GOOD: [&str; 4] = [
+        "可以，周五前上线。",
+        "可以，前提是[条件]能先定下来。",
+        "我先跟开发确认[进度]，[时间]前回你。",
+        "周五有点紧，因为[原因]，先上核心功能可以吗？",
+    ];
+    const ECHO: &str = "我在确认，周五前能上线吗？";
+
+    #[tokio::test]
+    async fn a_clean_analysis_makes_no_extra_call() {
+        let llm = Script::new(vec![ask(&GOOD)]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(llm.calls(), 1);
+        assert_eq!(a.replies.len(), 4);
+        assert_eq!(a.kind, Some(crate::reply::analysis::Kind::Ask));
+        assert_eq!(a.replies[2].stance, Some(Stance::Defer));
+    }
+
+    #[tokio::test]
+    async fn a_failing_reply_is_repaired_with_one_short_call_for_its_slot() {
+        let fixed = "我先确认一下影响范围，[时间]前给你准话。";
+        let llm = Script::new(vec![ask(&[GOOD[0], GOOD[1], ECHO, GOOD[3]]), option(fixed)]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(llm.calls(), 2);
+        assert_eq!(a.replies.len(), 4);
+        assert_eq!(a.replies[2].text, fixed);
+        assert_eq!(a.replies[2].stance, Some(Stance::Defer), "the slot keeps its stance");
+        assert_eq!(a.replies[2].reason, "新好处");
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen[1].1, option_schema());
+        let u = &seen[1].0[1].content;
+        assert!(u.contains("<previous>我在确认，周五前能上线吗？</previous>"), "{u}");
+        assert!(u.contains("<stance>defer"), "{u}");
+        assert!(u.contains(GOOD[0]) && u.contains(GOOD[3]), "{u}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_still_fails_is_dropped_when_three_remain() {
+        let llm = Script::new(vec![ask(&[GOOD[0], GOOD[1], ECHO, GOOD[3]]), option("周五前能上线吗？")]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(llm.calls(), 2, "one repair at most per reply");
+        let texts: Vec<&str> = a.replies.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec![GOOD[0], GOOD[1], GOOD[3]]);
+    }
+
+    #[tokio::test]
+    async fn with_three_replies_the_better_version_is_kept() {
+        let three = |t: &str| {
+            let mut v: Value = serde_json::from_str(&ask(&[GOOD[0], GOOD[1], t])).unwrap();
+            v["kind"] = json!("question");
+            v.to_string()
+        };
+        // Echo + invented value; the repair only invents a value: fewer problems, kept.
+        let better = "我[时间]前回你，今天先确认。";
+        let llm = Script::new(vec![three("我今天确认，周五前能上线吗？"), option(better)]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(a.replies.len(), 3);
+        assert_eq!(a.replies[2].text, better);
+        // The repair is worse: the original stays.
+        let llm = Script::new(vec![three(ECHO), option("Sure, I'll check today.")]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(a.replies.len(), 3);
+        assert_eq!(a.replies[2].text, ECHO);
+        // A broken repair answer also keeps the original.
+        let llm = Script::new(vec![three(ECHO), "{not json".to_string()]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(a.replies[2].text, ECHO);
+        assert_eq!(llm.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn repairs_are_capped_so_latency_stays_bounded() {
+        let bad = ["周五前能上线吗？", "客户在催吗？", "我今天确认，周五前能上线吗？", "周五前上线大概率可以。"];
+        let llm = Script::new(vec![ask(&bad), option("还是周五前能上线吗？")]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(llm.calls(), 1 + MAX_REPAIRS);
+        assert_eq!(a.replies.len(), MIN_REPLIES, "failing replies are dropped down to the minimum");
     }
 
     #[tokio::test]

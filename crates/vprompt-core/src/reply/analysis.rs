@@ -1,5 +1,9 @@
-//! Analysis result `{intent, risk:{level,reason}, replies:[{text,reason,analysis}]}`:
+//! Analysis result `{intent, kind, risk:{level,reason}, replies:[{stance,text,reason,analysis}]}`:
 //! JSON schemas, parsing and validation, and the privacy-safe log line.
+//!
+//! Stance slots: the model classifies the message (`kind`); each kind has a
+//! fixed plan of stances (`Kind::plan`), and on llama-server the grammar pins
+//! the stance of every reply to that plan, so the model only fills the slots.
 
 use serde_json::{Value, json};
 
@@ -41,6 +45,105 @@ impl RiskLevel {
     }
 }
 
+/// What a reply does (one slot of a plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stance {
+    /// Say yes / do it.
+    Accept,
+    /// Yes, if a stated condition holds.
+    Conditional,
+    /// Ask for time to check, reply by a set time.
+    Defer,
+    /// Decline politely or redirect (other time, scope, person, priority).
+    Pushback,
+    /// Give the asked information.
+    Answer,
+    /// Ask one concrete question the message left open.
+    Clarify,
+    /// Own a mistake and say how it gets fixed.
+    Own,
+    /// Short acknowledgement or thanks, no commitment.
+    Acknowledge,
+    /// Acknowledge and name one concrete next step.
+    Next,
+}
+
+pub const STANCES: [Stance; 9] = [
+    Stance::Accept,
+    Stance::Conditional,
+    Stance::Defer,
+    Stance::Pushback,
+    Stance::Answer,
+    Stance::Clarify,
+    Stance::Own,
+    Stance::Acknowledge,
+    Stance::Next,
+];
+
+impl Stance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stance::Accept => "accept",
+            Stance::Conditional => "conditional",
+            Stance::Defer => "defer",
+            Stance::Pushback => "pushback",
+            Stance::Answer => "answer",
+            Stance::Clarify => "clarify",
+            Stance::Own => "own",
+            Stance::Acknowledge => "acknowledge",
+            Stance::Next => "next",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Stance> {
+        let s = s.trim().to_lowercase();
+        STANCES.into_iter().find(|x| x.as_str() == s)
+    }
+}
+
+/// What the message is, which decides the plan of stances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Asks you to do something, commit, attend or accept a deadline.
+    Ask,
+    /// Asks for status, facts or an answer.
+    Question,
+    /// Unclear what is wanted.
+    Vague,
+    /// Information, praise or thanks; no decision needed.
+    Fyi,
+    /// Criticism, a reported mistake, "what happened?".
+    Criticism,
+}
+
+pub const KINDS: [Kind; 5] = [Kind::Ask, Kind::Question, Kind::Vague, Kind::Fyi, Kind::Criticism];
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Ask => "ask",
+            Kind::Question => "question",
+            Kind::Vague => "vague",
+            Kind::Fyi => "fyi",
+            Kind::Criticism => "criticism",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Kind> {
+        let s = s.trim().to_lowercase();
+        KINDS.into_iter().find(|x| x.as_str() == s)
+    }
+    /// The stances of the replies, in order (3 or 4, all different).
+    pub fn plan(self) -> &'static [Stance] {
+        use Stance::*;
+        match self {
+            Kind::Ask => &[Accept, Conditional, Defer, Pushback],
+            Kind::Question => &[Answer, Defer, Clarify],
+            Kind::Vague => &[Clarify, Accept, Defer],
+            Kind::Fyi => &[Acknowledge, Next, Clarify],
+            Kind::Criticism => &[Own, Defer, Clarify],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Risk {
     pub level: RiskLevel,
@@ -49,6 +152,8 @@ pub struct Risk {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyOption {
+    /// The slot this reply fills (None when the model sent no valid stance).
+    pub stance: Option<Stance>,
     pub text: String,
     pub reason: String,
     pub analysis: String,
@@ -57,6 +162,7 @@ pub struct ReplyOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysis {
     pub intent: String,
+    pub kind: Option<Kind>,
     pub risk: Risk,
     pub replies: Vec<ReplyOption>,
 }
@@ -79,30 +185,21 @@ impl Source {
     }
 }
 
-/// Analysis output schema. Every object has all properties required and
-/// `additionalProperties: false` (valid for OpenAI strict structured outputs).
-/// `bounded` adds `minItems`/`maxItems` on `replies` (llama-server grammar).
-pub fn analysis_schema(bounded: bool) -> Value {
-    let strings = |fields: &[&str]| {
-        let mut props = serde_json::Map::new();
-        for f in fields {
-            props.insert((*f).to_string(), json!({"type": "string"}));
-        }
-        props
-    };
-    let mut replies = json!({
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": strings(&["text", "reason", "analysis"]),
-            "required": ["text", "reason", "analysis"],
-            "additionalProperties": false,
+fn reply_item(stance: Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "stance": stance,
+            "text": {"type": "string"},
+            "reason": {"type": "string"},
+            "analysis": {"type": "string"},
         },
-    });
-    if bounded {
-        replies["minItems"] = json!(MIN_REPLIES);
-        replies["maxItems"] = json!(MAX_REPLIES);
-    }
+        "required": ["stance", "text", "reason", "analysis"],
+        "additionalProperties": false,
+    })
+}
+
+fn analysis_object(kind: Value, replies: Value) -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -116,9 +213,53 @@ pub fn analysis_schema(bounded: bool) -> Value {
                 "required": ["level", "reason"],
                 "additionalProperties": false,
             },
+            "kind": kind,
             "replies": replies,
         },
-        "required": ["intent", "risk", "replies"],
+        "required": ["intent", "risk", "kind", "replies"],
+        "additionalProperties": false,
+    })
+}
+
+/// Analysis output schema. Every object has all properties required and
+/// `additionalProperties: false`.
+/// - `bounded == false` (OpenAI strict structured outputs): `kind` and each
+///   `stance` are enums; the parser and the quality pass check the rest.
+/// - `bounded == true` (llama-server grammar): one alternative per kind whose
+///   `replies` is a tuple with the stances of `Kind::plan` as constants, so the
+///   model picks the kind and then fills the slots in order.
+pub fn analysis_schema(bounded: bool) -> Value {
+    if !bounded {
+        return analysis_object(
+            json!({"type": "string", "enum": KINDS.map(Kind::as_str)}),
+            json!({"type": "array", "items": reply_item(json!({"type": "string", "enum": STANCES.map(Stance::as_str)}))}),
+        );
+    }
+    let alts: Vec<Value> = KINDS
+        .iter()
+        .map(|k| {
+            let plan = k.plan();
+            let items: Vec<Value> =
+                plan.iter().map(|s| reply_item(json!({"type": "string", "const": s.as_str()}))).collect();
+            analysis_object(
+                json!({"type": "string", "const": k.as_str()}),
+                json!({"type": "array", "prefixItems": items, "minItems": plan.len(), "maxItems": plan.len()}),
+            )
+        })
+        .collect();
+    json!({"anyOf": alts})
+}
+
+/// One reply option for a given slot (the repair call): `{text, reason, analysis}`.
+pub fn option_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "reason": {"type": "string"},
+            "analysis": {"type": "string"},
+        },
+        "required": ["text", "reason", "analysis"],
         "additionalProperties": false,
     })
 }
@@ -177,13 +318,29 @@ pub fn parse_analysis(raw: &str) -> Result<Analysis, String> {
         if text.is_empty() || replies.iter().any(|r| r.text == text) {
             continue;
         }
-        replies.push(ReplyOption { text, reason: str_field(it, "reason"), analysis: str_field(it, "analysis") });
+        replies.push(ReplyOption {
+            stance: it.get("stance").and_then(Value::as_str).and_then(Stance::parse),
+            text,
+            reason: str_field(it, "reason"),
+            analysis: str_field(it, "analysis"),
+        });
     }
     if replies.len() < MIN_REPLIES {
         return Err(format!("analysis: {} usable replies (need {MIN_REPLIES})", replies.len()));
     }
     replies.truncate(MAX_REPLIES);
-    Ok(Analysis { intent, risk, replies })
+    let kind = v.get("kind").and_then(Value::as_str).and_then(Kind::parse);
+    Ok(Analysis { intent, kind, risk, replies })
+}
+
+/// A repaired option for `stance`; Err when the text is missing or empty.
+pub fn parse_option(raw: &str, stance: Option<Stance>) -> Result<ReplyOption, String> {
+    let v = json_object(raw).ok_or_else(|| "option: no JSON object".to_string())?;
+    let text = str_field(&v, "text");
+    if text.is_empty() {
+        return Err("option: empty text".into());
+    }
+    Ok(ReplyOption { stance, text, reason: str_field(&v, "reason"), analysis: str_field(&v, "analysis") })
 }
 
 /// The `text` of a rewrite reply; Err when missing or empty.
@@ -278,23 +435,81 @@ mod tests {
     }
 
     #[test]
-    fn schema_is_strict_compatible_and_bounded_for_local() {
+    fn the_cloud_schema_is_strict_compatible_and_flat() {
         let s = analysis_schema(false);
         assert_eq!(s["additionalProperties"], json!(false));
-        assert_eq!(s["required"], json!(["intent", "risk", "replies"]));
+        assert_eq!(s["required"], json!(["intent", "risk", "kind", "replies"]));
+        assert_eq!(s["properties"]["kind"]["enum"], json!(KINDS.map(Kind::as_str)));
         assert_eq!(s["properties"]["risk"]["additionalProperties"], json!(false));
         assert_eq!(s["properties"]["risk"]["required"], json!(["level", "reason"]));
         assert_eq!(s["properties"]["risk"]["properties"]["level"]["enum"], json!(RISK_LEVELS));
         let item = &s["properties"]["replies"]["items"];
         assert_eq!(item["additionalProperties"], json!(false));
-        assert_eq!(item["required"], json!(["text", "reason", "analysis"]));
+        assert_eq!(item["required"], json!(["stance", "text", "reason", "analysis"]));
+        assert_eq!(item["properties"]["stance"]["enum"], json!(STANCES.map(Stance::as_str)));
         assert!(s["properties"]["replies"].get("minItems").is_none());
-        let b = analysis_schema(true);
-        assert_eq!(b["properties"]["replies"]["minItems"], json!(MIN_REPLIES));
-        assert_eq!(b["properties"]["replies"]["maxItems"], json!(MAX_REPLIES));
+        assert!(s.get("anyOf").is_none());
         let r = rewrite_schema();
         assert_eq!(r["required"], json!(["text"]));
         assert_eq!(r["additionalProperties"], json!(false));
+        let o = option_schema();
+        assert_eq!(o["required"], json!(["text", "reason", "analysis"]));
+        assert_eq!(o["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn every_kind_has_a_plan_of_three_or_four_distinct_stances() {
+        for k in KINDS {
+            assert_eq!(Kind::parse(k.as_str()), Some(k));
+            let p = k.plan();
+            assert!((MIN_REPLIES..=MAX_REPLIES).contains(&p.len()), "{k:?}");
+            for (i, s) in p.iter().enumerate() {
+                assert!(!p[..i].contains(s), "{k:?} repeats {s:?}");
+            }
+        }
+        for s in STANCES {
+            assert_eq!(Stance::parse(s.as_str()), Some(s));
+            assert!(KINDS.iter().any(|k| k.plan().contains(&s)), "{s:?} is in no plan");
+        }
+        assert_eq!(Kind::Ask.plan(), &[Stance::Accept, Stance::Conditional, Stance::Defer, Stance::Pushback]);
+        assert_eq!(Kind::Fyi.plan()[0], Stance::Acknowledge);
+        assert_eq!(Stance::parse(" Defer "), Some(Stance::Defer));
+        assert_eq!(Stance::parse("maybe"), None);
+    }
+
+    #[test]
+    fn kind_and_stances_are_parsed() {
+        let mut v: Value = serde_json::from_str(&raw("high", vec![reply("能"), reply("能，但需要[条件]"), reply("我[时间]前确认")])).unwrap();
+        assert_eq!(parse_analysis(&v.to_string()).unwrap().kind, None);
+        v["kind"] = json!("ask");
+        v["replies"][0]["stance"] = json!("accept");
+        v["replies"][1]["stance"] = json!("conditional");
+        v["replies"][2]["stance"] = json!("nonsense");
+        let a = parse_analysis(&v.to_string()).unwrap();
+        assert_eq!(a.kind, Some(Kind::Ask));
+        assert_eq!(a.replies[0].stance, Some(Stance::Accept));
+        assert_eq!(a.replies[1].stance, Some(Stance::Conditional));
+        assert_eq!(a.replies[2].stance, None);
+    }
+
+    #[test]
+    fn the_local_schema_pins_the_stances_of_each_kind() {
+        let b = analysis_schema(true);
+        let alts = b["anyOf"].as_array().unwrap();
+        assert_eq!(alts.len(), KINDS.len());
+        for (alt, k) in alts.iter().zip(KINDS) {
+            assert_eq!(alt["additionalProperties"], json!(false));
+            assert_eq!(alt["required"], json!(["intent", "risk", "kind", "replies"]));
+            assert_eq!(alt["properties"]["kind"]["const"], json!(k.as_str()));
+            let r = &alt["properties"]["replies"];
+            let items = r["prefixItems"].as_array().unwrap();
+            let stances: Vec<&str> = items.iter().map(|i| i["properties"]["stance"]["const"].as_str().unwrap()).collect();
+            assert_eq!(stances, k.plan().iter().map(|s| s.as_str()).collect::<Vec<_>>());
+            assert_eq!(r["minItems"], json!(k.plan().len()));
+            assert_eq!(r["maxItems"], json!(k.plan().len()));
+            assert_eq!(items[0]["required"], json!(["stance", "text", "reason", "analysis"]));
+            assert_eq!(items[0]["additionalProperties"], json!(false));
+        }
     }
 
     #[test]
