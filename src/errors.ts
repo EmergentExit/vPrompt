@@ -4,6 +4,9 @@ import { errText } from "./ipc";
 /** Inline, localized text for the backend's folder / autostart / hotkey codes. */
 export function backendErrorText(e: unknown, t: Strings, hotkeyUnavailableSave: string): string {
   const s = errText(e);
+  if (s.startsWith("reply_hotkey_unavailable")) return `${t.replyHotkeyUnavailableSave}\n${s}`;
+  if (s === "reply_hotkey_same") return t.replyHotkeySame;
+  if (s.startsWith("reply_")) return t.replyHotkeyInvalid;
   if (s.startsWith("hotkey_unavailable")) return `${hotkeyUnavailableSave}\n${s}`;
   if (
     s.startsWith("hotkey_empty") ||

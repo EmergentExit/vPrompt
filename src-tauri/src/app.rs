@@ -1291,6 +1291,41 @@ mod ui_text {
         }
     }
 
+    /// Reply assistant: zh + en strings, keys 1-4 / Esc / Ctrl+Enter in its own
+    /// component, the Settings field, and the backend messages in both languages.
+    #[test]
+    fn reply_ui_has_both_languages_and_its_keys() {
+        let tables = include_str!("../../src/i18n.ts");
+        for s in [
+            "replyDiscard: \"放弃\"",
+            "replyDiscard: \"Discard\"",
+            "replyBack: \"返回\"",
+            "replyBack: \"Back\"",
+            "replyCopy: \"复制\"",
+            "replyCopy: \"Copy\"",
+            "replyRewriting: \"改写中…\"",
+            "replyRewriting: \"Rewriting…\"",
+            "replyAnalyzing: \"分析中…\"",
+            "replyExpand: \"展开\"",
+            "replyReason: \"原因\"",
+            "replyAnalysis: \"分析\"",
+        ] {
+            assert!(tables.contains(s), "missing {s}");
+        }
+        let c = include_str!("../../src/overlay/ReplyOverlay.tsx");
+        for s in ["/^[1-4]$/", "\"Escape\"", "e.ctrlKey || e.metaKey", "api.replyCopy", "api.replyCancelRewrite"] {
+            assert!(c.contains(s), "ReplyOverlay lacks {s}");
+        }
+        let overlay = include_str!("../../src/overlay/Overlay.tsx");
+        assert!(overlay.contains("<ReplyOverlay") && overlay.contains("if (replyActive) return;"));
+        let settings = include_str!("../../src/settings/Settings.tsx");
+        assert!(settings.contains("draft.reply_hotkey"));
+        use crate::overlay::reply_no_message;
+        use vprompt_core::prompt::lang::Lang;
+        assert_eq!(reply_no_message(Lang::Zh, "Alt+Shift+R"), "先选中对方的消息再按 Alt+Shift+R");
+        assert_eq!(reply_no_message(Lang::En, "Alt+Shift+R"), "Select the message first, then press Alt+Shift+R");
+    }
+
     /// Onboarding must not claim the hotkey is unavailable just because it is
     /// deliberately not registered yet.
     #[test]

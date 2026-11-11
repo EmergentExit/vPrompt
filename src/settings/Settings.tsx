@@ -17,6 +17,8 @@ function toData(v: SettingsView): SettingsData {
     resolved_lang: _l,
     hotkey_registered: _r,
     hotkey_error: _e,
+    reply_hotkey_registered: _rr,
+    reply_hotkey_error: _re,
     autostart_error: _ae,
     models_dir_resolved: _md,
     models_dir_source: _ms,
@@ -176,6 +178,24 @@ export default function Settings() {
           </button>
         </div>
         {view.hotkey_registered && draft.hotkey === view.hotkey && <span className="good small"> {t.hotkeyOk}</span>}
+      </section>
+
+      <section>
+        <label>{t.replyHotkey}</label>
+        <div className="row">
+          <HotkeyField value={draft.reply_hotkey} onChange={(v) => set("reply_hotkey", v)} t={t} />
+          <button type="button" onClick={() => set("reply_hotkey", "Alt+Shift+R")}>
+            {t.restoreDefault}
+          </button>
+        </div>
+        {draft.reply_hotkey === draft.hotkey && <p className="bad small">{t.replyHotkeySame}</p>}
+        {view.reply_hotkey_error && draft.reply_hotkey === view.reply_hotkey && (
+          <p className="bad small">{view.reply_hotkey_error}</p>
+        )}
+        {view.reply_hotkey_registered && draft.reply_hotkey === view.reply_hotkey && (
+          <span className="good small"> {t.replyHotkeyOk}</span>
+        )}
+        <p className="muted small">{t.replyHotkeyHelp}</p>
       </section>
 
       <section>

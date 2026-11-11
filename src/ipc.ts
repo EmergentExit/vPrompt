@@ -41,6 +41,7 @@ export interface Settings {
   mode: Mode;
   output_lang: "auto" | "zh" | "en";
   hotkey: string;
+  reply_hotkey: string;
   mic: string | null;
   hook_dir: string | null;
   models_dir: string | null;
@@ -58,6 +59,8 @@ export interface SettingsView extends Settings {
   resolved_lang: Lang;
   hotkey_registered: boolean;
   hotkey_error?: string | null;
+  reply_hotkey_registered: boolean;
+  reply_hotkey_error?: string | null;
   autostart_error?: string | null;
   models_dir_resolved: string;
   models_dir_source: ModelsDirSource;
@@ -136,6 +139,34 @@ export interface DownloadEvent {
   message: string;
 }
 
+export type RiskLevel = "low" | "medium" | "high";
+
+export interface ReplyChoice {
+  text: string;
+  reason: string;
+  analysis: string;
+}
+
+export interface ReplyQuote {
+  author: string | null;
+  time: string | null;
+  text: string;
+}
+
+/** Reply assistant state, one `kind` per step. */
+export type ReplyEvent =
+  | { kind: "reading" }
+  | { kind: "analyzing"; quote: ReplyQuote; source: "teams_uia" | "selection"; msgs: number }
+  | { kind: "choices"; intent: string; risk: { level: RiskLevel; reason: string }; replies: ReplyChoice[] }
+  | { kind: "notice"; message: string }
+  | { kind: "failed"; message: string }
+  | { kind: "editing"; text: string; message?: string | null }
+  | { kind: "listening" }
+  | { kind: "rewriting" }
+  | { kind: "rewritten"; text: string; instruction: string }
+  | { kind: "copied" }
+  | { kind: "idle" };
+
 export interface EventMap {
   phase: { phase: "listening" | "processing" | "idle" };
   listening: { level: number };
@@ -147,6 +178,8 @@ export interface EventMap {
   download: DownloadEvent;
   /** Template of the shown utterance; lang null until known (follows the speech). */
   template: { id: string; lang: Lang | null };
+  /** Reply assistant (galgame overlay). */
+  reply: ReplyEvent;
 }
 
 export const api = {
@@ -172,6 +205,12 @@ export const api = {
   localStatus: () => invoke<LocalStatus>("local_status"),
   startDownload: (acceptLicense: boolean) => invoke<null>("start_download", { acceptLicense }),
   r2t2License: () => invoke<string>("r2t2_license"),
+  replyPick: (index: number) => invoke<string>("reply_pick", { index }),
+  replyBack: () => invoke<null>("reply_back"),
+  replySetDraft: (text: string) => invoke<null>("reply_set_draft", { text }),
+  replyCopy: (text: string) => invoke<null>("reply_copy", { text }),
+  replyCancel: () => invoke<null>("reply_cancel"),
+  replyCancelRewrite: () => invoke<null>("reply_cancel_rewrite"),
 };
 
 /** Backend errors arrive as strings (or occasionally Error objects). */

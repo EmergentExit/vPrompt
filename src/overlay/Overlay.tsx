@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, BUILTIN_TEMPLATES, errText, useEvent } from "../ipc";
 import type { CustomTemplate, Lang, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
 import { tr } from "../i18n";
+import ReplyOverlay, { useReplyState } from "./ReplyOverlay";
 
 type Phase = "listening" | "processing" | "idle";
 type Pane = "clean" | "structured";
@@ -50,6 +51,10 @@ export default function Overlay() {
   // A template / language switch is generating the template column (target template).
   const [generating, setGenerating] = useState<string | null>(null);
   const busyTimer = useRef<number | undefined>(undefined);
+  // Reply assistant (galgame) mode; the dictation UI is hidden while it is active.
+  const [reply, dispatchReply] = useReplyState();
+  const [hotkey, setHotkey] = useState("");
+  const replyActive = reply.stage !== "idle";
   const t = tr(lang);
 
   const loadSettings = () =>
@@ -57,6 +62,7 @@ export default function Overlay() {
       .getSettings()
       .then((s) => {
         setLang(s.resolved_lang);
+        setHotkey(s.hotkey);
         setCustom(s.templates ?? []);
       })
       .catch(() => {});
@@ -82,6 +88,8 @@ export default function Overlay() {
   useEvent("phase", ({ phase }) => {
     setPhase(phase);
     if (phase === "listening") {
+      // A dictation press always leaves the reply screen.
+      dispatchReply({ kind: "idle" });
       reset();
       setLevel(0);
       void loadSettings();
@@ -91,6 +99,10 @@ export default function Overlay() {
     }
   });
   useEvent("listening", ({ level }) => setLevel(Math.max(0, Math.min(1, level))));
+  useEvent("reply", (ev) => {
+    if (ev.kind === "reading") void loadSettings();
+    dispatchReply(ev);
+  });
   useEvent("session", setSession);
   useEvent("template", ({ id, lang }) => {
     setTplId(id);
@@ -212,6 +224,8 @@ export default function Overlay() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The reply screen has its own keys.
+      if (replyActive) return;
       // While the template column says 更新中… / 生成中… no key may copy or cancel
       // (Discard stays clickable).
       if (busy) {
@@ -240,7 +254,7 @@ export default function Overlay() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [choose, cancel, menu, editing, busy, cancelEdit, confirmEdit]);
+  }, [choose, cancel, menu, editing, busy, cancelEdit, confirmEdit, replyActive]);
 
   useEffect(() => () => window.clearTimeout(busyTimer.current), []);
 
@@ -399,6 +413,10 @@ export default function Overlay() {
       </div>
     );
   };
+
+  if (replyActive) {
+    return <ReplyOverlay lang={lang} hotkey={hotkey} state={reply} dispatch={dispatchReply} />;
+  }
 
   const hints = suspect ? t.hintsSuspect : single ? t.hintsSingle : tplId === "agent" ? t.hints : t.hintsTemplate;
 
