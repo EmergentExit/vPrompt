@@ -12,7 +12,10 @@ use crate::local::models::{LicenseAcceptance, ModelUrls};
 /// Ctrl+Alt+Space was the plan default but is taken by another program on the dev machine.
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
 /// Reply assistant (galgame-style choices for a chat message).
-pub const DEFAULT_REPLY_HOTKEY: &str = "Alt+Shift+R";
+/// Ctrl+Alt+R: Alt+Shift is the Windows input-language toggle on Chinese systems.
+pub const DEFAULT_REPLY_HOTKEY: &str = "Ctrl+Alt+R";
+/// The first build's default, migrated once (`migrate_reply_hotkey`).
+pub const OLD_REPLY_HOTKEY: &str = "Alt+Shift+R";
 pub const OUTPUT_LANGS: [&str; 3] = ["auto", "zh", "en"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -70,6 +73,11 @@ pub struct Settings {
     pub hotkey: String,
     /// Reply assistant hotkey (pressed, not held). Inert until onboarding finishes.
     pub reply_hotkey: String,
+    /// The first build defaulted the reply hotkey to Alt+Shift+R (the Windows
+    /// input-language toggle); false until that default was migrated once.
+    /// Missing in old files (false); true in new ones.
+    #[serde(default)]
+    pub reply_hotkey_v2: bool,
     /// Input device name; None = system default.
     pub mic: Option<String>,
     /// Folder for the installed hook copy; None = `%LOCALAPPDATA%\vPrompt\bin`.
@@ -141,6 +149,7 @@ impl Default for Settings {
             output_lang: "auto".into(),
             hotkey: DEFAULT_HOTKEY.into(),
             reply_hotkey: DEFAULT_REPLY_HOTKEY.into(),
+            reply_hotkey_v2: true,
             mic: None,
             hook_dir: None,
             models_dir: None,
@@ -237,6 +246,18 @@ impl Settings {
         template_rules(&self.templates)
     }
 
+    /// One-time move off the old Alt+Shift+R default. True when changed (save it).
+    pub fn migrate_reply_hotkey(&mut self) -> bool {
+        if self.reply_hotkey_v2 {
+            return false;
+        }
+        self.reply_hotkey_v2 = true;
+        if self.reply_hotkey == OLD_REPLY_HOTKEY && self.hotkey != DEFAULT_REPLY_HOTKEY {
+            self.reply_hotkey = DEFAULT_REPLY_HOTKEY.into();
+        }
+        true
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !OUTPUT_LANGS.contains(&self.output_lang.as_str()) {
             return Err(format!("invalid output_lang {:?} (auto, zh, en)", self.output_lang));
@@ -323,18 +344,41 @@ mod tests {
 
     #[test]
     fn reply_hotkey_defaults_roundtrips_and_is_validated() {
-        assert_eq!(Settings::default().reply_hotkey, "Alt+Shift+R");
+        assert_eq!(Settings::default().reply_hotkey, "Ctrl+Alt+R");
         // Settings files from before the reply assistant get the default.
         let s: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Shift+Space","onboarded":true}"#).unwrap();
         assert_eq!(s.reply_hotkey, DEFAULT_REPLY_HOTKEY);
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         let mut s = Settings::default();
-        s.reply_hotkey = "Ctrl+Alt+R".into();
+        s.reply_hotkey = "Ctrl+Alt+Q".into();
         s.save_to(&p).unwrap();
-        assert_eq!(Settings::load_from(&p).reply_hotkey, "Ctrl+Alt+R");
+        assert_eq!(Settings::load_from(&p).reply_hotkey, "Ctrl+Alt+Q");
         s.reply_hotkey = " ".into();
         assert_eq!(s.validate().unwrap_err(), "reply_hotkey_empty");
+    }
+
+    #[test]
+    fn the_old_alt_shift_r_default_is_migrated_once() {
+        // Written by the first build of the reply assistant (no migration flag).
+        let mut s: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Shift+Space","reply_hotkey":"Alt+Shift+R"}"#).unwrap();
+        assert!(s.migrate_reply_hotkey(), "changed: must be saved");
+        assert_eq!(s.reply_hotkey, "Ctrl+Alt+R");
+        assert!(!s.migrate_reply_hotkey(), "only once");
+        // After the migration a deliberate Alt+Shift+R stays.
+        s.reply_hotkey = "Alt+Shift+R".into();
+        assert!(!s.migrate_reply_hotkey());
+        assert_eq!(s.reply_hotkey, "Alt+Shift+R");
+        // Other values only get the flag.
+        let mut o: Settings = serde_json::from_str(r#"{"reply_hotkey":"Ctrl+Alt+Q"}"#).unwrap();
+        assert!(o.migrate_reply_hotkey());
+        assert_eq!(o.reply_hotkey, "Ctrl+Alt+Q");
+        // Never onto the dictation hotkey.
+        let mut d: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+R","reply_hotkey":"Alt+Shift+R"}"#).unwrap();
+        d.migrate_reply_hotkey();
+        assert_eq!(d.reply_hotkey, "Alt+Shift+R");
+        // A fresh install needs nothing.
+        assert!(!Settings::default().migrate_reply_hotkey());
     }
 
     #[test]

@@ -1125,6 +1125,19 @@ pub fn setup<R: Runtime>(
     let handle = app.handle().clone();
     // Commands can already have run before setup; attach the UI handle now.
     let _ = ui_slot.set(handle.clone());
+    {
+        // One-time move off the first build's Alt+Shift+R default (best effort:
+        // an unsaved migration runs again next start).
+        let st = app.state::<AppState>();
+        let mut s = st.snapshot();
+        if s.migrate_reply_hotkey() {
+            match s.save_to(&st.settings_path) {
+                Ok(()) => crate::logging::info(&format!("settings: reply hotkey migration done ({})", s.reply_hotkey)),
+                Err(e) => crate::logging::warn(&format!("settings: reply hotkey migration not saved: {e}")),
+            }
+            *st.settings.write().unwrap_or_else(|e| e.into_inner()) = s;
+        }
+    }
     let snapshot = app.state::<AppState>().snapshot();
     let argv: Vec<String> = std::env::args().collect();
     let hidden = start_hidden(&argv);
@@ -1340,8 +1353,8 @@ mod ui_text {
         assert!(settings.contains("draft.reply_hotkey"));
         use crate::overlay::reply_no_message;
         use vprompt_core::prompt::lang::Lang;
-        assert_eq!(reply_no_message(Lang::Zh, "Alt+Shift+R"), "先选中对方的消息再按 Alt+Shift+R");
-        assert_eq!(reply_no_message(Lang::En, "Alt+Shift+R"), "Select the message first, then press Alt+Shift+R");
+        assert_eq!(reply_no_message(Lang::Zh, "Ctrl+Alt+R"), "先选中对方的消息再按 Ctrl+Alt+R");
+        assert_eq!(reply_no_message(Lang::En, "Ctrl+Alt+R"), "Select the message first, then press Ctrl+Alt+R");
     }
 
     /// Onboarding must not claim the hotkey is unavailable just because it is

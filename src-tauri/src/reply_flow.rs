@@ -855,7 +855,7 @@ mod tests {
         press(&r).await;
         wait_until("notice", 5, || r.c.reply_stage() == Stage::Notice).await;
         let n = last_reply(&r, "notice").unwrap();
-        assert_eq!(n["message"], "先选中对方的消息再按 Alt+Shift+R");
+        assert_eq!(n["message"], "先选中对方的消息再按 Ctrl+Alt+R");
         assert_eq!(r.backend.calls.load(Ordering::SeqCst), 0, "no model call");
         assert_eq!(r.c.last_reply_line(), "reply_assist: source=none msgs=0 risk=na choices=0 ms=0");
         // Esc closes it and gives focus back.

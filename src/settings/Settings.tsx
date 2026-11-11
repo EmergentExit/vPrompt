@@ -184,7 +184,7 @@ export default function Settings() {
         <label>{t.replyHotkey}</label>
         <div className="row">
           <HotkeyField value={draft.reply_hotkey} onChange={(v) => set("reply_hotkey", v)} t={t} />
-          <button type="button" onClick={() => set("reply_hotkey", "Alt+Shift+R")}>
+          <button type="button" onClick={() => set("reply_hotkey", "Ctrl+Alt+R")}>
             {t.restoreDefault}
           </button>
         </div>

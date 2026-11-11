@@ -42,6 +42,8 @@ export interface Settings {
   output_lang: "auto" | "zh" | "en";
   hotkey: string;
   reply_hotkey: string;
+  /** Old Alt+Shift+R default migrated (kept as is when saving). */
+  reply_hotkey_v2: boolean;
   mic: string | null;
   hook_dir: string | null;
   models_dir: string | null;

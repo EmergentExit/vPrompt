@@ -384,7 +384,7 @@ mod tests {
     }
     #[test]
     fn default_reply_hotkey_is_valid_and_differs() {
-        assert_eq!(normalize(crate::settings::DEFAULT_REPLY_HOTKEY).unwrap(), "Alt+Shift+R");
+        assert_eq!(normalize(crate::settings::DEFAULT_REPLY_HOTKEY).unwrap(), "Ctrl+Alt+R");
         assert_ne!(crate::settings::DEFAULT_REPLY_HOTKEY, crate::settings::DEFAULT_HOTKEY);
     }
 
