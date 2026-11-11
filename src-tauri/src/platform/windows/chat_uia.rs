@@ -55,51 +55,55 @@ fn cache_request(auto: &IUIAutomation) -> Option<IUIAutomationCacheRequest> {
     }
 }
 
-/// Flattens a cached subtree into tree (pre)order with depths.
-fn flatten(el: &IUIAutomationElement, depth: usize, out: &mut Vec<UiaNode>) {
-    if out.len() >= MAX_NODES {
-        return;
-    }
-    unsafe {
-        let rect = el.CachedBoundingRectangle().unwrap_or_default();
-        let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
-        out.push(UiaNode {
-            depth,
-            name: el.CachedName().map(|s| s.to_string()).unwrap_or_default(),
-            ctype: if ctype == UIA_TextControlTypeId.0 { "Text".into() } else { ctype.to_string() },
-            class: el.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
-            aid: el.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
-            left: rect.left,
-            right: rect.right,
-        });
-        let Ok(kids) = el.GetCachedChildren() else { return };
-        for i in 0..kids.Length().unwrap_or(0) {
-            if let Ok(k) = kids.GetElement(i) {
-                flatten(&k, depth + 1, out);
+/// A cached UIA subtree (the real elements, or a fake in tests).
+trait Tree: Sized {
+    fn node(&self, depth: usize) -> UiaNode;
+    fn children(&self) -> Vec<Self>;
+}
+
+impl Tree for IUIAutomationElement {
+    fn node(&self, depth: usize) -> UiaNode {
+        unsafe {
+            let rect = self.CachedBoundingRectangle().unwrap_or_default();
+            let ctype = self.CachedControlType().map(|c| c.0).unwrap_or(0);
+            UiaNode {
+                depth,
+                name: self.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+                ctype: if ctype == UIA_TextControlTypeId.0 { "Text".into() } else { ctype.to_string() },
+                class: self.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
+                aid: self.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
+                left: rect.left,
+                right: rect.right,
             }
+        }
+    }
+    fn children(&self) -> Vec<Self> {
+        unsafe {
+            let Ok(kids) = self.GetCachedChildren() else { return Vec::new() };
+            (0..kids.Length().unwrap_or(0)).filter_map(|i| kids.GetElement(i).ok()).collect()
         }
     }
 }
 
-/// The raw subtree of the message list (or of the whole window when the list id is absent).
-fn collect(hwnd: HWND) -> Option<Vec<UiaNode>> {
-    unsafe {
-        let auto: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let cache = cache_request(&auto)?;
-        let root = auto.ElementFromHandle(hwnd).ok()?;
-        let by_id = auto.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(LIST_ID))).ok()?;
-        let top = match root.FindFirstBuildCache(TreeScope_Descendants, &by_id, &cache) {
-            Ok(list) => list,
-            Err(_) => root.BuildUpdatedCache(&cache).ok()?,
-        };
-        let mut nodes = Vec::new();
-        flatten(&top, 0, &mut nodes);
-        Some(nodes)
+/// Flattens a subtree into tree (pre)order with depths. False when it hit
+/// `max` nodes: the walk is oldest-first, so the cut-off part holds the newest
+/// messages and the result must not be used.
+fn flatten<T: Tree>(el: &T, depth: usize, out: &mut Vec<UiaNode>, max: usize) -> bool {
+    if out.len() >= max {
+        return false;
     }
+    out.push(el.node(depth));
+    el.children().iter().all(|k| flatten(k, depth + 1, out, max))
 }
 
-fn read(hwnd: HWND) -> Option<ChatSnapshot> {
-    let nodes = collect(hwnd)?;
+/// The snapshot of the message list. None when the list was not found (no
+/// whole-window guess), the walk was cut off, or no message was recognized.
+fn snapshot_of<T: Tree>(list: Option<T>, max_nodes: usize) -> Option<ChatSnapshot> {
+    let list = list?;
+    let mut nodes = Vec::new();
+    if !flatten(&list, 0, &mut nodes, max_nodes) {
+        return None; // the newest messages were cut off
+    }
     let mut snap = snapshot_from_tree(&nodes);
     if snap.items.is_empty() {
         return None;
@@ -107,6 +111,21 @@ fn read(hwnd: HWND) -> Option<ChatSnapshot> {
     let start = snap.items.len().saturating_sub(MAX_ITEMS);
     snap.items.drain(..start);
     Some(snap)
+}
+
+/// The message list (`chat-pane-list`) with its raw-view subtree cached in one call.
+fn find_list(hwnd: HWND) -> Option<IUIAutomationElement> {
+    unsafe {
+        let auto: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let cache = cache_request(&auto)?;
+        let root = auto.ElementFromHandle(hwnd).ok()?;
+        let by_id = auto.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(LIST_ID))).ok()?;
+        root.FindFirstBuildCache(TreeScope_Descendants, &by_id, &cache).ok()
+    }
+}
+
+fn read(hwnd: HWND) -> Option<ChatSnapshot> {
+    snapshot_of(find_list(hwnd), MAX_NODES)
 }
 
 impl ChatReader for UiaChatReader {
@@ -128,6 +147,59 @@ impl ChatReader for UiaChatReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In-memory tree for the walk tests.
+    struct Fake(UiaNode, Vec<Fake>);
+    impl Tree for Fake {
+        fn node(&self, depth: usize) -> UiaNode {
+            UiaNode { depth, ..self.0.clone() }
+        }
+        fn children(&self) -> Vec<Self> {
+            self.1.iter().map(|k| Fake(k.0.clone(), k.1.iter().map(clone_fake).collect())).collect()
+        }
+    }
+    fn clone_fake(f: &Fake) -> Fake {
+        Fake(f.0.clone(), f.1.iter().map(clone_fake).collect())
+    }
+    fn el(ctype: &str, name: &str, class: &str, aid: &str, kids: Vec<Fake>) -> Fake {
+        let n = UiaNode { name: name.into(), ctype: ctype.into(), class: class.into(), aid: aid.into(), ..Default::default() };
+        Fake(n, kids)
+    }
+    fn message(id: &str, text: &str) -> Fake {
+        el(
+            "Group",
+            &format!("已发送 {text} 今天 11:47."),
+            "fui-ChatMyMessage__body x",
+            &format!("message-body-{id}"),
+            vec![el("Group", text, "", &format!("content-{id}"), vec![el("Text", text, "", "", vec![])])],
+        )
+    }
+
+    /// A message list: an old message, `filler` non-message nodes, the newest message.
+    fn list(filler: usize) -> Fake {
+        let mut kids = vec![message("1", "oldest")];
+        kids.extend((0..filler).map(|_| el("Group", "", "", "", vec![])));
+        kids.push(message("7", "newest"));
+        el("Group", "", "fui-Chat", "chat-pane-list", kids)
+    }
+
+    #[test]
+    fn the_message_list_is_read_when_complete() {
+        let s = snapshot_of(Some(list(5)), 100).expect("snapshot");
+        let texts: Vec<&str> = s.items.iter().map(|i| i.texts[0].as_str()).collect();
+        assert_eq!(texts, vec!["oldest", "newest"]);
+    }
+
+    #[test]
+    fn a_cut_off_walk_is_not_used() {
+        // The newest message lies past the node budget: no stale snapshot.
+        assert!(snapshot_of(Some(list(50)), 20).is_none());
+    }
+
+    #[test]
+    fn no_message_list_means_no_snapshot() {
+        assert!(snapshot_of(None::<Fake>, MAX_NODES).is_none());
+    }
 
     /// Live check against a running, signed-in Teams: finds the Teams main
     /// window (no input is sent to it), prints the message-list node count, the
@@ -165,7 +237,9 @@ mod tests {
         println!("teams window title: {title}");
         let _com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let t = std::time::Instant::now();
-        let nodes = collect(HWND(h as *mut _)).unwrap_or_default();
+        let mut nodes = Vec::new();
+        let complete = find_list(HWND(h as *mut _)).map(|l| flatten(&l, 0, &mut nodes, MAX_NODES));
+        println!("list found and complete: {complete:?}");
         println!(
             "collected {} nodes in {} ms (root aid {:?})",
             nodes.len(),

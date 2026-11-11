@@ -171,7 +171,8 @@ fn split_item(it: &RawItem) -> Option<Split> {
     let mut texts: Vec<String> = Vec::new();
     for t in &it.texts {
         let t = t.trim();
-        if t.is_empty() || texts.iter().any(|k| k == t) {
+        // Repeated lines are real content: only empty ones are dropped.
+        if t.is_empty() {
             continue;
         }
         texts.push(t.to_string());
@@ -247,12 +248,19 @@ pub fn parse_snapshot(snap: &ChatSnapshot) -> (Vec<Message>, OwnBy) {
             OwnBy::Marker => match markers[i] {
                 Some(Marker::Own) => true,
                 Some(Marker::Other) => false,
-                None => continue, // unknown side
+                None => {
+                    // Unknown side: a gap, the next message starts a new run.
+                    last_other_author = None;
+                    continue;
+                }
             },
             OwnBy::Alignment => aligned[i],
             OwnBy::None => false,
         };
+        // Teams names the sender once per run of consecutive messages, so an
+        // author is only inherited within a run of other-side messages.
         let author = if own {
+            last_other_author = None;
             None
         } else if by == OwnBy::None {
             author
@@ -320,7 +328,8 @@ pub fn snapshot_from_tree(nodes: &[UiaNode]) -> ChatSnapshot {
         let mut out: Vec<String> = Vec::new();
         for n in sub.iter().filter(|n| n.ctype == "Text") {
             let t = n.name.trim();
-            if !t.is_empty() && !out.iter().any(|o| o == t) {
+            // Repeated lines are real content: no dedup.
+            if !t.is_empty() {
                 out.push(t.to_string());
             }
         }
@@ -344,24 +353,24 @@ pub fn snapshot_from_tree(nodes: &[UiaNode]) -> ChatSnapshot {
             continue;
         };
         let body = subtree(i);
-        // Text: the `content-<id>` child, else the body's text elements.
-        let mut texts = body
-            .iter()
-            .position(|c| c.aid.starts_with("content-"))
-            .map(|k| {
-                let ci = i + 1 + k;
-                let t = texts_in(subtree(ci));
-                if t.is_empty() { first_text(ci).into_iter().collect() } else { t }
-            })
-            .unwrap_or_default();
+        // Text: only this message's own `content-<id>` (a quoted reply inside the
+        // body carries an earlier message's id). Without it the body's texts could
+        // be a quote, reactions or a link preview: the message is left out.
+        let id = n.aid.strip_prefix("message-body-").unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let content_id = format!("content-{id}");
+        let Some(k) = body.iter().position(|c| c.aid == content_id) else { continue };
+        let ci = i + 1 + k;
+        let mut texts = texts_in(subtree(ci));
         if texts.is_empty() {
-            texts = texts_in(body);
+            texts = first_text(ci).into_iter().collect();
         }
         if texts.is_empty() {
             continue;
         }
         // Author: `author-<id>` for this message's id, else the nearest `__author` part before it.
-        let id = n.aid.strip_prefix("message-body-").unwrap_or("");
         let author = (!id.is_empty())
             .then(|| nodes.iter().position(|a| a.aid == format!("author-{id}")))
             .flatten()
@@ -444,14 +453,14 @@ mod tests {
     }
 
     #[test]
-    fn noise_duplicates_and_empty_items_are_dropped() {
+    fn noise_and_empty_items_are_dropped_but_repeated_lines_are_kept() {
         let s = snap(vec![
-            item(&["Bob", "下午 3:05", "已编辑", "Can you join the 3pm call?", "Can you join the 3pm call?", " "], "", 0, 600),
+            item(&["Bob", "下午 3:05", "已编辑", "好的", "好的", " "], "", 0, 600),
             item(&[" ", ""], "", 0, 600),
         ]);
         let (m, _) = parse_snapshot(&s);
         assert_eq!(m.len(), 1, "{m:?}");
-        assert_eq!(m[0].text, "Can you join the 3pm call?");
+        assert_eq!(m[0].text, "好的\n好的", "repeated lines are real content");
         assert_eq!(m[0].time.as_deref(), Some("下午 3:05"));
     }
 
@@ -533,8 +542,8 @@ mod tests {
         let (m, by) = parse_snapshot(&s);
         assert_eq!(by, OwnBy::Alignment);
         assert_eq!(m.iter().map(|x| x.own).collect::<Vec<_>>(), vec![false, true, false]);
-        // The other side's continuation keeps the author seen before the own message.
-        assert_eq!(m[2].author.as_deref(), Some("Alice"));
+        // An own message ends the run: the next other-side message gets no inherited author.
+        assert_eq!(m[2].author, None);
     }
 
     #[test]
@@ -704,5 +713,75 @@ mod tests {
         assert!(snap.items.is_empty(), "{snap:#?}");
         let (_, by) = parse_snapshot(&snap);
         assert!(!trusted(by));
+    }
+
+    /// Inserts `extra` (dump lines, indent relative to the line matching `at`) before / after that line.
+    fn insert_at(dump: &str, at: &str, before: bool, extra: &[(usize, &str)]) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for l in dump.lines() {
+            let mut add = |out: &mut Vec<String>| {
+                let ind = l.len() - l.trim_start_matches(' ').len();
+                for (rel, rest) in extra {
+                    out.push(format!("{}{rest}", " ".repeat(ind + 2 * rel)));
+                }
+            };
+            if l.contains(at) && before {
+                add(&mut out);
+            }
+            out.push(l.to_string());
+            if l.contains(at) && !before {
+                add(&mut out);
+            }
+        }
+        out.join("\n")
+    }
+
+    #[test]
+    fn a_body_without_its_own_content_element_is_dropped() {
+        // Without `content-<id>` the body's texts may be a quote, reactions or a link
+        // preview: the message is unknown and left out.
+        let dump = TEAMS_SELF_CHAT.replace("aid=content-1794368786517", "aid=");
+        let snap = snapshot_from_tree(&tree(&dump));
+        assert!(snap.items.is_empty(), "{snap:#?}");
+    }
+
+    #[test]
+    fn the_content_element_is_matched_by_the_message_id() {
+        // A quoted reply inside the body carries an earlier message's `content-<id>`.
+        let dump = insert_at(
+            TEAMS_SELF_CHAT,
+            "aid=content-1794368786517",
+            true,
+            &[
+                (0, "\t[Group]\tcls=quote\taid="),
+                (1, "old quoted\t[Group]\tcls=\taid=content-1111"),
+                (2, "old quoted text\t[Text]\tcls=\taid="),
+            ],
+        );
+        let snap = snapshot_from_tree(&tree(&dump));
+        assert_eq!(snap.items[0].texts, vec!["vPrompttest1".to_string()]);
+    }
+
+    #[test]
+    fn repeated_lines_in_one_message_are_kept() {
+        let dump = insert_at(TEAMS_SELF_CHAT, "vPrompttest1\t[Text]", false, &[(0, "vPrompttest1\t[Text]\tcls=\taid=")]);
+        let snap = snapshot_from_tree(&tree(&dump));
+        assert_eq!(snap.items[0].texts, vec!["vPrompttest1".to_string(), "vPrompttest1".to_string()]);
+    }
+
+    #[test]
+    fn the_author_is_inherited_only_within_a_run_of_other_side_messages() {
+        let s = snap(vec![
+            item(&["王经理", "10:30", "a"], "fui-ChatMessage", 0, 600),
+            item(&["10:31", "b"], "fui-ChatMessage", 0, 600),
+            item(&["10:32", "mine"], "fui-ChatMyMessage", 0, 600),
+            item(&["10:33", "c"], "fui-ChatMessage", 0, 600),
+            item(&["李总", "10:34", "d"], "fui-ChatMessage", 0, 600),
+            item(&["10:35", "unknown side"], "other-class", 0, 600),
+            item(&["10:36", "e"], "fui-ChatMessage", 0, 600),
+        ]);
+        let (m, _) = parse_snapshot(&s);
+        let authors: Vec<Option<&str>> = m.iter().map(|x| x.author.as_deref()).collect();
+        assert_eq!(authors, vec![Some("王经理"), Some("王经理"), None, None, Some("李总"), None]);
     }
 }
