@@ -287,6 +287,113 @@ pub fn target_block(msgs: &[Message]) -> Option<Conversation> {
     Some(Conversation { target, context })
 }
 
+/// One element of a UIA subtree in tree (pre)order, as the platform reader
+/// collected it. Read locally; never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UiaNode {
+    /// Depth below the walked root.
+    pub depth: usize,
+    pub name: String,
+    /// Control type, e.g. "Text", "Group", "Edit".
+    pub ctype: String,
+    /// UIA ClassName (WebView2: the HTML class attribute).
+    pub class: String,
+    /// UIA AutomationId (WebView2: the HTML id).
+    pub aid: String,
+    pub left: i32,
+    pub right: i32,
+}
+
+/// Messages of a new-Teams chat (WebView2, Fluent v9 chat), verified on the
+/// real app: each message is a `fui-ChatMyMessage__body` (own) or
+/// `fui-ChatMessage__body` (other side, assumed symmetric) element. Its text is
+/// in the `content-<id>` child, the author in the sibling `author-<id>` element
+/// (`message-body-<id>` gives the id), the time at the end of the body's name.
+pub fn snapshot_from_tree(nodes: &[UiaNode]) -> ChatSnapshot {
+    let subtree = |i: usize| -> &[UiaNode] {
+        let d = nodes[i].depth;
+        let end = nodes[i + 1..].iter().position(|n| n.depth <= d).map(|k| i + 1 + k).unwrap_or(nodes.len());
+        &nodes[i + 1..end]
+    };
+    let has = |class: &str, token: &str| class.split_whitespace().any(|t| t == token);
+    let texts_in = |sub: &[UiaNode]| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for n in sub.iter().filter(|n| n.ctype == "Text") {
+            let t = n.name.trim();
+            if !t.is_empty() && !out.iter().any(|o| o == t) {
+                out.push(t.to_string());
+            }
+        }
+        out
+    };
+    let first_text = |i: usize| -> Option<String> {
+        let own = nodes[i].name.trim();
+        if !own.is_empty() {
+            return Some(own.to_string());
+        }
+        texts_in(subtree(i)).into_iter().next()
+    };
+    let mut items = Vec::new();
+    let mut prev_body = 0usize;
+    for (i, n) in nodes.iter().enumerate() {
+        let class = if has(&n.class, "fui-ChatMyMessage__body") {
+            "fui-ChatMyMessage"
+        } else if has(&n.class, "fui-ChatMessage__body") {
+            "fui-ChatMessage"
+        } else {
+            continue;
+        };
+        let body = subtree(i);
+        // Text: the `content-<id>` child, else the body's text elements.
+        let mut texts = body
+            .iter()
+            .position(|c| c.aid.starts_with("content-"))
+            .map(|k| {
+                let ci = i + 1 + k;
+                let t = texts_in(subtree(ci));
+                if t.is_empty() { first_text(ci).into_iter().collect() } else { t }
+            })
+            .unwrap_or_default();
+        if texts.is_empty() {
+            texts = texts_in(body);
+        }
+        if texts.is_empty() {
+            continue;
+        }
+        // Author: `author-<id>` for this message's id, else the nearest `__author` part before it.
+        let id = n.aid.strip_prefix("message-body-").unwrap_or("");
+        let author = (!id.is_empty())
+            .then(|| nodes.iter().position(|a| a.aid == format!("author-{id}")))
+            .flatten()
+            .or_else(|| {
+                (prev_body..i).rev().find(|&k| nodes[k].class.split_whitespace().any(|t| t.ends_with("__author")))
+            })
+            .and_then(first_text);
+        let time = CLOCK_IN_NAME.find_iter(&n.name).last().map(|m| m.as_str().trim().to_string());
+        items.push(RawItem {
+            name: String::new(),
+            texts,
+            class: class.to_string(),
+            left: n.left,
+            right: n.right,
+            author,
+            time,
+        });
+        prev_body = i;
+    }
+    let list_left = items.iter().map(|r| r.left).min().unwrap_or(0);
+    let list_right = items.iter().map(|r| r.right).max().unwrap_or(0);
+    ChatSnapshot { items, list_left, list_right }
+}
+
+/// A timestamp inside a message body's accessible name ("已发送 … 今天 11:46.").
+static CLOCK_IN_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:(?:今天|昨天|前天|Today|Yesterday|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?)\s*)?\d{1,2}:\d{2}(?:\s?[AaPp][Mm])?",
+    )
+    .expect("valid clock regex")
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +606,103 @@ mod tests {
         assert!(c.context.is_empty());
         assert_eq!(c.target_author(), None);
         assert!(Conversation::from_selection(" \n ").is_none());
+    }
+
+    // ---- real new-Teams UIA tree (raw view dump of a self-chat, sanitized) ----
+
+    const TEAMS_SELF_CHAT: &str = include_str!("fixtures/teams_self_chat.txt");
+
+    /// Parses the dump format `<2 spaces per level><name>\t[<Type>]\tcls=<class>\taid=<id>`.
+    fn tree(dump: &str) -> Vec<UiaNode> {
+        let lines: Vec<&str> = dump.lines().filter(|l| l.contains('\t')).collect();
+        let indent = |l: &str| l.len() - l.trim_start_matches(' ').len();
+        let base = lines.iter().map(|l| indent(l)).min().unwrap_or(0);
+        lines
+            .iter()
+            .map(|l| {
+                let depth = (indent(l) - base) / 2;
+                let parts: Vec<&str> = l.trim_start_matches(' ').split('\t').collect();
+                UiaNode {
+                    depth,
+                    name: parts[0].to_string(),
+                    ctype: parts[1].trim_matches(['[', ']']).to_string(),
+                    class: parts[2].trim_start_matches("cls=").to_string(),
+                    aid: parts.get(3).map(|a| a.trim_start_matches("aid=")).unwrap_or("").to_string(),
+                    left: 0,
+                    right: 0,
+                }
+            })
+            .collect()
+    }
+
+    /// The fixture with one more message from the other side after the own one.
+    fn with_other_message() -> String {
+        let lines: Vec<&str> = TEAMS_SELF_CHAT.lines().collect();
+        let start = lines.iter().position(|l| l.contains("vPrompttest1 x Me Person\t[Text]")).unwrap();
+        let end = lines.iter().position(|l| l.contains("fui-ChatMyMessage__statusIcon")).unwrap();
+        let block: Vec<String> = lines[start..=end]
+            .iter()
+            .map(|l| {
+                l.replace("1794368786517", "1794368790000")
+                    .replace("vPrompttest1", "这个需求周五前能上线吗？")
+                    .replace("Me Person", "王经理")
+                    .replace("fui-ChatMyMessage__", "fui-ChatMessage__")
+                    .replace("今天 11:46", "今天 11:50")
+                    .replace("已发送 ", "")
+            })
+            .collect();
+        let mut out: Vec<String> = lines[..=end].iter().map(|s| s.to_string()).collect();
+        out.extend(block);
+        out.extend(lines[end + 1..].iter().map(|s| s.to_string()));
+        out.join("\n")
+    }
+
+    #[test]
+    fn real_teams_tree_own_message_is_own_with_text_author_and_time() {
+        let snap = snapshot_from_tree(&tree(TEAMS_SELF_CHAT));
+        assert_eq!(snap.items.len(), 1, "one sent message; the compose box draft is not a message: {snap:#?}");
+        let it = &snap.items[0];
+        assert_eq!(it.texts, vec!["vPrompttest1".to_string()]);
+        assert_eq!(it.author.as_deref(), Some("Me Person"));
+        assert_eq!(it.time.as_deref(), Some("今天 11:46"));
+        let (m, by) = parse_snapshot(&snap);
+        assert_eq!(by, OwnBy::Marker);
+        assert!(m[0].own);
+        assert_eq!(m[0].text, "vPrompttest1");
+        // Only own messages: nothing to answer, the flow falls back to the selection.
+        assert!(target_block(&m).is_none());
+        assert!(!format!("{snap:?}").contains("vPrompttest2"), "draft text never read as a message");
+    }
+
+    #[test]
+    fn real_teams_tree_other_side_block_is_the_target() {
+        let snap = snapshot_from_tree(&tree(&with_other_message()));
+        let (m, by) = parse_snapshot(&snap);
+        assert!(trusted(by));
+        assert_eq!(m.iter().map(|x| x.own).collect::<Vec<_>>(), vec![true, false]);
+        let c = target_block(&m).unwrap();
+        assert_eq!(c.target_text(), "这个需求周五前能上线吗？");
+        assert_eq!(c.target_author(), Some("王经理"));
+        assert_eq!(c.target_time(), Some("今天 11:50"));
+        assert_eq!(c.context.len(), 1);
+        assert!(c.context[0].own);
+    }
+
+    #[test]
+    fn real_teams_tree_with_only_other_markers() {
+        let dump = TEAMS_SELF_CHAT.replace("fui-ChatMyMessage__", "fui-ChatMessage__");
+        let (m, _) = parse_snapshot(&snapshot_from_tree(&tree(&dump)));
+        let c = target_block(&m).unwrap();
+        assert_eq!(c.target_text(), "vPrompttest1");
+        assert_eq!(c.target_author(), Some("Me Person"));
+    }
+
+    #[test]
+    fn real_teams_tree_without_chat_markers_yields_nothing() {
+        let dump = TEAMS_SELF_CHAT.replace("fui-ChatMyMessage__", "fui-SomethingElse__");
+        let snap = snapshot_from_tree(&tree(&dump));
+        assert!(snap.items.is_empty(), "{snap:#?}");
+        let (_, by) = parse_snapshot(&snap);
+        assert!(!trusted(by));
     }
 }
