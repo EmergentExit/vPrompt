@@ -100,7 +100,10 @@ export default function Overlay() {
   });
   useEvent("listening", ({ level }) => setLevel(Math.max(0, Math.min(1, level))));
   useEvent("reply", (ev) => {
-    if (ev.kind === "reading") void loadSettings();
+    if (ev.kind === "reading") {
+      setNote("");
+      void loadSettings();
+    }
     dispatchReply(ev);
   });
   useEvent("session", setSession);
@@ -415,7 +418,7 @@ export default function Overlay() {
   };
 
   if (replyActive) {
-    return <ReplyOverlay lang={lang} hotkey={hotkey} state={reply} dispatch={dispatchReply} />;
+    return <ReplyOverlay lang={lang} hotkey={hotkey} note={note} state={reply} dispatch={dispatchReply} />;
   }
 
   const hints = suspect ? t.hintsSuspect : single ? t.hintsSingle : tplId === "agent" ? t.hints : t.hintsTemplate;

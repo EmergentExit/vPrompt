@@ -73,12 +73,15 @@ const SLOTS = [0, 1, 2, 3];
 export default function ReplyOverlay({
   lang,
   hotkey,
+  note,
   state: s,
   dispatch,
 }: {
   lang: Lang;
   /** The dictation hotkey (hold it to speak an instruction in the edit box). */
   hotkey: string;
+  /** Local models starting (or failed): shown while analysing. */
+  note: string;
   state: ReplyUi;
   dispatch: (a: ReplyAction) => void;
 }) {
@@ -191,7 +194,7 @@ export default function ReplyOverlay({
     s.stage === "reading"
       ? t.replyReading
       : s.stage === "analyzing"
-        ? t.replyAnalyzing
+        ? note || t.replyAnalyzing
         : s.stage === "rewriting"
           ? t.replyRewriting
           : s.stage === "listening"
