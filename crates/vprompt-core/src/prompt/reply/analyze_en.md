@@ -19,7 +19,7 @@ Output one JSON object:
   4. push back politely, or offer an alternative.
   Each reply has:
   - text: the reply, ready to send. Conversational and short (one to three sentences), like a message between colleagues; no sign-off, no stock phrases such as "Thank you for reaching out regarding...".
-  - reason: why pick it, a few words (at most 6 words).
+  - reason: why pick it (what it gains the user), a few words (at most 6 words); not just the stance name, and no two replies share a reason.
   - analysis: the likely effect or trade-off of sending it, one or two sentences.
 
 Rules:
