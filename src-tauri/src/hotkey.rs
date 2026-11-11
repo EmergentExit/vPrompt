@@ -24,14 +24,21 @@ pub enum HotkeyMsg {
 
 /// What a shortcut event means: the reply hotkey (press only), else the
 /// dictation hotkey (press and release).
-pub fn route(shortcut: &Shortcut, state: ShortcutState, reply: Option<&str>) -> Option<HotkeyMsg> {
-    let is_reply = reply.and_then(|r| parse(r).ok()).is_some_and(|r| &r == shortcut);
+/// `reply_id` is the registered reply shortcut's id (0: none); read lock-free
+/// on the main thread, where registration also runs.
+pub fn route(shortcut: &Shortcut, state: ShortcutState, reply_id: u32) -> Option<HotkeyMsg> {
+    let is_reply = reply_id != 0 && shortcut.id() == reply_id;
     match (is_reply, state) {
         (true, ShortcutState::Pressed) => Some(HotkeyMsg::Reply),
         (true, ShortcutState::Released) => None,
         (false, ShortcutState::Pressed) => Some(HotkeyMsg::Press),
         (false, ShortcutState::Released) => Some(HotkeyMsg::Release),
     }
+}
+
+/// Id of a hotkey string for `route` (0 when absent or invalid).
+pub fn shortcut_id(hotkey: Option<&str>) -> u32 {
+    hotkey.and_then(|h| parse(h).ok()).map(|s| s.id()).unwrap_or(0)
 }
 
 /// Level meter / auto-stop tick period while listening.
@@ -42,8 +49,8 @@ pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, shortcut, event| {
             if let Some(st) = app.try_state::<AppState>() {
-                let reply = st.reply_hotkey.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Some(msg) = route(shortcut, event.state, reply.as_deref()) {
+                let reply = st.reply_shortcut_id.load(std::sync::atomic::Ordering::SeqCst);
+                if let Some(msg) = route(shortcut, event.state, reply) {
                     let _ = st.hotkey_tx.send(msg);
                 }
             }
@@ -199,16 +206,26 @@ pub fn apply(
     Ok(new.to_string())
 }
 
+/// Outcome of `apply_pair`: the active dictation hotkey, and the reply hotkey
+/// or why it could not be registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairResult {
+    pub hotkey: String,
+    pub reply: Result<String, String>,
+}
+
 /// `apply` for the dictation and the reply hotkey together (`[dictation, reply]`).
 /// Both old registrations are released before the new ones are made, so the two
-/// can be swapped. On any failure the previous pair is registered again and
-/// nothing is saved; reply-hotkey errors carry a `reply_` prefix.
+/// can be swapped. A dictation registration failure or a save failure restores
+/// the previous pair and saves nothing. A reply hotkey that cannot be registered
+/// does not block the save: it is returned in `PairResult::reply` (`reply_` prefix).
+/// Invalid or identical hotkeys are input errors and change nothing.
 pub fn apply_pair(
     reg: &dyn Registrar,
     active: [Option<&str>; 2],
     new: [&str; 2],
     save: impl FnOnce() -> Result<(), String>,
-) -> Result<[String; 2], String> {
+) -> Result<PairResult, String> {
     parse(new[0])?;
     parse(new[1]).map_err(|e| format!("reply_{e}"))?;
     if parse(new[0]) == parse(new[1]) {
@@ -223,24 +240,29 @@ pub fn apply_pair(
             let _ = reg.register(a);
         }
     };
+    let mut reply: Result<String, String> = Ok(new[1].to_string());
+    let mut made: Vec<&str> = Vec::new();
     if changed {
         for a in active.iter().flatten() {
             reg.unregister(a);
         }
-        for (i, n) in new.iter().enumerate() {
-            if let Err(e) = reg.register(n) {
-                restore(&new[..i]);
-                return Err(if i == 1 { format!("reply_{e}") } else { e });
-            }
+        if let Err(e) = reg.register(new[0]) {
+            restore(&[]);
+            return Err(e);
+        }
+        made.push(new[0]);
+        match reg.register(new[1]) {
+            Ok(()) => made.push(new[1]),
+            Err(e) => reply = Err(format!("reply_{e}")),
         }
     }
     if let Err(e) = save() {
         if changed {
-            restore(&new);
+            restore(&made);
         }
         return Err(e);
     }
-    Ok([new[0].to_string(), new[1].to_string()])
+    Ok(PairResult { hotkey: new[0].to_string(), reply })
 }
 
 /// User-facing reason for a hotkey that could not be registered.
@@ -352,13 +374,13 @@ mod tests {
     fn reply_shortcut_press_is_routed_and_its_release_ignored() {
         let reply = parse("Alt+Shift+R").unwrap();
         let dict = parse("Ctrl+Shift+Space").unwrap();
-        let r = Some("Alt+Shift+R");
+        let r = reply.id();
         assert_eq!(route(&reply, ShortcutState::Pressed, r), Some(HotkeyMsg::Reply));
         assert_eq!(route(&reply, ShortcutState::Released, r), None);
         assert_eq!(route(&dict, ShortcutState::Pressed, r), Some(HotkeyMsg::Press));
         assert_eq!(route(&dict, ShortcutState::Released, r), Some(HotkeyMsg::Release));
         // No reply hotkey registered: everything is dictation.
-        assert_eq!(route(&dict, ShortcutState::Pressed, None), Some(HotkeyMsg::Press));
+        assert_eq!(route(&dict, ShortcutState::Pressed, 0), Some(HotkeyMsg::Press));
     }
     #[test]
     fn default_reply_hotkey_is_valid_and_differs() {
@@ -370,7 +392,7 @@ mod tests {
     fn apply_pair_registers_both_and_saves() {
         let r = FakeReg::default();
         let got = apply_pair(&r, [None, None], ["Ctrl+Shift+Space", "Alt+Shift+R"], || Ok(())).unwrap();
-        assert_eq!(got, ["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);
+        assert_eq!(got, PairResult { hotkey: "Ctrl+Shift+Space".into(), reply: Ok("Alt+Shift+R".into()) });
         assert_eq!(*r.active.lock().unwrap(), vec!["Ctrl+Shift+Space", "Alt+Shift+R"]);
 
         // Unchanged pair: nothing re-registered.
@@ -404,20 +426,20 @@ mod tests {
     }
 
     #[test]
-    fn apply_pair_restores_both_when_the_reply_hotkey_is_taken_or_save_fails() {
+    fn a_taken_reply_hotkey_does_not_block_the_save_and_save_failure_restores_both() {
         let r = FakeReg { taken: vec!["Alt+R".into()], ..Default::default() };
         r.active.lock().unwrap().extend(["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);
         let mut saved = false;
-        let e = apply_pair(&r, [Some("Ctrl+Shift+Space"), Some("Alt+Shift+R")], ["Ctrl+Alt+F9", "Alt+R"], || {
+        let got = apply_pair(&r, [Some("Ctrl+Shift+Space"), Some("Alt+Shift+R")], ["Ctrl+Alt+F9", "Alt+R"], || {
             saved = true;
             Ok(())
         })
-        .unwrap_err();
-        assert!(e.starts_with("reply_hotkey_unavailable"), "{e}");
-        assert!(!saved);
-        let mut a = r.active.lock().unwrap().clone();
-        a.sort();
-        assert_eq!(a, vec!["Alt+Shift+R", "Ctrl+Shift+Space"]);
+        .unwrap();
+        // Settings are saved and the dictation hotkey works; the reply hotkey reports its error.
+        assert!(saved);
+        assert_eq!(got.hotkey, "Ctrl+Alt+F9");
+        assert!(got.reply.unwrap_err().starts_with("reply_hotkey_unavailable"));
+        assert_eq!(*r.active.lock().unwrap(), vec!["Ctrl+Alt+F9"]);
 
         let r = FakeReg::default();
         r.active.lock().unwrap().extend(["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);

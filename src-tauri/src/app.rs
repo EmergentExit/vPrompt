@@ -91,6 +91,9 @@ pub struct AppState {
     pub hotkey_error: Mutex<Option<String>>,
     /// The reply hotkey currently registered (None: not registered).
     pub reply_hotkey: Mutex<Option<String>>,
+    /// Id of the registered reply shortcut (0: none); the shortcut handler reads
+    /// it lock-free (it runs on the main thread, as registration does).
+    pub reply_shortcut_id: std::sync::atomic::AtomicU32,
     /// Why the reply hotkey is not registered (localized), if it is not.
     pub reply_hotkey_error: Mutex<Option<String>>,
     /// Why autostart could not be registered (shown in Settings).
@@ -382,11 +385,24 @@ async fn save_settings_inner(
             Ok(())
         });
         match res {
-            Ok([h, r]) => {
+            Ok(hotkey::PairResult { hotkey: h, reply }) => {
                 *active = Some(h);
-                *active_reply = Some(r);
                 *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                *state.reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                // A reply hotkey that cannot be registered does not block the save:
+                // it is reported in Settings and stays inert.
+                let reply_err = match reply {
+                    Ok(r) => {
+                        *active_reply = Some(r);
+                        None
+                    }
+                    Err(e) => {
+                        crate::logging::warn(&format!("reply hotkey {}: {e}", new.reply_hotkey));
+                        *active_reply = None;
+                        Some(hotkey::unavailable_message(state.lang(), &new.reply_hotkey))
+                    }
+                };
+                state.reply_shortcut_id.store(hotkey::shortcut_id(active_reply.as_deref()), Ordering::SeqCst);
+                *state.reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = reply_err;
             }
             Err(e) => {
                 // The settings file was rolled back (hook re-registration
@@ -397,10 +413,6 @@ async fn save_settings_inner(
                 if e.starts_with("hotkey_unavailable") {
                     *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(hotkey::unavailable_message(state.lang(), &new.hotkey));
-                }
-                if e.starts_with("reply_hotkey_unavailable") {
-                    *state.reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(hotkey::unavailable_message(state.lang(), &new.reply_hotkey));
                 }
                 return Err(e);
             }
@@ -1097,6 +1109,7 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
             hotkey: Mutex::new(None),
             hotkey_error: Mutex::new(None),
             reply_hotkey: Mutex::new(None),
+            reply_shortcut_id: std::sync::atomic::AtomicU32::new(0),
             reply_hotkey_error: Mutex::new(None),
             autostart_error: Mutex::new(None),
             vram_mib: Arc::new(OnceLock::new()),
@@ -1211,6 +1224,7 @@ pub fn setup<R: Runtime>(
         match r {
             Ok(()) => {
                 *app.state::<AppState>().reply_hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply.clone());
+                app.state::<AppState>().reply_shortcut_id.store(hotkey::shortcut_id(Some(&reply)), Ordering::SeqCst);
                 crate::logging::info(&format!("reply hotkey {reply} registered"));
             }
             Err(e) => {
