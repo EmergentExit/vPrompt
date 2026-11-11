@@ -315,8 +315,22 @@ pub fn bottom_center(area: (i32, i32, u32, u32), win: (u32, u32), margin: i32) -
 /// `focus = false` keeps the current foreground window focused (listening:
 /// the terminal is still being read); `true` takes focus so Enter/Esc work.
 pub fn show_overlay<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: bool) {
+    show_overlay_sized(app, focus, DICTATION_SIZE);
+}
+
+/// Overlay size (logical px) for dictation (as in tauri.conf.json) and for the reply assistant.
+pub const DICTATION_SIZE: (f64, f64) = (640.0, 300.0);
+pub const REPLY_SIZE: (f64, f64) = (760.0, 560.0);
+
+/// `show_overlay` with a given logical size (the window is resized when needed).
+pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: bool, size: (f64, f64)) {
     use tauri::Manager;
     let Some(w) = app.get_webview_window(OVERLAY_LABEL) else { return };
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let want = tauri::PhysicalSize::new((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
+    if w.inner_size().ok() != Some(want) {
+        let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
+    }
     let monitor = app
         .cursor_position()
         .ok()

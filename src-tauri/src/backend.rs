@@ -596,6 +596,9 @@ impl Backend for AppBackend {
     fn custom_templates(&self) -> Vec<crate::settings::CustomTemplate> {
         self.settings.read().unwrap_or_else(|e| e.into_inner()).templates.clone()
     }
+    fn reply_hotkey(&self) -> String {
+        self.settings.read().unwrap_or_else(|e| e.into_inner()).reply_hotkey.clone()
+    }
 
     async fn clients(&self, ui: Arc<dyn Ui>) -> Result<Clients, String> {
         let (mode, urls) = self.snapshot();

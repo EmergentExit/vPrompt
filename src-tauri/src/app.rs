@@ -54,6 +54,11 @@ impl<R: Runtime> Ui for LazyUi<R> {
             overlay::show_overlay(app, focus);
         }
     }
+    fn show_reply_overlay(&self, focus: bool) {
+        if let Some(app) = self.slot.get() {
+            overlay::show_overlay_sized(app, focus, overlay::REPLY_SIZE);
+        }
+    }
     fn hide_overlay(&self) {
         if let Some(app) = self.slot.get() {
             overlay::hide_overlay(app);
@@ -84,6 +89,10 @@ pub struct AppState {
     pub hotkey: Mutex<Option<String>>,
     /// Why the configured hotkey is not registered (localized), if it is not.
     pub hotkey_error: Mutex<Option<String>>,
+    /// The reply hotkey currently registered (None: not registered).
+    pub reply_hotkey: Mutex<Option<String>>,
+    /// Why the reply hotkey is not registered (localized), if it is not.
+    pub reply_hotkey_error: Mutex<Option<String>>,
     /// Why autostart could not be registered (shown in Settings).
     pub autostart_error: Mutex<Option<String>>,
     /// Detected VRAM in MiB (0 = no GPU); warmed once at startup.
@@ -145,6 +154,10 @@ pub struct SettingsView {
     pub resolved_lang: &'static str,
     /// The hotkey is registered with the OS (false: taken by another app).
     pub hotkey_registered: bool,
+    /// The reply hotkey is registered with the OS.
+    pub reply_hotkey_registered: bool,
+    /// Localized reason when the reply hotkey is not registered.
+    pub reply_hotkey_error: Option<String>,
     /// Localized reason when it is not registered.
     pub hotkey_error: Option<String>,
     /// Why autostart is not registered, when it could not be.
@@ -199,6 +212,8 @@ fn view(state: &AppState) -> SettingsView {
         resolved_lang: lang_str(state.lang()),
         hotkey_registered: state.hotkey.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
         hotkey_error: state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        reply_hotkey_registered: state.reply_hotkey.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+        reply_hotkey_error: state.reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         settings,
     }
 }
@@ -267,6 +282,10 @@ async fn save_settings_inner(
     // Only start_download records a license acceptance.
     new.license = old.license.clone();
     new.hotkey = hotkey::normalize(&new.hotkey)?;
+    new.reply_hotkey = hotkey::normalize(&new.reply_hotkey).map_err(|e| format!("reply_{e}"))?;
+    if new.reply_hotkey == new.hotkey {
+        return Err("reply_hotkey_same".into());
+    }
 
     let (old_models, _) = resolved_models(&old);
     let (mut new_models, _) = resolved_models(&new);
@@ -337,11 +356,13 @@ async fn save_settings_inner(
     let new_exe = hookbin::exe_in(&new_hook_dir);
     if new.onboarded || old.onboarded {
         let mut active = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active_reply = state.reply_hotkey.lock().unwrap_or_else(|e| e.into_inner());
         let reg = hotkey::PluginRegistrar(&app);
         let save_path = state.settings_path.clone();
         let old_for_rollback = old.clone();
         let new_for_save = new.clone();
-        let res = hotkey::apply(&reg, active.as_deref(), &new_for_save.hotkey, || {
+        let pair = [new_for_save.hotkey.as_str(), new_for_save.reply_hotkey.as_str()];
+        let res = hotkey::apply_pair(&reg, [active.as_deref(), active_reply.as_deref()], pair, || {
             new_for_save.save_to(&save_path).map_err(|e| format!("save_failed: {e}"))?;
             if hook_dir_changed {
                 match vprompt_core::hook_install::reregister_hooks(
@@ -361,9 +382,11 @@ async fn save_settings_inner(
             Ok(())
         });
         match res {
-            Ok(h) => {
+            Ok([h, r]) => {
                 *active = Some(h);
+                *active_reply = Some(r);
                 *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *state.reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             Err(e) => {
                 // The settings file was rolled back (hook re-registration
@@ -374,6 +397,10 @@ async fn save_settings_inner(
                 if e.starts_with("hotkey_unavailable") {
                     *state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(hotkey::unavailable_message(state.lang(), &new.hotkey));
+                }
+                if e.starts_with("reply_hotkey_unavailable") {
+                    *state.reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(hotkey::unavailable_message(state.lang(), &new.reply_hotkey));
                 }
                 return Err(e);
             }
@@ -715,6 +742,57 @@ pub async fn switch_template(
     logged("switch_template", r)
 }
 
+// ---- reply assistant (overlay) ----
+
+/// Runs a blocking controller call off the async runtime.
+async fn blocking<T: Send + 'static>(
+    state: &tauri::State<'_, AppState>,
+    f: impl FnOnce(&Arc<Controller>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let c = state.controller.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&c)).await.map_err(|e| e.to_string()).and_then(|x| x)
+}
+
+/// A choice (0-based) was picked; returns its text for the edit box.
+#[tauri::command]
+pub async fn reply_pick(state: tauri::State<'_, AppState>, index: usize) -> Result<String, String> {
+    let r = blocking(&state, move |c| c.reply_pick(index)).await;
+    logged("reply_pick", r)
+}
+
+#[tauri::command]
+pub async fn reply_back(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let r = blocking(&state, |c| c.reply_back()).await;
+    logged("reply_back", r)
+}
+
+/// The edit box text (kept so a spoken instruction rewrites the current text).
+#[tauri::command]
+pub fn reply_set_draft(state: tauri::State<'_, AppState>, text: String) {
+    state.controller.reply_set_draft(text);
+}
+
+#[tauri::command]
+pub async fn reply_copy(state: tauri::State<'_, AppState>, text: String) -> Result<(), String> {
+    let r = blocking(&state, move |c| c.reply_copy(text)).await;
+    logged("reply_copy", r)
+}
+
+#[tauri::command]
+pub async fn reply_cancel(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    blocking(&state, |c| {
+        c.reply_cancel();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reply_cancel_rewrite(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let r = blocking(&state, |c| c.reply_cancel_rewrite()).await;
+    logged("reply_cancel_rewrite", r)
+}
+
 // ---- local mode ----
 
 #[derive(Serialize)]
@@ -1014,6 +1092,8 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
             hotkey_tx,
             hotkey: Mutex::new(None),
             hotkey_error: Mutex::new(None),
+            reply_hotkey: Mutex::new(None),
+            reply_hotkey_error: Mutex::new(None),
             autostart_error: Mutex::new(None),
             vram_mib: Arc::new(OnceLock::new()),
         },
@@ -1116,6 +1196,23 @@ pub fn setup<R: Runtime>(
                 // A hotkey problem must be visible on a real launch, but an
                 // autostart launch stays hidden (the tray tooltip still reports it).
                 show_settings |= !hidden;
+            }
+        }
+        // The reply assistant hotkey, independent of the dictation one. It is
+        // inert until onboarding is done (same gate in the controller).
+        let reg = hotkey::PluginRegistrar(&handle);
+        let reply = snapshot.reply_hotkey.clone();
+        let taken = hotkey::parse(&reply).ok() == hotkey::parse(&snapshot.hotkey).ok();
+        let r = if taken { Err("reply_hotkey_same".to_string()) } else { hotkey::Registrar::register(&reg, &reply) };
+        match r {
+            Ok(()) => {
+                *app.state::<AppState>().reply_hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply.clone());
+                crate::logging::info(&format!("reply hotkey {reply} registered"));
+            }
+            Err(e) => {
+                crate::logging::warn(&format!("reply hotkey {reply}: {e}"));
+                *app.state::<AppState>().reply_hotkey_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(hotkey::unavailable_message(lang, &reply));
             }
         }
     }

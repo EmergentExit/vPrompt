@@ -18,6 +18,20 @@ use crate::flow::Controller;
 pub enum HotkeyMsg {
     Press,
     Release,
+    /// The reply hotkey was pressed (its release is ignored).
+    Reply,
+}
+
+/// What a shortcut event means: the reply hotkey (press only), else the
+/// dictation hotkey (press and release).
+pub fn route(shortcut: &Shortcut, state: ShortcutState, reply: Option<&str>) -> Option<HotkeyMsg> {
+    let is_reply = reply.and_then(|r| parse(r).ok()).is_some_and(|r| &r == shortcut);
+    match (is_reply, state) {
+        (true, ShortcutState::Pressed) => Some(HotkeyMsg::Reply),
+        (true, ShortcutState::Released) => None,
+        (false, ShortcutState::Pressed) => Some(HotkeyMsg::Press),
+        (false, ShortcutState::Released) => Some(HotkeyMsg::Release),
+    }
 }
 
 /// Level meter / auto-stop tick period while listening.
@@ -26,13 +40,12 @@ const TICK: Duration = Duration::from_millis(50);
 /// The plugin; its handler forwards to the worker queued in `AppState`.
 pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _shortcut, event| {
-            let msg = match event.state {
-                ShortcutState::Pressed => HotkeyMsg::Press,
-                ShortcutState::Released => HotkeyMsg::Release,
-            };
+        .with_handler(|app, shortcut, event| {
             if let Some(st) = app.try_state::<AppState>() {
-                let _ = st.hotkey_tx.send(msg);
+                let reply = st.reply_hotkey.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(msg) = route(shortcut, event.state, reply.as_deref()) {
+                    let _ = st.hotkey_tx.send(msg);
+                }
             }
         })
         .build()
@@ -49,6 +62,7 @@ pub fn spawn_worker(c: Arc<Controller>) -> mpsc::Sender<HotkeyMsg> {
                 match msg {
                     HotkeyMsg::Press => worker.press(),
                     HotkeyMsg::Release => worker.release(),
+                    HotkeyMsg::Reply => worker.reply_press(),
                 }
             }
         })
@@ -153,6 +167,7 @@ impl<R: Runtime> Registrar for PluginRegistrar<'_, R> {
 /// - on save failure the previous registration is restored.
 ///
 /// Returns the hotkey that is active afterwards (Ok) or the error.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn apply(
     reg: &dyn Registrar,
     active: Option<&str>,
@@ -333,6 +348,18 @@ mod tests {
         assert!(r.calls.lock().unwrap().is_empty());
     }
 
+    #[test]
+    fn reply_shortcut_press_is_routed_and_its_release_ignored() {
+        let reply = parse("Alt+Shift+R").unwrap();
+        let dict = parse("Ctrl+Shift+Space").unwrap();
+        let r = Some("Alt+Shift+R");
+        assert_eq!(route(&reply, ShortcutState::Pressed, r), Some(HotkeyMsg::Reply));
+        assert_eq!(route(&reply, ShortcutState::Released, r), None);
+        assert_eq!(route(&dict, ShortcutState::Pressed, r), Some(HotkeyMsg::Press));
+        assert_eq!(route(&dict, ShortcutState::Released, r), Some(HotkeyMsg::Release));
+        // No reply hotkey registered: everything is dictation.
+        assert_eq!(route(&dict, ShortcutState::Pressed, None), Some(HotkeyMsg::Press));
+    }
     #[test]
     fn default_reply_hotkey_is_valid_and_differs() {
         assert_eq!(normalize(crate::settings::DEFAULT_REPLY_HOTKEY).unwrap(), "Alt+Shift+R");
