@@ -6,11 +6,11 @@ use futures::StreamExt;
 use tokio::time::Instant;
 
 use super::analysis::{
-    Analysis, MIN_REPLIES, analysis_schema, option_schema, parse_analysis, parse_option, parse_rewrite, rewrite_schema,
+    Analysis, Stance, MIN_REPLIES, analysis_schema, option_schema, parse_analysis, parse_option, parse_rewrite, rewrite_schema,
 };
 use super::conversation::Conversation;
 use super::prompt::{build_analysis_messages, build_repair_messages, build_rewrite_messages};
-use super::quality::{Issue, check_options};
+use super::quality::{Issue, SIMILAR_AT, check_options, is_vague, similarity};
 use crate::client::chat_stream::ChatStream;
 use crate::pipeline::looping;
 use crate::prompt::lang::Lang;
@@ -45,7 +45,7 @@ pub async fn analyze_once(
 ) -> Result<Analysis, String> {
     let msgs = build_analysis_messages(conv, lang, cloud);
     // OpenAI strict mode gets the flat schema; llama-server's grammar pins the stance slots.
-    let schema = analysis_schema(!cloud);
+    let schema = analysis_schema(!cloud, is_vague(&conv.target_text()));
     let chars = conv.target_text().chars().count() + conv.context.iter().map(|m| m.text.chars().count()).sum::<usize>();
     let mut last = String::new();
     for _ in 0..2 {
@@ -65,11 +65,59 @@ fn issues_of(a: &Analysis, message: &str, source: &str, lang: Lang) -> Vec<Vec<I
     check_options(&texts, &stances, message, source, lang)
 }
 
+/// Pins every reply's stance to the plan of its kind (the cloud schema cannot):
+/// with as many replies as slots, slot i gets plan[i]; otherwise a missing,
+/// repeated or foreign stance gets the next unused one. Returns the replies
+/// whose stance changed (their text was written for another stance).
+fn pin_stances(a: &mut Analysis, vague: bool) -> Vec<bool> {
+    let mut forced = vec![false; a.replies.len()];
+    let Some(kind) = a.kind else { return forced };
+    let plan = kind.plan_for(vague);
+    if a.replies.len() == plan.len() {
+        for (i, r) in a.replies.iter_mut().enumerate() {
+            if r.stance != Some(plan[i]) {
+                r.stance = Some(plan[i]);
+                forced[i] = true;
+            }
+        }
+        return forced;
+    }
+    let mut used: Vec<Stance> = Vec::new();
+    let mut bad: Vec<usize> = Vec::new();
+    for (i, r) in a.replies.iter().enumerate() {
+        match r.stance {
+            Some(s) if plan.contains(&s) && !used.contains(&s) => used.push(s),
+            _ => bad.push(i),
+        }
+    }
+    for i in bad {
+        let next = plan.iter().copied().find(|s| !used.contains(s));
+        if let Some(s) = next {
+            used.push(s);
+        }
+        a.replies[i].stance = next;
+        forced[i] = true;
+    }
+    forced
+}
+
+/// `issues_of` plus OffStance for replies whose stance was pinned.
+fn issues_pinned(a: &Analysis, forced: &[bool], message: &str, source: &str, lang: Lang) -> Vec<Vec<Issue>> {
+    let mut v = issues_of(a, message, source, lang);
+    for (i, f) in forced.iter().enumerate() {
+        if *f && !v[i].contains(&Issue::OffStance) {
+            v[i].push(Issue::OffStance);
+        }
+    }
+    v
+}
+
 /// The quality pass. A failing reply gets one short call that rewrites only its
 /// slot (same stance), at most `MAX_REPAIRS` calls in all; the new version is
-/// kept when it has fewer problems. Replies that still fail are dropped (worst
-/// first) while more than `MIN_REPLIES` remain. A failed repair call never
-/// fails the analysis.
+/// kept when it has fewer problems (counting a near duplicate of any other reply).
+/// The worst reply is repaired first. Replies that still fail are dropped (worst
+/// first; on a tie later slots go first, so slot 0 stays) while more than
+/// `MIN_REPLIES` remain. A failed repair call never fails the analysis.
 async fn repair(
     mut a: Analysis,
     conv: &Conversation,
@@ -81,9 +129,12 @@ async fn repair(
     let message = conv.target_text();
     let source =
         conv.context.iter().map(|m| m.text.as_str()).chain([message.as_str()]).collect::<Vec<_>>().join("\n");
-    let mut issues = issues_of(&a, &message, &source, lang);
+    let mut forced = pin_stances(&mut a, is_vague(&message));
+    let mut issues = issues_pinned(&a, &forced, &message, &source, lang);
+    let mut order: Vec<usize> = (0..a.replies.len()).filter(|&i| !issues[i].is_empty()).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(issues[i].len()), i));
     let mut calls = 0;
-    for i in 0..a.replies.len() {
+    for i in order {
         if issues[i].is_empty() || calls >= MAX_REPAIRS {
             continue;
         }
@@ -100,15 +151,21 @@ async fn repair(
         let Ok(new) = parse_option(&raw, old.stance) else { continue };
         let mut cand = a.clone();
         cand.replies[i] = new;
-        let ci = issues_of(&cand, &message, &source, lang);
-        if ci[i].len() < issues[i].len() {
+        let mut cforced = forced.clone();
+        cforced[i] = false;
+        let ci = issues_pinned(&cand, &cforced, &message, &source, lang);
+        // check_texts only flags the later reply of a pair; a repair must not copy a later one either.
+        let dup_later = !ci[i].iter().any(|x| matches!(x, Issue::TooSimilar(_)))
+            && (i + 1..cand.replies.len()).any(|j| similarity(&cand.replies[i].text, &cand.replies[j].text) >= SIMILAR_AT);
+        if ci[i].len() + usize::from(dup_later) < issues[i].len() {
             a = cand;
             issues = ci;
+            forced = cforced;
         }
     }
     // Drop what still fails, worst first, down to the minimum.
     let mut failing: Vec<usize> = (0..a.replies.len()).filter(|&i| !issues[i].is_empty()).collect();
-    failing.sort_by_key(|&i| std::cmp::Reverse(issues[i].len()));
+    failing.sort_by_key(|&i| (std::cmp::Reverse(issues[i].len()), i == 0, std::cmp::Reverse(i)));
     let drop: Vec<usize> = failing.into_iter().take(a.replies.len().saturating_sub(MIN_REPLIES)).collect();
     let mut k = 0;
     a.replies.retain(|_| {
@@ -230,7 +287,7 @@ mod tests {
         let llm = Script::new(vec![answer(3)]);
         analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
         let seen = llm.seen.lock().unwrap();
-        assert_eq!(seen[0].1, analysis_schema(true), "llama-server gets the stance-slot grammar");
+        assert_eq!(seen[0].1, analysis_schema(true, false), "llama-server gets the stance-slot grammar");
         assert!(seen[0].0[1].content.contains("hunter2secret99"));
     }
 
@@ -256,6 +313,21 @@ mod tests {
             .map(|(t, s)| json!({"stance": s.as_str(), "text": t, "reason": "好处", "analysis": "效果"}))
             .collect();
         json!({"intent": "催上线", "kind": "ask", "risk": {"level": "high", "reason": "承诺"}, "replies": replies}).to_string()
+    }
+
+    /// An analysis of `kind` with these (stance, text) replies.
+    fn with_stances(kind: &str, replies: &[(&str, &str)]) -> String {
+        let replies: Vec<Value> = replies
+            .iter()
+            .map(|(s, t)| json!({"stance": s, "text": t, "reason": "好处", "analysis": "效果"}))
+            .collect();
+        json!({"intent": "催上线", "kind": kind, "risk": {"level": "high", "reason": "承诺"}, "replies": replies}).to_string()
+    }
+
+    fn previous(seen: &[(Vec<ChatMessage>, Value)], i: usize) -> String {
+        let u = &seen[i].0[1].content;
+        let a = u.find("<previous>").unwrap() + "<previous>".len();
+        u[a..u.find("</previous>").unwrap()].to_string()
     }
 
     fn option(text: &str) -> String {
@@ -309,26 +381,22 @@ mod tests {
 
     #[tokio::test]
     async fn with_three_replies_the_better_version_is_kept() {
-        let three = |t: &str| {
-            let mut v: Value = serde_json::from_str(&ask(&[GOOD[0], GOOD[1], t])).unwrap();
-            v["kind"] = json!("question");
-            v.to_string()
-        };
+        let three = |t: &str| with_stances("question", &[("answer", GOOD[0]), ("defer", t), ("clarify", "具体是哪几个功能要上线？")]);
         // Echo + invented value; the repair only invents a value: fewer problems, kept.
         let better = "我[时间]前回你，今天先确认。";
         let llm = Script::new(vec![three("我今天确认，周五前能上线吗？"), option(better)]);
         let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
         assert_eq!(a.replies.len(), 3);
-        assert_eq!(a.replies[2].text, better);
+        assert_eq!(a.replies[1].text, better);
         // The repair is worse: the original stays.
         let llm = Script::new(vec![three(ECHO), option("Sure, I'll check today.")]);
         let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
         assert_eq!(a.replies.len(), 3);
-        assert_eq!(a.replies[2].text, ECHO);
+        assert_eq!(a.replies[1].text, ECHO);
         // A broken repair answer also keeps the original.
         let llm = Script::new(vec![three(ECHO), "{not json".to_string()]);
         let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
-        assert_eq!(a.replies[2].text, ECHO);
+        assert_eq!(a.replies[1].text, ECHO);
         assert_eq!(llm.calls(), 2);
     }
 
@@ -339,6 +407,69 @@ mod tests {
         let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
         assert_eq!(llm.calls(), 1 + MAX_REPAIRS);
         assert_eq!(a.replies.len(), MIN_REPLIES, "failing replies are dropped down to the minimum");
+    }
+
+    #[tokio::test]
+    async fn cloud_stances_are_pinned_to_the_plan_and_a_wrong_slot_is_repaired() {
+        // Strict cloud schema cannot pin stances: the model repeats "accept".
+        let raw = with_stances(
+            "ask",
+            &[("accept", GOOD[0]), ("accept", "好的，没问题，我来安排。"), ("defer", GOOD[2]), ("pushback", GOOD[3])],
+        );
+        let fixed = "行，只要你先给我[条件]就可以。";
+        let llm = Script::new(vec![raw, option(fixed)]);
+        let a = analyze(&conv(), Lang::Zh, true, &llm).await.unwrap();
+        let stances: Vec<_> = a.replies.iter().map(|r| r.stance).collect();
+        assert_eq!(stances, vec![Some(Stance::Accept), Some(Stance::Conditional), Some(Stance::Defer), Some(Stance::Pushback)]);
+        assert_eq!(llm.calls(), 2);
+        assert_eq!(a.replies[1].text, fixed);
+        let seen = llm.seen.lock().unwrap();
+        assert!(seen[1].0[1].content.contains("<stance>conditional"), "{}", seen[1].0[1].content);
+    }
+
+    #[tokio::test]
+    async fn on_a_tie_later_slots_are_dropped_first() {
+        let first = "可以，周五前上线大概率没问题。";
+        let last = "周五有点紧，换个时间大概率更好。";
+        let llm = Script::new(vec![ask(&[first, GOOD[1], GOOD[2], last]), option("周五前能上线吗？")]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        let texts: Vec<&str> = a.replies.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec![first, GOOD[1], GOOD[2]], "slot 0 (the plain yes) stays");
+    }
+
+    #[tokio::test]
+    async fn the_worst_reply_is_repaired_first() {
+        let one = "可以，前提是[条件]，大概率没问题。";
+        let one_too = "我先确认[进度]，大概率[时间]前回你。";
+        let three = "周五前上线大概率可以，今天给你准话。";
+        let llm = Script::new(vec![ask(&[GOOD[0], one, one_too, three]), option("我手上排不开，能不能换个人？")]);
+        analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1 + MAX_REPAIRS);
+        assert_eq!(previous(&seen, 1), three);
+        assert_eq!(previous(&seen, 2), one);
+    }
+
+    #[tokio::test]
+    async fn a_repair_that_duplicates_another_reply_is_rejected() {
+        let clarify = "具体是哪几个功能要上线？";
+        let bad = "目前[进度]，大概率周五能上线。";
+        let raw = with_stances("question", &[("answer", bad), ("defer", GOOD[2]), ("clarify", clarify)]);
+        let llm = Script::new(vec![raw, option(clarify)]);
+        let a = analyze(&conv(), Lang::Zh, false, &llm).await.unwrap();
+        assert_eq!(llm.calls(), 2);
+        assert_eq!(a.replies.len(), 3);
+        assert_eq!(a.replies[0].text, bad, "the duplicate of a later reply is not taken");
+    }
+
+    #[tokio::test]
+    async fn a_vague_request_gets_the_clarify_plan() {
+        let c = Conversation::from_selection("那个东西你再弄一下吧，尽快").unwrap();
+        let llm = Script::new(vec![ask(&GOOD)]);
+        analyze(&c, Lang::Zh, false, &llm).await.unwrap();
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen[0].1, analysis_schema(true, true));
+        assert!(seen[0].0[0].content.contains("ask: accept → conditional → defer → clarify"), "{}", seen[0].0[0].content);
     }
 
     #[tokio::test]

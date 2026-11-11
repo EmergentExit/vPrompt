@@ -131,6 +131,16 @@ impl Kind {
         let s = s.trim().to_lowercase();
         KINDS.into_iter().find(|x| x.as_str() == s)
     }
+    /// The plan for a message: a vague `ask` (see `quality::is_vague`) gets a
+    /// Clarify slot instead of Pushback.
+    pub fn plan_for(self, vague: bool) -> &'static [Stance] {
+        use Stance::*;
+        match (self, vague) {
+            (Kind::Ask, true) => &[Accept, Conditional, Defer, Clarify],
+            _ => self.plan(),
+        }
+    }
+
     /// The stances of the replies, in order (3 or 4, all different).
     pub fn plan(self) -> &'static [Stance] {
         use Stance::*;
@@ -228,7 +238,8 @@ fn analysis_object(kind: Value, replies: Value) -> Value {
 /// - `bounded == true` (llama-server grammar): one alternative per kind whose
 ///   `replies` is a tuple with the stances of `Kind::plan` as constants, so the
 ///   model picks the kind and then fills the slots in order.
-pub fn analysis_schema(bounded: bool) -> Value {
+/// `vague`: the message is a vague request (`Kind::plan_for`).
+pub fn analysis_schema(bounded: bool, vague: bool) -> Value {
     if !bounded {
         return analysis_object(
             json!({"type": "string", "enum": KINDS.map(Kind::as_str)}),
@@ -238,7 +249,7 @@ pub fn analysis_schema(bounded: bool) -> Value {
     let alts: Vec<Value> = KINDS
         .iter()
         .map(|k| {
-            let plan = k.plan();
+            let plan = k.plan_for(vague);
             let items: Vec<Value> =
                 plan.iter().map(|s| reply_item(json!({"type": "string", "const": s.as_str()}))).collect();
             analysis_object(
@@ -436,7 +447,7 @@ mod tests {
 
     #[test]
     fn the_cloud_schema_is_strict_compatible_and_flat() {
-        let s = analysis_schema(false);
+        let s = analysis_schema(false, false);
         assert_eq!(s["additionalProperties"], json!(false));
         assert_eq!(s["required"], json!(["intent", "risk", "kind", "replies"]));
         assert_eq!(s["properties"]["kind"]["enum"], json!(KINDS.map(Kind::as_str)));
@@ -478,6 +489,20 @@ mod tests {
     }
 
     #[test]
+    fn a_vague_ask_gets_a_clarify_slot_instead_of_pushback() {
+        assert_eq!(Kind::Ask.plan_for(true), &[Stance::Accept, Stance::Conditional, Stance::Defer, Stance::Clarify]);
+        assert_eq!(Kind::Ask.plan_for(false), Kind::Ask.plan());
+        for k in [Kind::Question, Kind::Vague, Kind::Fyi, Kind::Criticism] {
+            assert_eq!(k.plan_for(true), k.plan());
+        }
+        let b = analysis_schema(true, true);
+        let ask = &b["anyOf"][0];
+        assert_eq!(ask["properties"]["kind"]["const"], json!("ask"));
+        assert_eq!(ask["properties"]["replies"]["prefixItems"][3]["properties"]["stance"]["const"], json!("clarify"));
+        assert_eq!(analysis_schema(false, true), analysis_schema(false, false), "the cloud schema is flat either way");
+    }
+
+    #[test]
     fn kind_and_stances_are_parsed() {
         let mut v: Value = serde_json::from_str(&raw("high", vec![reply("能"), reply("能，但需要[条件]"), reply("我[时间]前确认")])).unwrap();
         assert_eq!(parse_analysis(&v.to_string()).unwrap().kind, None);
@@ -494,7 +519,7 @@ mod tests {
 
     #[test]
     fn the_local_schema_pins_the_stances_of_each_kind() {
-        let b = analysis_schema(true);
+        let b = analysis_schema(true, false);
         let alts = b["anyOf"].as_array().unwrap();
         assert_eq!(alts.len(), KINDS.len());
         for (alt, k) in alts.iter().zip(KINDS) {

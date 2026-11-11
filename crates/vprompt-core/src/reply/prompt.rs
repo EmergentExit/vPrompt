@@ -11,7 +11,7 @@ use crate::redact::redact;
 use crate::template::page_lang::spoken_lang;
 
 /// Bump on every reply prompt change.
-pub const REPLY_PROMPT_VERSION: &str = "r6";
+pub const REPLY_PROMPT_VERSION: &str = "r7";
 
 const ANALYZE_ZH: &str = include_str!("../prompt/reply/analyze_zh.md");
 const ANALYZE_EN: &str = include_str!("../prompt/reply/analyze_en.md");
@@ -107,7 +107,7 @@ pub fn problem_text(i: &Issue, lang: Lang) -> String {
 }
 
 /// The analysis system prompt with the kind plans and stance rules filled in.
-fn analysis_system(lang: Lang) -> String {
+fn analysis_system(lang: Lang, vague: bool) -> String {
     let (tpl, sep) = match lang {
         Lang::Zh => (ANALYZE_ZH, "（"),
         Lang::En => (ANALYZE_EN, " ("),
@@ -116,7 +116,7 @@ fn analysis_system(lang: Lang) -> String {
     let plans: Vec<String> = KINDS
         .iter()
         .map(|k| {
-            let plan: Vec<&str> = k.plan().iter().map(|s| s.as_str()).collect();
+            let plan: Vec<&str> = k.plan_for(vague).iter().map(|s| s.as_str()).collect();
             format!("  - {}: {}{sep}{}{close}", k.as_str(), plan.join(" → "), kind_desc(*k, lang))
         })
         .collect();
@@ -183,7 +183,8 @@ pub fn build_analysis_messages(conv: &Conversation, lang: Lang, cloud: bool) -> 
         attrs.push_str(&format!(" time=\"{}\"", t.replace('"', "'")));
     }
     user.push_str(&format!("<message{attrs}>{}</message>", guard(&conv.target_text(), cloud)));
-    vec![msg("system", analysis_system(lang)), msg("user", user)]
+    let vague = super::quality::is_vague(&conv.target_text());
+    vec![msg("system", analysis_system(lang, vague)), msg("user", user)]
 }
 
 /// Repair call: rewrite one failing option for its stance, given the other

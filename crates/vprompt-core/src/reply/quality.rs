@@ -122,7 +122,7 @@ const UNFOUNDED: &[&str] = &[
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]|【[^】]*】").unwrap());
 static ZH_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"[零一二三四五六七八九十两半]+(?:个小时|小时|分钟|点|号|日|天|周|个月|月)|(?:周|星期|礼拜)[一二三四五六日天末]|今天|今晚|明天|明早|明晚|后天|下周|本周|这周|月底|月初|下班前|上午|下午|中午|晚上|早上",
+        r"[零一二三四五六七八九十两半]+(?:个小时|小时|分钟|号|日|天|周|个月|月)|(?:上午|下午|中午|晚上|早上|凌晨)?[零一二三四五六七八九十两]+点(?:钟|整|半|前|后|之前|以前)|(?:上午|下午|中午|晚上|早上|凌晨)[零一二三四五六七八九十两]+点|(?:周|星期|礼拜)[一二三四五六日天末]|今天|今晚|明天|明早|明晚|后天|下周|本周|这周|月底|月初|下班前|上午|下午|中午|晚上|早上",
     )
     .unwrap()
 });
@@ -135,11 +135,19 @@ static EN_VALUE: LazyLock<Regex> = LazyLock::new(|| {
 /// A question that hands the user's own question back to the sender: when *I*
 /// can deliver, whether the sender's own time works, or a placeholder the user
 /// should have filled ("您看 [具体细节] 吗").
-static ASKS_BACK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)我.*(?:什么时候|多久|几点|哪天)|这个时间点?(?:可以|行|合适)|\]\s*[吗呢]|\[[^\]]*(?:进度|预估|状态|progress|status|estimate)[^\]]*\]|\bwhen (?:can|could|should|will) i\b|\bdoes that time work\b",
-    )
-    .unwrap()
+/// Questions about timing that hand the sender's own deadline back ("我什么时候能给您",
+/// "这个时间可以吗", "When can I…"): an echo only when the message already set a time.
+static TIME_BACK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)我.*(?:什么时候|多久|几点|哪天)|这个时间点?(?:可以|行|合适)|\bwhen (?:can|could|should|will) i\b|\bdoes that time work\b")
+        .unwrap()
+});
+/// A question about the user's own progress or estimate ("[进度] 什么时候能给您？").
+static OWN_ESTIMATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\[[^\]]*(?:进度|预估|状态|progress|status|estimate)[^\]]*\]").unwrap());
+/// Words that leave the object of a request open ("那个东西", "at some point").
+static VAGUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)那个|这个|那件事|东西|弄一下|看看|看一下|处理一下|\b(?:some point|something|that thing|this thing|stuff|chat|catch up|sync up|touch base|talk)\b")
+        .unwrap()
 });
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
 
@@ -158,6 +166,19 @@ fn values_norm(s: &str) -> String {
         t = t.replace(a, b);
     }
     t
+}
+
+/// The message names a date, time or number (a deadline the reply could echo).
+fn has_time(message: &str) -> bool {
+    let m = values_norm(message);
+    DIGITS.is_match(&m) || ZH_VALUE.is_match(&m) || EN_VALUE.is_match(&m)
+}
+
+/// A request whose object or deadline is unclear: short, no date / time /
+/// number, and a vague word ("那个东西你再弄一下吧", "Can we chat at some point?").
+/// The `ask` plan then gets a Clarify slot instead of Pushback.
+pub fn is_vague(message: &str) -> bool {
+    tokens(message).len() <= 20 && !has_time(message) && VAGUE.is_match(message)
 }
 
 /// Sentences that are questions, split into their clauses.
@@ -188,12 +209,26 @@ fn question_clauses(text: &str) -> Vec<String> {
 /// Checks one reply against the message (`message`), everything the user can
 /// see (`source`: context + message) and the reply language.
 pub fn reply_issues(text: &str, message: &str, source: &str, lang: Lang) -> Vec<Issue> {
-    let mut out = Vec::new();
+    issues_with(text, message, source, lang, false)
+}
+
+/// True when a question in `text` repeats the message's question (>= 4 bigrams,
+/// mostly inside the message), or, unless `clarify`, hands the sender's own
+/// deadline or the user's own estimate back.
+fn echoes(text: &str, message: &str, clarify: bool) -> bool {
     let msg_norm = values_norm(message);
-    let echo = question_clauses(text).iter().any(|q| {
-        bigrams(q).len() >= 2 && containment(&values_norm(q), &msg_norm) >= ECHO_AT || ASKS_BACK.is_match(q)
-    });
-    if echo {
+    let timed = has_time(message);
+    question_clauses(text).iter().any(|q| {
+        let qn = values_norm(q);
+        let repeats = bigrams(&qn).len() >= 4 && containment(&qn, &msg_norm) >= ECHO_AT;
+        let hands_back = !clarify && (timed && TIME_BACK.is_match(q) || OWN_ESTIMATE.is_match(q));
+        repeats || hands_back
+    })
+}
+
+fn issues_with(text: &str, message: &str, source: &str, lang: Lang, clarify: bool) -> Vec<Issue> {
+    let mut out = Vec::new();
+    if echoes(text, message, clarify) {
         out.push(Issue::Echo);
     } else if bigrams(text).len() >= 4 && containment(text, message) >= RESTATE_AT {
         out.push(Issue::Restates);
@@ -205,7 +240,7 @@ pub fn reply_issues(text: &str, message: &str, source: &str, lang: Lang) -> Vec<
     for m in PLACEHOLDER.find_iter(text) {
         let inner = m.as_str().trim_matches(['[', ']', '【', '】']);
         let cjk = inner.chars().filter(|c| is_cjk(*c)).count();
-        let long = cjk > 8 || inner.split_whitespace().count() > 3;
+        let long = cjk > 16 || inner.split_whitespace().count() > 6;
         let example = ["例如", "比如", "e.g.", "such as", "：", ":", "，", ","].iter().any(|k| inner.to_lowercase().contains(k));
         if long || example {
             out.push(Issue::BadPlaceholder(m.as_str().to_string()));
@@ -253,6 +288,23 @@ static PUSHBACK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)无法|不能|没法|来不及|排不开|紧|困难|冲突|推迟|延后|延到|晚一点|换|优先|替代|分工|调整|拆|先.+再|只能|抱歉|\b(?:can't|cannot|unable|conflict|tight|not able|instead|alternative|prioriti|push|move|delay|later|aggressive|won't|rather|first)").unwrap()
 });
 
+/// Closing courtesy ("let me know if you need anything", "有问题随时找我").
+static CLOSING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)let me know if|if you need|if anything|any questions|有问题随时|有需要随时|随时找我|随时告诉我|随时联系|如果有(?:任何)?(?:问题|需要)").unwrap()
+});
+
+/// `text` without its closing-courtesy clauses.
+fn without_closing(text: &str) -> String {
+    let mut clauses: Vec<String> = vec![String::new()];
+    for c in text.chars() {
+        clauses.last_mut().unwrap().push(c);
+        if matches!(c, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '\n' | '，' | ',' | '.') {
+            clauses.push(String::new());
+        }
+    }
+    clauses.into_iter().filter(|c| !CLOSING.is_match(c)).collect()
+}
+
 fn asks(text: &str) -> bool {
     text.contains(['?', '？']) || !question_clauses(text).is_empty()
 }
@@ -262,7 +314,10 @@ fn asks(text: &str) -> bool {
 pub fn off_stance(text: &str, stance: Stance) -> bool {
     let bare = PLACEHOLDER.replace_all(text, "[]");
     match stance {
-        Stance::Accept => ACCEPT_OFF.is_match(&bare),
+        Stance::Accept => {
+            let core = without_closing(&bare);
+            ACCEPT_OFF.is_match(&core) || asks(&core)
+        }
         Stance::Conditional => !CONDITION.is_match(&bare),
         Stance::Defer => DECLINE.is_match(&bare) || !LATER.is_match(text),
         Stance::Pushback => !PUSHBACK.is_match(&bare),
@@ -274,7 +329,8 @@ pub fn off_stance(text: &str, stance: Stance) -> bool {
 
 /// `check_texts` plus the stance check for replies with a known stance.
 pub fn check_options(texts: &[&str], stances: &[Option<Stance>], message: &str, source: &str, lang: Lang) -> Vec<Vec<Issue>> {
-    let mut out = check_texts(texts, message, source, lang);
+    let clarify: Vec<bool> = (0..texts.len()).map(|i| stances.get(i).copied().flatten() == Some(Stance::Clarify)).collect();
+    let mut out = check_with(texts, &clarify, message, source, lang);
     for (i, v) in out.iter_mut().enumerate() {
         if stances.get(i).copied().flatten().is_some_and(|s| off_stance(texts[i], s)) {
             v.push(Issue::OffStance);
@@ -285,11 +341,15 @@ pub fn check_options(texts: &[&str], stances: &[Option<Stance>], message: &str, 
 
 /// Issues per reply, including near duplicates of an earlier reply.
 pub fn check_texts(texts: &[&str], message: &str, source: &str, lang: Lang) -> Vec<Vec<Issue>> {
+    check_with(texts, &vec![false; texts.len()], message, source, lang)
+}
+
+fn check_with(texts: &[&str], clarify: &[bool], message: &str, source: &str, lang: Lang) -> Vec<Vec<Issue>> {
     texts
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let mut v = reply_issues(t, message, source, lang);
+            let mut v = issues_with(t, message, source, lang, clarify[i]);
             if let Some(j) = (0..i).find(|&j| similarity(t, texts[j]) >= SIMILAR_AT) {
                 v.push(Issue::TooSimilar(j));
             }
@@ -366,7 +426,7 @@ mod tests {
         let r = "我今天下午三点前给你准话。";
         let got = reply_issues(r, MSG_ZH, MSG_ZH, Lang::Zh);
         assert!(got.contains(&Issue::Invented("今天".into())), "{got:?}");
-        assert!(got.contains(&Issue::Invented("三点".into())), "{got:?}");
+        assert!(got.iter().any(|i| matches!(i, Issue::Invented(v) if v.contains("三点"))), "{got:?}");
         assert!(reply_issues("我[时间]前给你准话，周五的事我先确认。", MSG_ZH, MSG_ZH, Lang::Zh).is_empty());
         let got = reply_issues("I'll send an update by 5pm tomorrow.", MSG_EN, MSG_EN, Lang::En);
         assert!(got.contains(&Issue::Invented("5".into())), "{got:?}");
@@ -385,7 +445,6 @@ mod tests {
         for r in [
             "我正在处理，大概 [进度] 什么时候能给您？",
             "我明天早上九点前可以发给您，您看这个时间可以吗？",
-            "我需要确认一下具体需要哪个部分，您看 [具体细节] 吗？",
             // The sender's own deadline asked back, in other words (明早 = 明天早上).
             "我需要确认一下数据范围，明天早上九点前可以吗？",
         ] {
@@ -395,6 +454,53 @@ mod tests {
         // Asking for something the sender knows is fine.
         assert!(reply_issues("好的，需要用哪个版本的数据？", m, m, Lang::Zh).is_empty());
         assert!(reply_issues("I have a conflict then, could we do [time] instead?", MSG_EN, MSG_EN, Lang::En).is_empty());
+    }
+
+    #[test]
+    fn clarifying_questions_are_not_echoes() {
+        // Asking for a deadline is fine when the message gave none.
+        let m = "那个东西你再弄一下吧，尽快";
+        assert!(reply_issues("您希望我什么时候完成？", m, m, Lang::Zh).is_empty(), "{:?}", reply_issues("您希望我什么时候完成？", m, m, Lang::Zh));
+        let e = "Can you update the onboarding slides?";
+        assert!(reply_issues("When should I have this done by?", e, e, Lang::En).is_empty());
+        // ...but not when the message already set one.
+        let d = "睡了吗？明早九点前把数据再跑一遍发我";
+        assert!(names(&reply_issues("我什么时候能发给您？", d, d, Lang::Zh)).contains(&"echo"));
+        // Short CJK clarifiers share a few characters with the message by nature.
+        assert!(reply_issues("能上线吗？", MSG_ZH, MSG_ZH, Lang::Zh).is_empty());
+        // Proposing a value through a placeholder is not asking back.
+        assert!(reply_issues("能否延到 [时间]吗？", MSG_ZH, MSG_ZH, Lang::Zh).is_empty());
+        assert!(reply_issues("您看 [具体细节] 吗？", MSG_ZH, MSG_ZH, Lang::Zh).is_empty());
+        // A Clarify reply may ask about timing even if the message has a time;
+        // the same question as Accept is an echo.
+        use crate::reply::analysis::Stance;
+        let t = ["我什么时候需要交给您？"];
+        assert!(check_options(&t, &[Some(Stance::Clarify)], d, d, Lang::Zh)[0].is_empty());
+        assert!(names(&check_options(&t, &[Some(Stance::Accept)], d, d, Lang::Zh)[0]).contains(&"echo"));
+        // A Clarify that repeats the message's own question is still an echo.
+        let q = ["周五前能上线吗？"];
+        assert!(names(&check_options(&q, &[Some(Stance::Clarify)], MSG_ZH, MSG_ZH, Lang::Zh)[0]).contains(&"echo"));
+    }
+
+    #[test]
+    fn counted_points_are_not_clock_times() {
+        let m = "方案你看一下";
+        assert!(reply_issues("好的，有两点想确认一下。", m, m, Lang::Zh).is_empty(), "{:?}", reply_issues("好的，有两点想确认一下。", m, m, Lang::Zh));
+        assert!(reply_issues("这三点我都同意。", m, m, Lang::Zh).is_empty());
+        assert!(names(&reply_issues("我九点前发你。", m, m, Lang::Zh)).contains(&"invented"));
+        assert!(names(&reply_issues("下午两点可以。", m, m, Lang::Zh)).contains(&"invented"));
+    }
+
+    #[test]
+    fn a_vague_request_is_short_with_a_vague_object_and_no_deadline() {
+        assert!(is_vague("那个东西你再弄一下吧，尽快"));
+        assert!(is_vague("Can we chat about the project at some point?"));
+        assert!(is_vague("这个你看看"));
+        assert!(!is_vague("这个需求周五前能上线吗？客户在催"));
+        assert!(!is_vague("Can you join the 3pm call with the client?"));
+        assert!(!is_vague("Could you look at my PR when you have time?"));
+        assert!(!is_vague("客户又提了几个小改动，我觉得都不难，你顺手一起做了吧，下周一一起上线"));
+        assert!(!is_vague("Can you also add PDF export and a scheduling option? Should be quick."));
     }
 
     #[test]
@@ -417,7 +523,9 @@ mod tests {
         assert!(reply_issues("I'll confirm by [time].", MSG_EN, MSG_EN, Lang::En).is_empty());
         assert!(reply_issues("Could we do [alternative time]?", MSG_EN, MSG_EN, Lang::En).is_empty());
         assert!(reply_issues("我和[相关部门/同事]确认一下。", MSG_ZH, MSG_ZH, Lang::Zh).is_empty());
-        let r = "I'll confirm by [the time you are free next week].";
+        assert!(reply_issues("我和[需要对方提供的数据范围]对一下。", MSG_ZH, MSG_ZH, Lang::Zh).is_empty());
+        assert!(reply_issues("I'll confirm by [the date the vendor replies].", MSG_EN, MSG_EN, Lang::En).is_empty());
+        let r = "I'll confirm by [the exact time you will be free next week].";
         assert!(names(&reply_issues(r, MSG_EN, MSG_EN, Lang::En)).contains(&"placeholder"));
     }
 
@@ -453,6 +561,13 @@ mod tests {
         assert!(!off("具体是哪几个功能？", Clarify));
         assert!(off("收到，后续有什么要我跟进的吗？", Acknowledge));
         assert!(!off("收到，谢谢。", Acknowledge));
+        // Closing phrases do not make an agreement conditional.
+        assert!(!off("Sure, I'll send it today. Let me know if you need anything else.", Accept));
+        assert!(!off("好的，我来做，有问题随时找我。", Accept));
+        assert!(!off("好的，我来跟进，如果有需要随时找我。", Accept));
+        assert!(off("好的，如果来得及我就做。", Accept));
+        // An agreement that is a question is not an agreement.
+        assert!(off("Sure, when works best for you to chat about the project?", Accept));
         // Stances without a rule never fail.
         assert!(!off("好的。", Answer) && !off("好的。", Own) && !off("好的。", Next));
     }
