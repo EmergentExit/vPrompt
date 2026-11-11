@@ -9,7 +9,7 @@ use crate::redact::redact;
 use crate::template::page_lang::spoken_lang;
 
 /// Bump on every reply prompt change.
-pub const REPLY_PROMPT_VERSION: &str = "r1";
+pub const REPLY_PROMPT_VERSION: &str = "r2";
 
 const ANALYZE_ZH: &str = include_str!("../prompt/reply/analyze_zh.md");
 const ANALYZE_EN: &str = include_str!("../prompt/reply/analyze_en.md");
