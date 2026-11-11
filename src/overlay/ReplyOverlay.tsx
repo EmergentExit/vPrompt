@@ -272,7 +272,10 @@ export default function ReplyOverlay({
               >
                 <kbd>{i + 1}</kbd>
                 <div className="rp-card-body">
-                  <div className="rp-text">{r ? r.text : " "}</div>
+                  <div className="rp-text">
+                    {r?.stance && <span className="rp-stance">{t[`stance_${r.stance}` as "stance_accept"]}</span>}
+                    {r ? r.text : " "}
+                  </div>
                   {r && (
                     <div className="rp-why">
                       <span className="rp-k">{t.replyReason}</span>

@@ -143,7 +143,20 @@ export interface DownloadEvent {
 
 export type RiskLevel = "low" | "medium" | "high";
 
+export type ReplyStance =
+  | "accept"
+  | "conditional"
+  | "defer"
+  | "pushback"
+  | "answer"
+  | "clarify"
+  | "own"
+  | "acknowledge"
+  | "next";
+
 export interface ReplyChoice {
+  /** The slot the reply fills (shown as a small tag); null when unknown. */
+  stance?: ReplyStance | null;
   text: string;
   reason: string;
   analysis: string;

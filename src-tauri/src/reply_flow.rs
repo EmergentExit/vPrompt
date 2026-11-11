@@ -99,7 +99,7 @@ fn analysis_json(a: &Analysis) -> Value {
         "kind": "choices",
         "intent": a.intent,
         "risk": {"level": a.risk.level.as_str(), "reason": a.risk.reason},
-        "replies": a.replies.iter().map(|r| json!({"text": r.text, "reason": r.reason, "analysis": r.analysis})).collect::<Vec<_>>(),
+        "replies": a.replies.iter().map(|r| json!({"stance": r.stance.map(|s| s.as_str()), "text": r.text, "reason": r.reason, "analysis": r.analysis})).collect::<Vec<_>>(),
     })
 }
 
@@ -643,6 +643,9 @@ mod tests {
         analysis_delay: Duration,
         rewrite_delay: Duration,
         replies: usize,
+        /// Reply 3 asks the message back (the quality pass repairs it).
+        echo: bool,
+        repair_delay: Duration,
         seen: Mutex<Vec<(String, String)>>,
     }
     impl ReplyChat {
@@ -650,7 +653,24 @@ mod tests {
             Self::with(Duration::ZERO, Duration::ZERO)
         }
         fn with(analysis_delay: Duration, rewrite_delay: Duration) -> Arc<Self> {
-            Arc::new(Self { analysis_delay, rewrite_delay, replies: 4, seen: Mutex::new(vec![]) })
+            Arc::new(Self {
+                analysis_delay,
+                rewrite_delay,
+                replies: 4,
+                echo: false,
+                repair_delay: Duration::ZERO,
+                seen: Mutex::new(vec![]),
+            })
+        }
+        fn echoing(repair_delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                analysis_delay: Duration::ZERO,
+                rewrite_delay: Duration::ZERO,
+                replies: 4,
+                echo: true,
+                repair_delay,
+                seen: Mutex::new(vec![]),
+            })
         }
         fn requests(&self, kind: &str) -> Vec<String> {
             self.seen.lock().unwrap().iter().filter(|(k, _)| k == kind).map(|(_, m)| m.clone()).collect()
@@ -664,15 +684,28 @@ mod tests {
             s: &Value,
             _n: usize,
         ) -> vprompt_core::client::Result<BoxStream<'static, vprompt_core::client::Result<String>>> {
-            let analysis = s["required"].to_string().contains("replies");
+            // The local analysis schema is an anyOf of stance plans; the repair
+            // schema is one option; the rewrite schema is `{text}`.
+            let analysis = s.to_string().contains("\"replies\"");
+            let repair = !analysis && s["required"].to_string().contains("analysis");
             let all: String = m.iter().map(|x| x.content.as_str()).collect::<Vec<_>>().join("\n");
-            self.seen.lock().unwrap().push((if analysis { "analysis" } else { "rewrite" }.into(), all));
+            let kind = if analysis { "analysis" } else if repair { "repair" } else { "rewrite" };
+            self.seen.lock().unwrap().push((kind.into(), all));
             let body = if analysis {
                 tokio::time::sleep(self.analysis_delay).await;
+                // Distinct, clean replies, so the quality pass makes no repair call.
+                let mut texts = ["好的，我[时间]前确认", "可以，前提是[条件]", "我先核对[进度]再回你", "手上排不开，换个人行吗"];
+                if self.echo {
+                    texts[2] = "我在确认，周五前能上线吗？";
+                }
+                let stances = ["accept", "conditional", "defer", "pushback"];
                 let replies: Vec<Value> = (0..self.replies)
-                    .map(|i| json!({"text": format!("回复{i}：我[时间]前确认"), "reason": "稳", "analysis": "效果"}))
+                    .map(|i| json!({"stance": stances[i % 4], "text": texts[i % texts.len()], "reason": "稳", "analysis": "效果"}))
                     .collect();
                 json!({"intent": "催上线", "risk": {"level": "high", "reason": "承诺"}, "replies": replies}).to_string()
+            } else if repair {
+                tokio::time::sleep(self.repair_delay).await;
+                json!({"text": "我先确认影响范围，[时间]前给你准话", "reason": "留出确认时间", "analysis": "不立刻承诺"}).to_string()
             } else {
                 tokio::time::sleep(self.rewrite_delay).await;
                 json!({"text": "改写后的回复"}).to_string()
@@ -894,7 +927,7 @@ mod tests {
         *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
         to_choices(&r).await;
         assert!(r.c.reply_pick(7).is_err());
-        assert_eq!(r.c.reply_pick(1).unwrap(), "回复1：我[时间]前确认");
+        assert_eq!(r.c.reply_pick(1).unwrap(), "可以，前提是[条件]");
         assert_eq!(r.c.reply_stage(), Stage::Editing);
         r.c.reply_back().unwrap();
         assert_eq!(r.c.reply_stage(), Stage::Choices);
@@ -968,6 +1001,35 @@ mod tests {
         wait_until("choices", 5, || r.c.reply_stage() == Stage::Choices).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(kinds(&r).iter().filter(|k| *k == "choices").count(), 1, "{:?}", kinds(&r));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failing_reply_is_repaired_before_the_choices_show() {
+        let chat = ReplyChat::echoing(Duration::ZERO);
+        let r = reply_rig(chat.clone(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        to_choices(&r).await;
+        assert_eq!(chat.requests("repair").len(), 1);
+        assert_eq!(kinds(&r), vec!["reading", "analyzing", "choices"], "one choices event, after the repair");
+        let c = last_reply(&r, "choices").unwrap();
+        assert_eq!(c["replies"][2]["text"], "我先确认影响范围，[时间]前给你准话");
+        assert_eq!(c["replies"][2]["stance"], "defer");
+        assert_eq!(c["replies"][0]["stance"], "accept");
+        assert_eq!(r.c.reply_pick(2).unwrap(), "我先确认影响范围，[时间]前给你准话");
+        assert_eq!(r.c.last_reply_line(), "reply_assist: source=teams_uia msgs=3 risk=h choices=4 ms=0");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn discard_during_a_repair_drops_the_late_result() {
+        let chat = ReplyChat::echoing(Duration::from_millis(300));
+        let r = reply_rig(chat.clone(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        press(&r).await;
+        wait_until("repair", 5, || !chat.requests("repair").is_empty()).await;
+        r.c.reply_cancel();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(r.c.reply_stage(), Stage::Idle);
+        assert!(!kinds(&r).contains(&"choices".to_string()), "{:?}", kinds(&r));
     }
 
     #[tokio::test(flavor = "multi_thread")]

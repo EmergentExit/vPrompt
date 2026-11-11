@@ -150,6 +150,7 @@ kbd { font: inherit; font-size: 10px; border: 1px solid #4a505a; border-radius: 
 .rp-why .rp-k:first-child { margin-left: 0; }
 .rp-skel { flex: 1; height: 12px; border-radius: 4px; background: linear-gradient(90deg, #2a2e36, #343841, #2a2e36); background-size: 200% 100%; animation: rp-shine 1.2s linear infinite; }
 @keyframes rp-shine { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.rp-stance { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 6px; margin-right: 6px; border-radius: 4px; background: #2b3550; color: #a8c4ff; vertical-align: 1px; }
 .rp-badge { flex: none; font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 9px; }
 .rp-badge.low { background: #1e3a2a; color: #81c995; }
 .rp-badge.medium { background: #3d3317; color: #fdd663; }
