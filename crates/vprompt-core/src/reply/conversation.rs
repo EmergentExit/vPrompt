@@ -38,8 +38,6 @@ pub struct ChatSnapshot {
     /// Horizontal bounds of the message list (0, 0 when unknown).
     pub list_left: i32,
     pub list_right: i32,
-    /// Signed-in user's display name, when the window exposes it.
-    pub me: Option<String>,
 }
 
 /// One parsed message.
@@ -57,8 +55,6 @@ pub struct Message {
 pub enum OwnBy {
     /// Own-message class markers in the UIA tree (Fluent `ChatMyMessage` etc.).
     Marker,
-    /// Author equals the signed-in display name.
-    Name,
     /// Own messages are right-aligned in the list.
     Alignment,
     /// Nothing told them apart: every message counts as the other side's.
@@ -219,30 +215,25 @@ fn right_aligned(it: &RawItem, left: i32, right: i32) -> bool {
 }
 
 /// Parses raw items into messages and decides own vs other:
-/// 1. own/other class markers (Fluent `ChatMyMessage`, ...) when any item has one;
-/// 2. else the signed-in display name, when it matches an author;
-/// 3. else alignment: right-aligned bubbles are own;
-/// 4. else every message is the other side's.
+/// 1. class markers (Fluent `ChatMyMessage` / `ChatMessage`, ...) when any item
+///    has one; then only a positive marker decides, and items without one are
+///    of unknown side and left out;
+/// 2. else alignment: right-aligned bubbles are own (a guess);
+/// 3. else every message counts as the other side's (no evidence at all).
 ///
-/// Messages without an author continue the previous message: an other-side
-/// message inherits the last other-side author, and with the name rule an
-/// authorless message keeps the previous message's side.
+/// Only 1 is positive evidence (`trusted`); callers that must not mistake the
+/// user's own text for the other side's fall back when it is not.
+/// An other-side message without an author continues the last other-side
+/// author, except when no side evidence exists at all.
 pub fn parse_snapshot(snap: &ChatSnapshot) -> (Vec<Message>, OwnBy) {
     let parsed: Vec<(&RawItem, Split)> =
         snap.items.iter().filter_map(|it| split_item(it).map(|s| (it, s))).collect();
     let markers: Vec<Option<Marker>> = parsed.iter().map(|(it, _)| marker(&it.class)).collect();
-    let me = snap.me.as_deref().map(str::trim).filter(|m| !m.is_empty());
-    let name_hit = |a: &Option<String>| match (a, me) {
-        (Some(a), Some(me)) => a.trim().eq_ignore_ascii_case(me),
-        _ => false,
-    };
     let aligned: Vec<bool> =
         parsed.iter().map(|(it, _)| right_aligned(it, snap.list_left, snap.list_right)).collect();
 
     let by = if markers.iter().any(Option::is_some) {
         OwnBy::Marker
-    } else if parsed.iter().any(|(_, (a, ..))| name_hit(a)) {
-        OwnBy::Name
     } else if aligned.iter().any(|x| *x) {
         OwnBy::Alignment
     } else {
@@ -253,16 +244,18 @@ pub fn parse_snapshot(snap: &ChatSnapshot) -> (Vec<Message>, OwnBy) {
     let mut last_other_author: Option<String> = None;
     for (i, (_, (author, time, text))) in parsed.into_iter().enumerate() {
         let own = match by {
-            OwnBy::Marker => markers[i] == Some(Marker::Own),
-            OwnBy::Name => match &author {
-                Some(_) => name_hit(&author),
-                None => out.last().is_some_and(|m| m.own),
+            OwnBy::Marker => match markers[i] {
+                Some(Marker::Own) => true,
+                Some(Marker::Other) => false,
+                None => continue, // unknown side
             },
             OwnBy::Alignment => aligned[i],
             OwnBy::None => false,
         };
         let author = if own {
             None
+        } else if by == OwnBy::None {
+            author
         } else {
             let a = author.or_else(|| last_other_author.clone());
             if a.is_some() {
@@ -273,6 +266,11 @@ pub fn parse_snapshot(snap: &ChatSnapshot) -> (Vec<Message>, OwnBy) {
         out.push(Message { author, time, text, own });
     }
     (out, by)
+}
+
+/// True when the own/other decision rests on positive evidence (class markers).
+pub fn trusted(by: OwnBy) -> bool {
+    by == OwnBy::Marker
 }
 
 /// The newest contiguous block of messages not written by the user, plus up to
@@ -324,7 +322,7 @@ mod tests {
     }
 
     fn snap(items: Vec<RawItem>) -> ChatSnapshot {
-        ChatSnapshot { items, list_left: 0, list_right: 1000, me: None }
+        ChatSnapshot { items, list_left: 0, list_right: 1000 }
     }
 
     #[test]
@@ -354,8 +352,8 @@ mod tests {
     fn continuation_messages_inherit_the_author() {
         // Teams shows the name once for consecutive messages of one person.
         let s = snap(vec![
-            item(&["Alice", "10:30", "在吗"], "", 0, 600),
-            item(&["10:31", "这个需求周五前能上线吗？"], "", 0, 600),
+            item(&["Alice", "10:30", "在吗"], "fui-ChatMessage", 0, 600),
+            item(&["10:31", "这个需求周五前能上线吗？"], "fui-ChatMessage", 0, 600),
         ]);
         let (m, _) = parse_snapshot(&s);
         assert_eq!(m[1].author.as_deref(), Some("Alice"));
@@ -386,17 +384,37 @@ mod tests {
     }
 
     #[test]
-    fn signed_in_name_decides_without_markers() {
-        let mut s = snap(vec![
-            item(&["Alice", "10:30", "周五能上线吗"], "", 0, 600),
-            item(&["Wei Zhang", "10:31", "我看一下"], "", 0, 600),
+    fn with_markers_only_a_positive_other_marker_counts_as_the_other_side() {
+        // The user's own reply lost its marker (markup change): it must not
+        // become the "manager's" message, and it gets no inherited author.
+        let s = snap(vec![
+            item(&["王经理", "10:30", "周五能上线吗"], "fui-ChatMessage", 0, 600),
+            item(&["10:31", "我看一下"], "some-new-class", 0, 1000),
         ]);
-        s.me = Some("wei zhang".into());
         let (m, by) = parse_snapshot(&s);
-        assert_eq!(by, OwnBy::Name);
-        assert!(!m[0].own);
-        assert!(m[1].own);
+        assert_eq!(by, OwnBy::Marker);
+        assert!(trusted(by));
+        assert_eq!(m.len(), 1, "the unmarked item is unknown and left out: {m:?}");
+        let c = target_block(&m).unwrap();
+        assert_eq!(c.target_text(), "周五能上线吗");
+        assert_eq!(c.target_author(), Some("王经理"));
     }
+
+    #[test]
+    fn without_markers_the_sides_are_untrusted_and_no_author_is_inherited() {
+        // Full-width items (e.g. the ListItem fallback): the newest one may be the user's own.
+        let s = snap(vec![
+            item(&["王经理", "10:30", "周五能上线吗"], "", 0, 1000),
+            item(&["10:31", "我看一下"], "", 0, 1000),
+        ]);
+        let (m, by) = parse_snapshot(&s);
+        assert_eq!(by, OwnBy::None);
+        assert!(!trusted(by), "callers must not trust these sides");
+        assert_eq!(m[1].author, None, "unknown side: never labelled with the other author");
+        // Alignment is a guess as well.
+        assert!(!trusted(OwnBy::Alignment));
+    }
+
 
     #[test]
     fn right_aligned_bubbles_are_own_without_markers_or_name() {

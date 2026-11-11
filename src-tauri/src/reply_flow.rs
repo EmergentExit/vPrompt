@@ -9,13 +9,14 @@
 //! log line per analysis carries counts only.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use vprompt_core::prompt::lang::Lang;
 use vprompt_core::reply::analysis::{Analysis, Source, reply_line};
-use vprompt_core::reply::conversation::{Conversation, parse_snapshot, target_block};
+use vprompt_core::reply::conversation::{Conversation, parse_snapshot, target_block, trusted};
 use vprompt_core::reply::prompt::reply_lang;
 use vprompt_core::reply::run::{analyze, rewrite};
 use vprompt_core::template as tpl;
@@ -74,7 +75,10 @@ pub struct ReplyState {
 }
 
 /// Longest wait for the Teams UIA read before falling back to the selection.
+#[cfg(not(test))]
 const UIA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+#[cfg(test)]
+const UIA_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(150);
 /// The "select the message first" notice hides itself after this long.
 const NOTICE_HIDE: std::time::Duration = std::time::Duration::from_secs(4);
 
@@ -123,6 +127,11 @@ impl Controller {
             }
             if st.mic_test {
                 crate::logging::info("reply hotkey: ignored (microphone test running)");
+                return;
+            }
+            if st.reply.stage == Stage::Reading {
+                // A read (UIA / Ctrl+C) is running: a second one would race it.
+                crate::logging::info("reply hotkey: ignored (still reading)");
                 return;
             }
             // A dictation in progress gives way.
@@ -177,17 +186,28 @@ impl Controller {
         let info = self.d.focus.window_info(target).unwrap_or_default();
         // The window title / process are used here only and dropped.
         let teams = tpl::detect(&info.process, &info.title, &[]).id == tpl::TEAMS;
-        if teams {
-            let chat = self.d.chat.clone();
-            let read = self.rt.spawn_blocking(move || chat.read_chat(target));
+        // A read abandoned at the timeout may still be running: never start a second one.
+        if teams && !self.uia_busy.swap(true, Ordering::SeqCst) {
+            let (chat, busy) = (self.d.chat.clone(), self.uia_busy.clone());
+            let read = self.rt.spawn_blocking(move || {
+                let r = chat.read_chat(target);
+                busy.store(false, Ordering::SeqCst);
+                r
+            });
             if let Ok(Ok(Some(snap))) = tokio::time::timeout(UIA_TIMEOUT, read).await {
                 let (msgs, by) = parse_snapshot(&snap);
                 crate::logging::debug(&format!("reply: teams items={} own_by={by:?}", msgs.len()));
-                if let Some(c) = target_block(&msgs) {
-                    return (Some(c), Source::TeamsUia);
+                // Only positive own/other evidence is used: otherwise the user's own
+                // reply could be presented as the other side's message.
+                if trusted(by) {
+                    if let Some(c) = target_block(&msgs) {
+                        return (Some(c), Source::TeamsUia);
+                    }
                 }
             }
             crate::logging::info("reply: teams conversation not readable; trying the selection");
+        } else if teams {
+            crate::logging::info("reply: an earlier teams read is still running; trying the selection");
         }
         let (sel, focus) = (self.d.selection.clone(), self.d.focus.clone());
         let copied = self
@@ -197,7 +217,7 @@ impl Controller {
                     // Our overlay is in front: Ctrl+C must reach the chat window.
                     focus.restore(target);
                 }
-                sel.copy_selection()
+                sel.copy_selection(target)
             })
             .await
             .ok()
@@ -772,6 +792,61 @@ mod tests {
         assert_eq!(r.chat.reads.lock().unwrap().len(), 1);
         assert_eq!(r.selection.calls.load(Ordering::SeqCst), 1);
         assert!(r.c.last_reply_line().contains("source=selection"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn teams_items_without_side_markers_are_not_trusted() {
+        // No class markers (e.g. a Teams markup change): the newest item may be
+        // the user's own reply, so the UIA result is not used at all.
+        let r = reply_rig(ReplyChat::new(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(ChatSnapshot {
+            items: vec![item(&["王经理", "10:30", MSG], ""), item(&["10:31", "我看一下"], "")],
+            ..Default::default()
+        });
+        *r.selection.text.lock().unwrap() = Some(MSG.into());
+        to_choices(&r).await;
+        assert_eq!(r.selection.calls.load(Ordering::SeqCst), 1);
+        let q = last_reply(&r, "analyzing").unwrap();
+        assert_eq!(q["quote"]["text"], MSG);
+        assert!(q["quote"]["author"].is_null(), "no author is claimed for a selection");
+        assert!(r.c.last_reply_line().contains("source=selection"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ctrl_c_is_aimed_at_the_window_of_the_press() {
+        let r = reply_rig(ReplyChat::new(), "chrome.exe");
+        *r.selection.text.lock().unwrap() = Some(MSG.into());
+        to_choices(&r).await;
+        assert_eq!(*r.selection.targets.lock().unwrap(), vec![TEAMS_HWND]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_press_while_reading_is_ignored() {
+        let r = reply_rig(ReplyChat::new(), "chrome.exe");
+        *r.selection.text.lock().unwrap() = Some(MSG.into());
+        *r.selection.delay.lock().unwrap() = Duration::from_millis(300);
+        press(&r).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        press(&r).await;
+        wait_until("choices", 5, || r.c.reply_stage() == Stage::Choices).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(r.selection.calls.load(Ordering::SeqCst), 1, "one copy at a time");
+        assert_eq!(kinds(&r).iter().filter(|k| *k == "reading").count(), 1, "{:?}", kinds(&r));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stuck_uia_read_is_not_started_twice() {
+        let r = reply_rig(ReplyChat::new(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        // Longer than the (test) UIA timeout: the read is abandoned, the selection used.
+        *r.chat.delay.lock().unwrap() = UIA_TIMEOUT * 4;
+        *r.selection.text.lock().unwrap() = Some(MSG.into());
+        to_choices(&r).await;
+        assert!(r.c.last_reply_line().contains("source=selection"));
+        // A new press while that read is still running skips UIA.
+        to_choices(&r).await;
+        assert_eq!(r.chat.reads.lock().unwrap().len(), 1);
+        assert_eq!(r.selection.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]

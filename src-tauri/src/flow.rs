@@ -150,7 +150,8 @@ pub struct Deps {
 
 /// The foreground window's selected text (blocking; restores the clipboard).
 pub trait SelectionSource: Send + Sync {
-    fn copy_selection(&self) -> Option<String>;
+    /// Ctrl+C goes only to `target` (None when it is no longer in front).
+    fn copy_selection(&self, target: WindowHandle) -> Option<String>;
 }
 
 #[path = "reply_flow.rs"]
@@ -371,6 +372,8 @@ pub struct Controller {
     /// Serializes press / release / choose / cancel / pick.
     ops: Mutex<()>,
     st: Mutex<State>,
+    /// A Teams UIA read is running (it may outlive its timeout; never start two).
+    uia_busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -405,6 +408,7 @@ impl Controller {
             d,
             rt,
             ops: Mutex::new(()),
+            uia_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             st: Mutex::new(State {
                 seq: 0,
                 phase: Phase::Idle,
@@ -1588,10 +1592,13 @@ pub(crate) mod tests {
     pub struct FakeChatReader {
         pub snap: Mutex<Option<vprompt_core::reply::conversation::ChatSnapshot>>,
         pub reads: Mutex<Vec<WindowHandle>>,
+        /// How long a read takes.
+        pub delay: Mutex<Duration>,
     }
     impl crate::platform::ChatReader for FakeChatReader {
         fn read_chat(&self, h: WindowHandle) -> Option<vprompt_core::reply::conversation::ChatSnapshot> {
             self.reads.lock().unwrap().push(h);
+            std::thread::sleep(*self.delay.lock().unwrap());
             self.snap.lock().unwrap().clone()
         }
     }
@@ -1601,10 +1608,15 @@ pub(crate) mod tests {
     pub struct FakeSelection {
         pub text: Mutex<Option<String>>,
         pub calls: AtomicUsize,
+        pub targets: Mutex<Vec<WindowHandle>>,
+        /// How long the copy takes.
+        pub delay: Mutex<Duration>,
     }
     impl SelectionSource for FakeSelection {
-        fn copy_selection(&self) -> Option<String> {
+        fn copy_selection(&self, target: WindowHandle) -> Option<String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.targets.lock().unwrap().push(target);
+            std::thread::sleep(*self.delay.lock().unwrap());
             self.text.lock().unwrap().clone()
         }
     }

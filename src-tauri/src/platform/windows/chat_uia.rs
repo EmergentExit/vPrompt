@@ -150,7 +150,7 @@ fn read(hwnd: HWND) -> Option<ChatSnapshot> {
     let items: Vec<RawItem> = roots.iter().map(|r| raw_item(&uia, r)).collect();
     let list_left = roots.iter().map(|r| r.left).min().unwrap_or(0);
     let list_right = roots.iter().map(|r| r.right).max().unwrap_or(0);
-    Some(ChatSnapshot { items, list_left, list_right, me: None })
+    Some(ChatSnapshot { items, list_left, list_right })
 }
 
 impl ChatReader for UiaChatReader {

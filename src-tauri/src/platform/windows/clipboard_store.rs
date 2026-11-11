@@ -259,7 +259,7 @@ mod tests {
         let sel = [key(VK_CONTROL, none), key(a, none), key(a, KEYEVENTF_KEYUP), key(VK_CONTROL, KEYEVENTF_KEYUP)];
         unsafe { SendInput(&sel, std::mem::size_of::<INPUT>() as i32) };
         std::thread::sleep(Duration::from_millis(200));
-        let got = crate::selection::copy_selection(&WinClipboardStore, &WinKeys, crate::selection::Timing::default());
+        let got = crate::selection::copy_selection(&WinClipboardStore, &WinKeys, crate::selection::Timing::default(), &|| true);
         let after = WinClipboardStore.snapshot().expect("snapshot after");
         // Only our own child is closed; the Store Notepad may keep its window
         // in another process; close the probe tab by hand then.
