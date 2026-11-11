@@ -22,7 +22,19 @@
 - **r1**（首版）：云端整体很好。问题：en-call 的改写「make it shorter and say I need the agenda first」把回复改成了 "I need the agenda first."，丢了「我能参加」的立场。
 - **r2**：改写提示词加「保持原回复的立场；『短一点』只删多余的话」。云端 en-call 改写变成 "I can join if you send the agenda first."。本地 E2B：reason 常只写立场名称；en-numbers 改写删掉了原回复里的问题。
 - **r3**：reason 写「对用户的好处」、不只写立场名称、不能重复；改写保留原回复里的问题或请求。本地 en-numbers 改写保留了问题。
-- **r4**（最终）：本地模型把所有真实请求都判 medium。分析提示词加 3 条风险等级参考（通知→low，看 PR→medium，客户问是否承诺过交付→high；示例与测试消息不同），并写明「要你对客户或上级给出期限、承诺、表态或承担责任的，一律判 high；不要都判 medium」。
+- **r4**：本地模型把所有真实请求都判 medium。分析提示词加 3 条风险等级参考（通知→low，看 PR→medium，客户问是否承诺过交付→high；示例与测试消息不同），并写明「要你对客户或上级给出期限、承诺、表态或承担责任的，一律判 high；不要都判 medium」。
+- **r5**（最终）：E2B 在 r4 写出「周五上线大概率可以」这类没有依据的乐观判断。分析和改写提示词都加一条：不替用户判断可行性或把握，不写「大概率可以」「应该没问题」「基本能完成」/"most likely fine"、"should be doable"；用户没说过的进度或把握用 [进度]/[把握]（[progress]/[confidence]）占位，或在回复里先说要确认。
+
+## 无依据判断：本地 r4 → r5（zh-deadline，各跑 3 次）
+
+检查回复文本里是否出现「大概率 / 应该没问题·可以·能 / 基本能·可以 / 问题不大 / 有把握 / 有机会 / most likely / should be fine·doable / probably」。llama-server 用 temperature 0，同一提示词每次输出相同，3 次主要确认稳定。
+
+| 版本 | 3 次中出现次数 | 例子 |
+|---|---|---|
+| r4 | 3/3 | 我这边正在全力推进，周五上线大概率可以，我这边会尽快确认一下具体细节。 |
+| r5 | 0/3 | 我需要和开发确认一下具体进度和风险，我会在 [时间] 前给你一个确切的答复。 |
+
+r5 整批 5 条本地都没有出现这类判断；风险等级与 r4 相同（zh-deadline high、en-call medium、zh-present medium、en-numbers high、zh-info low），JSON 和改写都正常。r5 本地仍有小瑕疵：zh-deadline 第 1 条把问题反问回去（「周五能上线吗？」），zh-present 第 3 条的 reason 与内容不完全对应。云端 r5 未跑（key 已吊销，见下）。
 
 ## 风险等级：本地 r3 → r4（Gemma E2B，同一批消息）
 
@@ -41,10 +53,107 @@ r4 后本地 4 条里有 2 条跟云端对齐；zh-present（接下汇报并给�
 ## 结论
 
 - **JSON / 数量**：所有分析（云端 r3 4 次、本地 r3/r4 各 5 次）都是合法 JSON，每次 3–4 个回复，没有触发重试；风险等级都在 low/medium/high 内。
-- **不编造**：云端严格用占位符（[时间]、[condition]、[input]），对方消息里给出的信息（周五、3pm、leadership sync）直接引用。本地基本用占位符，但 E2B 有两处不够干净：占位符里写示例（`[具体时间，例如：今天下午]`），以及 r4 zh-deadline 第 1 条「周五上线大概率可以」，是没有依据的乐观判断。用户要在编辑框里核对。
+- **不编造**：云端严格用占位符（[时间]、[condition]、[input]），对方消息里给出的信息（周五、3pm、leadership sync）直接引用。本地基本用占位符，但 E2B 有两处不够干净：占位符里写示例（`[具体时间，例如：今天下午]`），以及 r4 zh-deadline 第 1 条「周五上线大概率可以」，是没有依据的乐观判断；r5 加了规则后不再出现（见上）。
 - **语言**：回复语言都跟随消息语言。
 - **改写**：云端 4/4 准确执行指令且保持立场；本地 5/5 执行了指令，「语气再软一点」时会顺带删一句次要内容。
 - **延迟**：云端分析 3–5 s、改写 1–3 s；本地（预热后）分析约 2–3.5 s、改写约 0.3–0.4 s。
+
+## 完整输出：本地 r5（Gemma E2B，最终提示词）
+
+### zh-deadline (local, Zh, analysis 2.9s)
+
+Message: 这个需求周五前能上线吗？客户在催
+
+- intent: 对方在催促你对需求上线时间给出明确的承诺。
+- risk: **high**: 涉及对客户的承诺和责任。
+
+| # | text | reason | analysis |
+|---|---|---|---|
+| 1 | 我这边正在跟开发确认一下，周五能上线吗？我尽快给你答复。 | 争取时间确认进度 | 争取时间，避免立即承诺，给内部确认时间。 |
+| 2 | 目前接口联调中，我这边会全力配合，争取按周五上线，需要我这边配合什么吗？ | 直接承诺并寻求配合 | 直接给出积极态度，并询问是否需要额外支持。 |
+| 3 | 我需要和开发确认一下具体进度和风险，我会在 [时间] 前给你一个确切的答复。 | 争取时间回复 | 推迟回复，给自己争取时间去确认准确的上线可能性。 |
+| 4 | 我这边会尽快把最新的进度同步给你，关于周五的上线时间，我需要先确认一下 [具体条件]，稍等。 | 有条件地争取时间 | 提出一个前提条件，让对方知道回复需要一个条件。 |
+
+Rewrite of #2 with 「语气再软一点，加上我今天下午三点前给准话」 (0.5s):
+
+- before: 目前接口联调中，我这边会全力配合，争取按周五上线，需要我这边配合什么吗？
+- after: 目前接口联调中，我这边会全力配合，我今天下午三点前给您准话，争取按周五上线，需要我这边配合什么吗？
+
+### en-call (local, En, analysis 3.1s)
+
+Message: Can you join the 3pm call with the client?
+
+- intent: Sarah is asking if the user is available and willing to attend a specific client call at 3 PM.
+- risk: **medium**: Agreeing commits the user's time and availability to a client meeting.
+
+| # | text | reason | analysis |
+|---|---|---|---|
+| 1 | Yes, I can join the 3 PM call with the client. | Directly accepts the request. | Confirms availability immediately, but requires the user to be free at that time. |
+| 2 | Let me quickly check my calendar and I'll confirm if I can make it by [time]. | Buys time to check schedule. | Allows the user to check availability before committing to the call. |
+| 3 | I have a conflict at 3 PM. Would it be possible for me to join a portion of it? | Politely declines and suggests an alternative. | Declines the full commitment but shows willingness to contribute partially. |
+| 4 | Who else needs to be on that call besides me? | Asks for necessary context. | Shifts focus to understanding the necessity of the user's attendance. |
+
+Rewrite of #2 with 「make it shorter and say I need the agenda first」 (0.3s):
+
+- before: Let me quickly check my calendar and I'll confirm if I can make it by [time].
+- after: Need the agenda first to check my calendar for the 3pm call.
+
+### zh-present (local, Zh, analysis 3.3s)
+
+Message: 下周的季度汇报你来讲吧 PPT 周三前发我看一下
+
+- intent: 李总要求用户负责下周二的季度汇报，并要求用户在周三前发送PPT供李总审阅。
+- risk: **medium**: 需要确认是否能按时完成汇报和PPT的准备工作。
+
+| # | text | reason | analysis |
+|---|---|---|---|
+| 1 | 好的，我确认一下时间安排，周三前把初稿发给您看。汇报部分我这边准备一下。 | 确认任务，表示积极配合 | 明确了收到任务，并为后续的准备工作做了铺垫。 |
+| 2 | 收到，我会在周三前把PPT发给您。汇报的细节我这边先梳理一下，[具体时间]后给您同步一下进度。 | 争取时间，先确认细节 | 给自己争取了时间来梳理内容，并承诺了后续的同步。 |
+| 3 | 没问题，我周三前把PPT发给您。汇报的框架和重点我先整理一下，[具体内容]方面我需要再确认一下。 | 有条件答应，需要确认细节 | 在答应的同时，提出了需要确认的具体事项，避免后续偏差。 |
+| 4 | 好的，我马上开始准备。关于汇报的侧重点，您希望我重点突出哪几个方面呢？ | 争取时间，询问方向 | 将焦点转回给对方，确保后续工作方向正确。 |
+
+Rewrite of #2 with 「改成我愿意讲，但是 PPT 要周四才能给」 (0.3s):
+
+- before: 收到，我会在周三前把PPT发给您。汇报的细节我这边先梳理一下，[具体时间]后给您同步一下进度。
+- after: 好的，我愿意来讲。PPT我周四给您。
+
+### en-numbers (local, En, analysis 2.9s)
+
+Message: Hey, the numbers in yesterday's report don't match the dashboard. Can you look into it before the leadership sync tomorrow morning?
+
+- intent: David is urgently asking me to investigate a discrepancy between the report and the dashboard before a leadership meeting.
+- risk: **high**: I need to commit to investigating and fixing a potential error before a high-stakes meeting.
+
+| # | text | reason | analysis |
+|---|---|---|---|
+| 1 | On it. I'll check the numbers against the dashboard right away and let you know what I find. | Acknowledge and confirm immediate action. | Shows immediate ownership and commitment to fixing the issue. |
+| 2 | Can you point me to exactly which numbers are mismatched so I can focus my investigation? | Request specific details for efficiency. | Gains necessary context to start the investigation faster. |
+| 3 | I'm looking into it now. I should have an update for you before [time]. | Set a clear expectation for follow-up. | Manages expectations by providing a specific timeline. |
+| 4 | I'll review it immediately. I'll flag anything critical for you before the sync. | Confirm review and promise a specific output. | Reassures David that the issue will be addressed before the deadline. |
+
+Rewrite of #2 with 「add that I'll send an update by 5pm today」 (0.4s):
+
+- before: Can you point me to exactly which numbers are mismatched so I can focus my investigation?
+- after: Can you point me to exactly which numbers are mismatched so I can focus my investigation? I'll send an update by 5pm today.
+
+### zh-info (local, Zh, analysis 1.9s)
+
+Message: 明天下午的周会取消了，大家知悉一下
+
+- intent: 告知周会取消，并希望大家知悉。
+- risk: **low**: 只是一个通知，无重大承诺或责任。
+
+| # | text | reason | analysis |
+|---|---|---|---|
+| 1 | 收到，知道了。 | 表示收到信息 | 简单确认，无额外沟通成本。 |
+| 2 | 好的，我这边同步一下相关信息。 | 表示会跟进 | 显得专业，表明会关注后续安排。 |
+| 3 | 没问题，谢谢王经理的通知。 | 表示感谢 | 礼貌回应，保持良好关系。 |
+
+Rewrite of #2 with 「加一句谢谢」 (0.3s):
+
+- before: 好的，我这边同步一下相关信息。
+- after: 好的，我这边同步一下相关信息，谢谢。
+
 
 ## 完整输出：本地 r4（Gemma E2B）
 

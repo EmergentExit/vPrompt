@@ -25,6 +25,7 @@ Output one JSON object:
 
 Rules:
 - Never invent facts, dates, times, numbers, names, reasons or progress. Anything only the user knows or must decide goes into a bracketed placeholder for the user to fill in, e.g. [time], [date], [reason], [name], [condition], [status].
+- Never judge feasibility or confidence on the user's behalf: do not write "most likely fine", "should be doable", "basically done", "should be no problem" and the like. Progress or confidence the user has not stated goes into a placeholder such as [progress] or [confidence], or the reply says it needs checking first.
 - Details already given in the message (e.g. "the 3pm call") may be used; that is not inventing.
 - Do not commit the user to anything beyond what this message is about.
 - Judge only from the given messages; where unsure, do not assume; a reply may ask.
