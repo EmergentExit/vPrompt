@@ -11,6 +11,8 @@ use crate::local::models::{LicenseAcceptance, ModelUrls};
 
 /// Ctrl+Alt+Space was the plan default but is taken by another program on the dev machine.
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
+/// Reply assistant (galgame-style choices for a chat message).
+pub const DEFAULT_REPLY_HOTKEY: &str = "Alt+Shift+R";
 pub const OUTPUT_LANGS: [&str; 3] = ["auto", "zh", "en"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -66,6 +68,8 @@ pub struct Settings {
     /// "auto" | "zh" | "en".
     pub output_lang: String,
     pub hotkey: String,
+    /// Reply assistant hotkey (pressed, not held). Inert until onboarding finishes.
+    pub reply_hotkey: String,
     /// Input device name; None = system default.
     pub mic: Option<String>,
     /// Folder for the installed hook copy; None = `%LOCALAPPDATA%\vPrompt\bin`.
@@ -136,6 +140,7 @@ impl Default for Settings {
             mode: Mode::Cloud,
             output_lang: "auto".into(),
             hotkey: DEFAULT_HOTKEY.into(),
+            reply_hotkey: DEFAULT_REPLY_HOTKEY.into(),
             mic: None,
             hook_dir: None,
             models_dir: None,
@@ -239,6 +244,9 @@ impl Settings {
         if self.hotkey.trim().is_empty() {
             return Err("hotkey is empty".into());
         }
+        if self.reply_hotkey.trim().is_empty() {
+            return Err("reply_hotkey_empty".into());
+        }
         // Error codes carry the list index; the UI shows them next to that template.
         let mut ids = std::collections::HashSet::new();
         for (i, t) in self.templates.iter().enumerate() {
@@ -311,6 +319,22 @@ mod tests {
         // Corrupt file: defaults, no panic.
         std::fs::write(&p, "{not json").unwrap();
         assert_eq!(Settings::load_from(&p), d);
+    }
+
+    #[test]
+    fn reply_hotkey_defaults_roundtrips_and_is_validated() {
+        assert_eq!(Settings::default().reply_hotkey, "Alt+Shift+R");
+        // Settings files from before the reply assistant get the default.
+        let s: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Shift+Space","onboarded":true}"#).unwrap();
+        assert_eq!(s.reply_hotkey, DEFAULT_REPLY_HOTKEY);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let mut s = Settings::default();
+        s.reply_hotkey = "Ctrl+Alt+R".into();
+        s.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p).reply_hotkey, "Ctrl+Alt+R");
+        s.reply_hotkey = " ".into();
+        assert_eq!(s.validate().unwrap_err(), "reply_hotkey_empty");
     }
 
     #[test]

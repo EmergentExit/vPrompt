@@ -184,6 +184,50 @@ pub fn apply(
     Ok(new.to_string())
 }
 
+/// `apply` for the dictation and the reply hotkey together (`[dictation, reply]`).
+/// Both old registrations are released before the new ones are made, so the two
+/// can be swapped. On any failure the previous pair is registered again and
+/// nothing is saved; reply-hotkey errors carry a `reply_` prefix.
+pub fn apply_pair(
+    reg: &dyn Registrar,
+    active: [Option<&str>; 2],
+    new: [&str; 2],
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<[String; 2], String> {
+    parse(new[0])?;
+    parse(new[1]).map_err(|e| format!("reply_{e}"))?;
+    if parse(new[0]) == parse(new[1]) {
+        return Err("reply_hotkey_same".into());
+    }
+    let changed = active != [Some(new[0]), Some(new[1])];
+    let restore = |made: &[&str]| {
+        for m in made {
+            reg.unregister(m);
+        }
+        for a in active.iter().flatten() {
+            let _ = reg.register(a);
+        }
+    };
+    if changed {
+        for a in active.iter().flatten() {
+            reg.unregister(a);
+        }
+        for (i, n) in new.iter().enumerate() {
+            if let Err(e) = reg.register(n) {
+                restore(&new[..i]);
+                return Err(if i == 1 { format!("reply_{e}") } else { e });
+            }
+        }
+    }
+    if let Err(e) = save() {
+        if changed {
+            restore(&new);
+        }
+        return Err(e);
+    }
+    Ok([new[0].to_string(), new[1].to_string()])
+}
+
 /// User-facing reason for a hotkey that could not be registered.
 pub fn unavailable_message(lang: vprompt_core::prompt::lang::Lang, hotkey: &str) -> String {
     match lang {
@@ -287,6 +331,77 @@ mod tests {
         let r = FakeReg::default();
         assert!(apply(&r, Some("Ctrl+Shift+Space"), "Ctrl+Nope", || Ok(())).is_err());
         assert!(r.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn default_reply_hotkey_is_valid_and_differs() {
+        assert_eq!(normalize(crate::settings::DEFAULT_REPLY_HOTKEY).unwrap(), "Alt+Shift+R");
+        assert_ne!(crate::settings::DEFAULT_REPLY_HOTKEY, crate::settings::DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn apply_pair_registers_both_and_saves() {
+        let r = FakeReg::default();
+        let got = apply_pair(&r, [None, None], ["Ctrl+Shift+Space", "Alt+Shift+R"], || Ok(())).unwrap();
+        assert_eq!(got, ["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);
+        assert_eq!(*r.active.lock().unwrap(), vec!["Ctrl+Shift+Space", "Alt+Shift+R"]);
+
+        // Unchanged pair: nothing re-registered.
+        let r = FakeReg::default();
+        apply_pair(&r, [Some("Ctrl+Shift+Space"), Some("Alt+Shift+R")], ["Ctrl+Shift+Space", "Alt+Shift+R"], || Ok(()))
+            .unwrap();
+        assert!(r.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_pair_can_swap_the_two_hotkeys() {
+        let r = FakeReg::default();
+        r.active.lock().unwrap().extend(["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);
+        apply_pair(&r, [Some("Ctrl+Shift+Space"), Some("Alt+Shift+R")], ["Alt+Shift+R", "Ctrl+Shift+Space"], || Ok(()))
+            .unwrap();
+        let mut a = r.active.lock().unwrap().clone();
+        a.sort();
+        assert_eq!(a, vec!["Alt+Shift+R", "Ctrl+Shift+Space"], "both still registered after a swap");
+    }
+
+    #[test]
+    fn apply_pair_rejects_the_same_hotkey_twice() {
+        let r = FakeReg::default();
+        let e = apply_pair(&r, [None, None], ["Alt+Shift+R", "Alt+Shift+R"], || Ok(())).unwrap_err();
+        assert_eq!(e, "reply_hotkey_same");
+        assert!(r.calls.lock().unwrap().is_empty());
+        // An invalid reply hotkey is reported as a reply error and touches nothing.
+        let e = apply_pair(&r, [None, None], ["Ctrl+Shift+Space", "Alt+Nope"], || Ok(())).unwrap_err();
+        assert!(e.starts_with("reply_invalid_hotkey"), "{e}");
+        assert!(r.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_pair_restores_both_when_the_reply_hotkey_is_taken_or_save_fails() {
+        let r = FakeReg { taken: vec!["Alt+R".into()], ..Default::default() };
+        r.active.lock().unwrap().extend(["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);
+        let mut saved = false;
+        let e = apply_pair(&r, [Some("Ctrl+Shift+Space"), Some("Alt+Shift+R")], ["Ctrl+Alt+F9", "Alt+R"], || {
+            saved = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(e.starts_with("reply_hotkey_unavailable"), "{e}");
+        assert!(!saved);
+        let mut a = r.active.lock().unwrap().clone();
+        a.sort();
+        assert_eq!(a, vec!["Alt+Shift+R", "Ctrl+Shift+Space"]);
+
+        let r = FakeReg::default();
+        r.active.lock().unwrap().extend(["Ctrl+Shift+Space".to_string(), "Alt+Shift+R".to_string()]);
+        let e = apply_pair(&r, [Some("Ctrl+Shift+Space"), Some("Alt+Shift+R")], ["Ctrl+Alt+F9", "Alt+Shift+T"], || {
+            Err("save_failed: disk".into())
+        })
+        .unwrap_err();
+        assert_eq!(e, "save_failed: disk");
+        let mut a = r.active.lock().unwrap().clone();
+        a.sort();
+        assert_eq!(a, vec!["Alt+Shift+R", "Ctrl+Shift+Space"]);
     }
 
     #[test]
