@@ -1594,11 +1594,16 @@ pub(crate) mod tests {
         pub reads: Mutex<Vec<WindowHandle>>,
         /// How long a read takes.
         pub delay: Mutex<Duration>,
+        /// The read panics (a UIA/COM failure).
+        pub panic: AtomicBool,
     }
     impl crate::platform::ChatReader for FakeChatReader {
         fn read_chat(&self, h: WindowHandle) -> Option<vprompt_core::reply::conversation::ChatSnapshot> {
             self.reads.lock().unwrap().push(h);
             std::thread::sleep(*self.delay.lock().unwrap());
+            if self.panic.load(Ordering::SeqCst) {
+                panic!("reader crashed");
+            }
             self.snap.lock().unwrap().clone()
         }
     }

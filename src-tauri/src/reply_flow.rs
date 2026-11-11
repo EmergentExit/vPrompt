@@ -25,6 +25,14 @@ use super::{Controller, HIDE_AFTER_COPY, MAX_HOLD, MIN_HOLD, State, lock, prepar
 use crate::overlay::{self, Phase, UiEvent};
 use crate::platform::WindowHandle;
 
+/// Clears the flag when dropped (also while unwinding from a panic).
+struct ClearOnDrop(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// How a dictation-hotkey press is routed while a reply session exists.
 pub(super) enum Route {
     /// The edit box is open: record an instruction.
@@ -190,9 +198,9 @@ impl Controller {
         if teams && !self.uia_busy.swap(true, Ordering::SeqCst) {
             let (chat, busy) = (self.d.chat.clone(), self.uia_busy.clone());
             let read = self.rt.spawn_blocking(move || {
-                let r = chat.read_chat(target);
-                busy.store(false, Ordering::SeqCst);
-                r
+                // Released on return and on a panic inside the reader.
+                let _release = ClearOnDrop(busy);
+                chat.read_chat(target)
             });
             if let Ok(Ok(Some(snap))) = tokio::time::timeout(UIA_TIMEOUT, read).await {
                 let (msgs, by) = parse_snapshot(&snap);
@@ -832,6 +840,21 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(r.selection.calls.load(Ordering::SeqCst), 1, "one copy at a time");
         assert_eq!(kinds(&r).iter().filter(|k| *k == "reading").count(), 1, "{:?}", kinds(&r));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_panicking_uia_read_does_not_disable_uia() {
+        let r = reply_rig(ReplyChat::new(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        *r.selection.text.lock().unwrap() = Some(MSG.into());
+        r.chat.panic.store(true, Ordering::SeqCst);
+        to_choices(&r).await;
+        assert!(r.c.last_reply_line().contains("source=selection"));
+        // The next press reads Teams again.
+        r.chat.panic.store(false, Ordering::SeqCst);
+        to_choices(&r).await;
+        assert_eq!(r.chat.reads.lock().unwrap().len(), 2);
+        assert!(r.c.last_reply_line().contains("source=teams_uia"), "{}", r.c.last_reply_line());
     }
 
     #[tokio::test(flavor = "multi_thread")]
