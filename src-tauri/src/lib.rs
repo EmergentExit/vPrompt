@@ -13,6 +13,7 @@ mod migrate;
 mod overlay;
 mod platform;
 mod recorder;
+mod selection;
 mod settings;
 #[cfg(test)]
 mod soak;

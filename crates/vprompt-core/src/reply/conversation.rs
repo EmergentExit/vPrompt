@@ -24,6 +24,11 @@ pub struct RawItem {
     /// Horizontal bounds of the element in screen px (0, 0 when unknown).
     pub left: i32,
     pub right: i32,
+    /// Author / timestamp read from dedicated parts of the element (Fluent
+    /// `__author` / `__timestamp`); they win over the text heuristics and are
+    /// not repeated in `texts`.
+    pub author: Option<String>,
+    pub time: Option<String>,
 }
 
 /// What the reader returns for the visible conversation.
@@ -175,9 +180,12 @@ fn split_item(it: &RawItem) -> Option<Split> {
         }
         texts.push(t.to_string());
     }
-    let (mut author, mut time) = (None, None);
+    let slot = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let (mut author, mut time) = (slot(&it.author), slot(&it.time));
     let mut rest: &[String] = &texts;
-    if rest.len() >= 2 && !is_time(&rest[0]) && is_time(&rest[1]) {
+    if author.is_some() || time.is_some() {
+        // The reader found the parts: the texts are the body.
+    } else if rest.len() >= 2 && !is_time(&rest[0]) && is_time(&rest[1]) {
         author = Some(rest[0].clone());
         time = Some(rest[1].clone());
         rest = &rest[2..];
@@ -292,7 +300,23 @@ mod tests {
             class: class.into(),
             left,
             right,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn explicit_author_and_time_slots_win() {
+        let mut it = item(&["Alice 已向你发送消息", "能周五上线吗"], "fui-ChatMessage", 0, 600);
+        it.author = Some("Alice Wang".into());
+        it.time = Some("10:32".into());
+        let mut own = item(&["好的"], "fui-ChatMyMessage", 400, 1000);
+        own.time = Some("10:33".into());
+        let (m, _) = parse_snapshot(&snap(vec![it, own]));
+        assert_eq!(m[0].author.as_deref(), Some("Alice Wang"));
+        assert_eq!(m[0].time.as_deref(), Some("10:32"));
+        assert_eq!(m[0].text, "Alice 已向你发送消息\n能周五上线吗");
+        assert_eq!(m[1].time.as_deref(), Some("10:33"));
+        assert_eq!(m[1].text, "好的");
     }
 
     fn msg(author: Option<&str>, text: &str, own: bool) -> Message {

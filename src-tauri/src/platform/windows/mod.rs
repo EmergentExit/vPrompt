@@ -1,5 +1,7 @@
 pub mod audio;
 pub mod autostart;
+pub mod chat_uia;
+pub mod clipboard_store;
 pub mod clipboard;
 pub mod credentials;
 pub mod dialog;
@@ -18,6 +20,9 @@ pub fn default_platform() -> Platform {
         focus: Box::new(focus::WinFocus),
         credentials: Box::new(credentials::WinCredentials::default()),
         terminal: Box::new(terminal_uia::UiaTerminalReader),
+        chat: Box::new(chat_uia::UiaChatReader),
+        clipboard_store: Box::new(clipboard_store::WinClipboardStore),
+        keys: Box::new(clipboard_store::WinKeys),
     }
 }
 

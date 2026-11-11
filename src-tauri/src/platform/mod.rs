@@ -79,6 +79,41 @@ pub trait Credentials {
     fn delete(&self) -> Result<()>;
 }
 
+/// Everything that was on the clipboard, format by format (opaque bytes,
+/// restored as they were). Never logged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipboardSnapshot {
+    pub formats: Vec<(u32, Vec<u8>)>,
+}
+
+/// Clipboard access for the reply assistant's selection fallback.
+pub trait ClipboardStore {
+    /// Changes whenever the clipboard content changes.
+    fn sequence(&self) -> u32;
+    /// All formats that can be copied; Err when the clipboard cannot be read
+    /// (then nothing may overwrite it).
+    fn snapshot(&self) -> Result<ClipboardSnapshot>;
+    /// Puts a snapshot back (an empty one empties the clipboard).
+    fn restore(&self, s: &ClipboardSnapshot) -> Result<()>;
+    /// Current text, if any.
+    fn text(&self) -> Option<String>;
+}
+
+/// Synthetic keyboard input into the foreground window.
+pub trait Keys {
+    /// Waits until Ctrl/Alt/Shift/Win are up (the hotkey's modifiers), at most `max`;
+    /// modifiers still down after that are released synthetically.
+    fn release_modifiers(&self, max: std::time::Duration);
+    /// Ctrl+C.
+    fn send_copy(&self);
+}
+
+/// Reads the visible chat conversation of a window (Teams), or None when the
+/// window is not a supported chat or on any error. Message text is never logged.
+pub trait ChatReader {
+    fn read_chat(&self, h: WindowHandle) -> Option<vprompt_core::reply::conversation::ChatSnapshot>;
+}
+
 pub trait TerminalReader {
     /// Last `max_lines` lines of the foreground terminal, or None when the
     /// foreground window is not a supported terminal or on any error.
@@ -134,4 +169,7 @@ pub struct Platform {
     pub focus: Box<dyn Focus + Send + Sync>,
     pub credentials: Box<dyn Credentials + Send + Sync>,
     pub terminal: Box<dyn TerminalReader + Send + Sync>,
+    pub chat: Box<dyn ChatReader + Send + Sync>,
+    pub clipboard_store: Box<dyn ClipboardStore + Send + Sync>,
+    pub keys: Box<dyn Keys + Send + Sync>,
 }
