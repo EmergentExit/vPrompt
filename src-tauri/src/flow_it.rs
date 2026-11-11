@@ -15,7 +15,7 @@ use vprompt_core::pipeline::PipelineEvent;
 
 use crate::backend::{AppBackend, LocalRuntime, OPENAI_BASE};
 use crate::capture::AppContext;
-use crate::flow::tests::{FakeClip, FakeFocus, describe};
+use crate::flow::tests::{FakeChatReader, FakeClip, FakeFocus, FakeSelection, describe};
 use crate::flow::{AudioSource, Controller, Deps, SystemClock, Ui};
 use crate::overlay::{UiEvent, Version, pipeline_kind};
 use crate::platform::{Captured, Credentials, PlatformError};
@@ -129,6 +129,8 @@ async fn drive(mode: Mode, timeout: Duration) {
             clock,
             clipboard: clip.clone(),
             focus: Arc::new(FakeFocus::default()),
+            chat: Arc::new(FakeChatReader::default()),
+            selection: Arc::new(FakeSelection::default()),
         },
         tokio::runtime::Handle::current(),
     );

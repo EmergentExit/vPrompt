@@ -24,7 +24,7 @@ use vprompt_core::template::{self as tpl, DetectedBy};
 
 use crate::audio_proc::{TARGET_RATE, encode_wav, to_mono_16k, too_short, trim_silence};
 use crate::overlay::{self, Phase, SessionInfo, UiEvent, Version, copy_text};
-use crate::platform::{Captured, Clipboard, Focus, WindowHandle};
+use crate::platform::{Captured, ChatReader, Clipboard, Focus, WindowHandle};
 use crate::settings::CustomTemplate;
 
 /// Presses shorter than this are ignored (no API call).
@@ -111,6 +111,10 @@ pub trait Backend: Send + Sync {
     /// Called on press: lets a backend start slow resources early. Must not block.
     fn warm_up(&self, _ui: Arc<dyn Ui>) {}
     /// User templates from Settings (matched before the built-ins).
+    /// The reply hotkey as configured (shown in the "select the message first" hint).
+    fn reply_hotkey(&self) -> String {
+        crate::settings::DEFAULT_REPLY_HOTKEY.to_string()
+    }
     fn custom_templates(&self) -> Vec<CustomTemplate> {
         Vec::new()
     }
@@ -121,6 +125,10 @@ pub trait Ui: Send + Sync {
     fn show_overlay(&self, focus: bool);
     fn hide_overlay(&self);
     /// True when `h` is one of the app's own windows (overlay, settings).
+    /// Shows the overlay in its reply-assistant size.
+    fn show_reply_overlay(&self, focus: bool) {
+        self.show_overlay(focus);
+    }
     fn owns_window(&self, _h: WindowHandle) -> bool {
         false
     }
@@ -134,7 +142,20 @@ pub struct Deps {
     pub clock: Arc<dyn Clock>,
     pub clipboard: Arc<dyn Clipboard + Send + Sync>,
     pub focus: Arc<dyn Focus + Send + Sync>,
+    /// Teams conversation reader (reply assistant).
+    pub chat: Arc<dyn ChatReader + Send + Sync>,
+    /// Current text selection via Ctrl+C, clipboard restored (reply assistant fallback).
+    pub selection: Arc<dyn SelectionSource>,
 }
+
+/// The foreground window's selected text (blocking; restores the clipboard).
+pub trait SelectionSource: Send + Sync {
+    fn copy_selection(&self) -> Option<String>;
+}
+
+#[path = "reply_flow.rs"]
+mod reply_flow;
+pub use reply_flow::ReplyState;
 
 // ---- state ----
 
@@ -238,6 +259,8 @@ struct State {
     mic_test_started: Option<Instant>,
     /// Template of the shown utterance.
     tpl: TemplateState,
+    /// Reply assistant session (independent of the dictation phase).
+    reply: ReplyState,
     /// Last per-utterance log line (tests check it has no title text).
     last_line: String,
 }
@@ -408,6 +431,7 @@ impl Controller {
                 tier: "unknown",
                 mic_test_started: None,
                 tpl: TemplateState::default(),
+                reply: ReplyState::default(),
                 last_line: String::new(),
             }),
         })
@@ -676,6 +700,17 @@ impl Controller {
                 crate::logging::info("hotkey: press ignored (microphone test running)");
                 return;
             }
+            // Reply assistant: with its edit box open the dictation key records an
+            // instruction; any other reply screen gives way to normal dictation.
+            match self.reply_route_press(&mut st) {
+                reply_flow::Route::Instruction => {
+                    drop(st);
+                    self.reply_instruction_press();
+                    return;
+                }
+                reply_flow::Route::Ignore => return,
+                reply_flow::Route::Dictate => {}
+            }
             if st.phase == Phase::Listening {
                 return; // key repeat
             }
@@ -740,6 +775,9 @@ impl Controller {
     /// Hotkey up (also called by `tick` after MAX_HOLD).
     pub fn release(self: &Arc<Self>) {
         let _op = lock(&self.ops);
+        if self.reply_instruction_release() {
+            return;
+        }
         let (seq, held) = {
             let mut st = lock(&self.st);
             if st.phase != Phase::Listening {
@@ -789,6 +827,9 @@ impl Controller {
         if mic && expired {
             crate::logging::warn("mic test timed out; stopping and releasing the recorder");
             self.stop_mic_test();
+            return;
+        }
+        if self.reply_tick() {
             return;
         }
         if mic {
@@ -909,6 +950,9 @@ impl Controller {
     /// Esc / give up: stop everything, hide, give focus back.
     pub fn cancel(self: &Arc<Self>) {
         let _op = lock(&self.ops);
+        if self.reply_discard_locked() {
+            return;
+        }
         let (seq, phase, focus, taken) = {
             let st = lock(&self.st);
             (st.seq, st.phase, st.focus, st.focus_taken)
@@ -1501,6 +1545,8 @@ pub(crate) mod tests {
         pub calls: AtomicUsize,
         pub lang: Lang,
         pub templates: Mutex<Vec<CustomTemplate>>,
+        /// Clients report cloud mode (redaction on).
+        pub cloud: AtomicBool,
     }
     #[async_trait]
     impl Backend for FakeBackend {
@@ -1515,7 +1561,7 @@ pub(crate) mod tests {
             Ok(Clients {
                 asr: self.asr.clone(),
                 llm: self.llm.lock().unwrap().clone(),
-                cloud: false,
+                cloud: self.cloud.load(Ordering::SeqCst),
                 local_turn_chars: vprompt_core::context::vocab::TURN_CHARS,
                 tier: "test",
             })
@@ -1534,6 +1580,32 @@ pub(crate) mod tests {
             }
             *self.text.lock().unwrap() = Some(s.to_string());
             Ok(())
+        }
+    }
+
+    /// Teams reader returning a fixed snapshot (None: not readable).
+    #[derive(Default)]
+    pub struct FakeChatReader {
+        pub snap: Mutex<Option<vprompt_core::reply::conversation::ChatSnapshot>>,
+        pub reads: Mutex<Vec<WindowHandle>>,
+    }
+    impl crate::platform::ChatReader for FakeChatReader {
+        fn read_chat(&self, h: WindowHandle) -> Option<vprompt_core::reply::conversation::ChatSnapshot> {
+            self.reads.lock().unwrap().push(h);
+            self.snap.lock().unwrap().clone()
+        }
+    }
+
+    /// Selection source returning a fixed text (None: nothing selected).
+    #[derive(Default)]
+    pub struct FakeSelection {
+        pub text: Mutex<Option<String>>,
+        pub calls: AtomicUsize,
+    }
+    impl SelectionSource for FakeSelection {
+        fn copy_selection(&self) -> Option<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.text.lock().unwrap().clone()
         }
     }
 
@@ -1579,6 +1651,8 @@ pub(crate) mod tests {
         pub backend: Arc<FakeBackend>,
         pub clip: Arc<FakeClip>,
         pub focus: Arc<FakeFocus>,
+        pub chat: Arc<FakeChatReader>,
+        pub selection: Arc<FakeSelection>,
     }
 
     impl Rig {
@@ -1618,9 +1692,12 @@ pub(crate) mod tests {
             calls: AtomicUsize::new(0),
             lang: Lang::Zh,
             templates: Mutex::new(vec![]),
+            cloud: AtomicBool::new(false),
         });
         let clip = Arc::new(FakeClip::default());
         let focus = Arc::new(FakeFocus::default());
+        let chat = Arc::new(FakeChatReader::default());
+        let selection = Arc::new(FakeSelection::default());
         let c = Controller::new(
             Deps {
                 recorder: rec.clone(),
@@ -1630,12 +1707,14 @@ pub(crate) mod tests {
                 clock: clock.clone(),
                 clipboard: clip.clone(),
                 focus: focus.clone(),
+                chat: chat.clone(),
+                selection: selection.clone(),
             },
             tokio::runtime::Handle::current(),
         );
         // Tests model an onboarded user unless they turn it off explicitly.
         c.set_hotkey_enabled(true);
-        Rig { c, clock, rec, ctx, ui, backend, clip, focus }
+        Rig { c, clock, rec, ctx, ui, backend, clip, focus, chat, selection }
     }
 
     fn rig() -> Rig {

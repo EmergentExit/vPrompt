@@ -47,6 +47,18 @@ pub fn copy_selection(clip: &dyn ClipboardStore, keys: &dyn Keys, t: Timing) -> 
     (!text.is_empty()).then_some(text)
 }
 
+/// The real selection source: OS clipboard + synthetic keys.
+pub struct PlatformSelection {
+    pub clip: Box<dyn ClipboardStore + Send + Sync>,
+    pub keys: Box<dyn Keys + Send + Sync>,
+}
+
+impl crate::flow::SelectionSource for PlatformSelection {
+    fn copy_selection(&self) -> Option<String> {
+        copy_selection(self.clip.as_ref(), self.keys.as_ref(), Timing::default())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

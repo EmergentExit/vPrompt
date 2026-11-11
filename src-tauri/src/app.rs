@@ -991,6 +991,8 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
             clock,
             clipboard: Arc::from(p.clipboard),
             focus: Arc::from(p.focus),
+            chat: Arc::from(p.chat),
+            selection: Arc::new(crate::selection::PlatformSelection { clip: p.clipboard_store, keys: p.keys }),
         },
         tauri::async_runtime::handle().inner().clone(),
     );

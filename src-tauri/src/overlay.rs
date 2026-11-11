@@ -99,6 +99,9 @@ pub enum UiEvent {
     /// Template of the shown utterance and its output language (None: not known
     /// yet, it follows the speech). Never carries the window title.
     Template { id: String, lang: Option<Lang> },
+    /// Reply assistant state for the galgame overlay (`kind` + data). Carries
+    /// message / reply text to the UI only; never logged.
+    Reply(Value),
 }
 
 pub fn pipeline_kind(e: &PipelineEvent) -> &'static str {
@@ -157,6 +160,7 @@ impl UiEvent {
             UiEvent::Error { .. } => "error",
             UiEvent::Download(_) => "download",
             UiEvent::Template { .. } => "template",
+            UiEvent::Reply(_) => "reply",
         }
     }
 
@@ -170,6 +174,7 @@ impl UiEvent {
             UiEvent::Copied { version } => json!({"version": version}),
             UiEvent::Error { message } => json!({"message": message}),
             UiEvent::Download(d) => json!(d),
+            UiEvent::Reply(v) => v.clone(),
             UiEvent::Template { id, lang } => json!({
                 "id": id,
                 "lang": lang.map(|l| match l {
@@ -221,6 +226,35 @@ pub fn copy_failed(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => "复制失败",
         Lang::En => "Copy failed",
+    }
+}
+
+/// Reply assistant: neither a Teams conversation nor a selection was found.
+pub fn reply_no_message(lang: Lang, hotkey: &str) -> String {
+    match lang {
+        Lang::Zh => format!("先选中对方的消息再按 {hotkey}"),
+        Lang::En => format!("Select the message first, then press {hotkey}"),
+    }
+}
+
+pub fn reply_failed(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "分析失败，请再按一次热键重试",
+        Lang::En => "Analysis failed; press the hotkey again to retry",
+    }
+}
+
+pub fn rewrite_failed(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "改写失败，回复没有改动",
+        Lang::En => "Rewrite failed; the reply is unchanged",
+    }
+}
+
+pub fn instruction_unheard(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "没听清修改要求，请按住热键再说一次",
+        Lang::En => "Didn't catch the instruction; hold the hotkey and say it again",
     }
 }
 
