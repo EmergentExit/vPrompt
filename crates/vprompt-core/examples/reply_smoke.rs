@@ -1,6 +1,6 @@
 //! Smoke test of the reply assistant prompts (analysis + rewrite) against real models.
 //!
-//! Usage: reply_smoke --mode cloud|local [--llm-url http://127.0.0.1:18081] [--out <json>] [--only id,id]
+//! Usage: reply_smoke --mode cloud|local [--llm-url http://127.0.0.1:18081] [--out <json>] [--md <markdown>] [--only id,id]
 //! Cloud needs OPENAI_API_KEY in the environment (never printed). Local expects a
 //! llama-server already running at --llm-url with the app's LLM args.
 
@@ -58,6 +58,13 @@ const CASES: &[Case] = &[
         ],
         author: "David Chen",
         instruction: "add that I'll send an update by 5pm today",
+    },
+    Case {
+        id: "zh-info",
+        context: &[],
+        target: &["明天下午的周会取消了，大家知悉一下"],
+        author: "王经理",
+        instruction: "加一句谢谢",
     },
 ];
 
@@ -123,9 +130,50 @@ async fn main() {
         eprintln!("{} done ({secs:.1}s)", c.id);
         out.push(row);
     }
+    if let Some(p) = arg(&args, "--md") {
+        // UTF-8 markdown written by this program (no console code page involved).
+        std::fs::write(p, markdown(&mode, &out)).expect("write md");
+    }
     let text = serde_json::to_string_pretty(&out).unwrap();
     if let Some(p) = arg(&args, "--out") {
         std::fs::write(p, &text).expect("write out");
     }
     println!("{text}");
+}
+
+fn esc(s: &str) -> String {
+    s.replace('|', r"\|").replace('\n', " ")
+}
+
+/// The results as markdown (one section per case).
+fn markdown(mode: &str, rows: &[Value]) -> String {
+    let mut out = String::new();
+    for r in rows {
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        out.push_str(&format!(
+            "### {} ({mode}, {}, analysis {:.1}s)\n\nMessage: {}\n\n",
+            s(&r["case"]),
+            s(&r["lang"]),
+            r["analysis_secs"].as_f64().unwrap_or(0.0),
+            esc(&s(&r["message"]))
+        ));
+        if let Some(e) = r["error"].as_str() {
+            out.push_str(&format!("**Error:** {e}\n\n"));
+            continue;
+        }
+        out.push_str(&format!("- intent: {}\n- risk: **{}**: {}\n\n", s(&r["intent"]), s(&r["risk"]["level"]), s(&r["risk"]["reason"])));
+        out.push_str("| # | text | reason | analysis |\n|---|---|---|---|\n");
+        for (i, x) in r["replies"].as_array().into_iter().flatten().enumerate() {
+            out.push_str(&format!("| {} | {} | {} | {} |\n", i + 1, esc(&s(&x["text"])), esc(&s(&x["reason"])), esc(&s(&x["analysis"]))));
+        }
+        let w = &r["rewrite"];
+        out.push_str(&format!(
+            "\nRewrite of #2 with 「{}」 ({:.1}s):\n\n- before: {}\n- after: {}\n\n",
+            s(&w["instruction"]),
+            w["secs"].as_f64().unwrap_or(0.0),
+            s(&w["from"]),
+            s(&w["result"])
+        ));
+    }
+    out
 }

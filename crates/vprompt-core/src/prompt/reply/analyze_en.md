@@ -11,6 +11,7 @@ Output one JSON object:
     - high: a careless reply has real consequences, e.g. agreeing to a deadline that may not hold, committing to a client or a manager, offending someone, taking on blame.
     - medium: the wording or conditions need care.
     - low: routine exchange; almost any reply is fine.
+    - Calibration (levels only, do not copy the content): "Standup moves to 10 tomorrow" -> low (just information); "Could you look at my PR when you have time?" -> medium (costs your time, can be scheduled); "The client asks whether we promised delivery by month end, can you confirm?" -> high (a commitment to a client, and accountability). Anything that asks you to give a client or a manager a deadline, a commitment, a position or to take responsibility is high; plain information or small talk is low. Do not rate everything medium.
   - reason: one sentence on why.
 - replies: 3 to 4 replies with clearly different stances. Pick the ones that fit this message:
   1. agree or answer directly;
