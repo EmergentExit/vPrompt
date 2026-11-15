@@ -92,6 +92,22 @@ const SITE_SEGMENTS: &[(&str, &str)] = &[
     ("邮件", super::EMAIL),
 ];
 
+/// Webmail brands whose site segment is "<brand> Mail" ("Yahoo Mail") or
+/// "<brand>邮箱" with an optional version ("网易邮箱6.0版"), lowercase.
+const MAIL_BRANDS: &[&str] = &["yahoo", "proton", "icloud", "zoho", "aol", "gmx", "yandex", "fastmail"];
+const CN_MAIL_BRANDS: &[&str] = &["qq", "网易", "163", "126", "yeah", "新浪", "搜狐", "阿里", "腾讯企业", "企业"];
+
+fn is_mail_brand_segment(key: &str) -> bool {
+    if let Some(brand) = key.strip_suffix(" mail") {
+        return MAIL_BRANDS.contains(&brand);
+    }
+    CN_MAIL_BRANDS.iter().any(|b| {
+        key.strip_prefix(b).and_then(|r| r.strip_prefix("邮箱")).is_some_and(|rest| {
+            rest.is_empty() || rest.trim_end_matches('版').chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+    })
+}
+
 /// A segment without a leading unread count: "(3) LinkedIn" -> "linkedin".
 fn segment_key(seg: &str) -> String {
     let s = seg.trim();
@@ -111,6 +127,9 @@ fn builtin_title(title: &str) -> Option<&'static str> {
         let key = segment_key(seg);
         if let Some((_, id)) = SITE_SEGMENTS.iter().find(|(name, _)| *name == key) {
             return Some(id);
+        }
+        if is_mail_brand_segment(&key) {
+            return Some(super::EMAIL);
         }
     }
     let page = segs.join(" - ");
@@ -241,6 +260,27 @@ mod tests {
     }
 
     #[test]
+    fn named_webmail_sites_are_email() {
+        // The spec's "title contains Mail / 邮件": webmail whose site segment is
+        // "<brand> Mail" or a Chinese "<brand>邮箱".
+        let cases = [
+            ("chrome.exe", "(3 unread) - me@yahoo.com - Yahoo Mail - Google Chrome"),
+            ("chrome.exe", "Inbox | me@proton.me | Proton Mail - Google Chrome"),
+            ("msedge.exe", "iCloud Mail - Personal - Microsoft\u{200b} Edge"),
+            ("msedge.exe", "收件箱 - 网易邮箱 - 个人 - Microsoft\u{200b} Edge"),
+            ("msedge.exe", "网易邮箱6.0版 - 个人 - Microsoft\u{200b} Edge"),
+            ("chrome.exe", "QQ邮箱 - 收件箱 - Google Chrome"),
+            ("firefox.exe", "163邮箱 — Mozilla Firefox"),
+        ];
+        for (p, t) in cases {
+            assert_eq!(d(p, t), ("email".into(), DetectedBy::Title), "{p} {t}");
+        }
+        // Not a mail site: an article title that merely mentions mail / 邮箱.
+        assert_eq!(d("chrome.exe", "How to send mail from Python - Google Chrome").0, "plain");
+        assert_eq!(d("chrome.exe", "怎么修改绑定的邮箱 - 知乎 - Google Chrome").0, "plain");
+    }
+
+    #[test]
     fn mail_must_be_a_word_and_other_titles_fall_back() {
         // "email" inside another word is not the Mail app.
         assert_eq!(d("chrome.exe", "How to write an email - Google Chrome").0, "plain");
@@ -277,3 +317,4 @@ mod tests {
         assert_eq!(detect("notepad.exe", "本周周报会议", &ok).id, "u-s");
     }
 }
+
