@@ -89,6 +89,14 @@ pub fn choose_tier(pref: LocalTierPref, vram_mib: u64) -> (Tier, bool) {
     }
 }
 
+/// Settings save: the preference to store and the setup to run now. An
+/// unrunnable choice falls back for this run only (the caller logs it) and is
+/// kept: VRAM may be unknown this session (nvidia-smi failed) or the GPU unplugged.
+pub fn saved_setup(pref: LocalTierPref, vram_mib: u64) -> (LocalTierPref, Tier, bool) {
+    let (tier, fell_back) = choose_tier(pref, vram_mib);
+    (pref, tier, fell_back)
+}
+
 /// Chars of each recent agent turn in the struct prompt for this tier. The short budget was
 /// measured on GpuSmall (and the CPU tier is smaller still); the >= 8 GB GPU tier keeps the
 /// cloud-sized context because it cannot be measured on a 6 GB machine.
@@ -193,6 +201,16 @@ mod tests {
         assert_eq!(choose_tier(LocalTierPref::GpuSmall, 2048), (Tier::Cpu, true));
         // The CPU setup is always runnable, even on a strong GPU.
         assert_eq!(choose_tier(LocalTierPref::Cpu, 0), (Tier::Cpu, false));
+    }
+
+    #[test]
+    fn saving_settings_keeps_an_unrunnable_choice() {
+        // nvidia-smi failed this session (0 MiB) or the eGPU is unplugged: the CPU
+        // setup runs now, but saving any other setting must not erase the choice.
+        assert_eq!(saved_setup(LocalTierPref::GpuSmall, 0), (LocalTierPref::GpuSmall, Tier::Cpu, true));
+        assert_eq!(saved_setup(LocalTierPref::Gpu, 6144), (LocalTierPref::Gpu, Tier::GpuSmall, true));
+        assert_eq!(saved_setup(LocalTierPref::GpuSmall, 8192), (LocalTierPref::GpuSmall, Tier::GpuSmall, false));
+        assert_eq!(saved_setup(LocalTierPref::Auto, 6144), (LocalTierPref::Auto, Tier::GpuSmall, false));
     }
 
     #[test]

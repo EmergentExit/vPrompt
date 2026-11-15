@@ -19,7 +19,7 @@ use crate::capture::AppContext;
 use crate::flow::{Backend, Controller, Deps, SystemClock, Ui};
 use crate::hookbin;
 use crate::hotkey::{self, HotkeyMsg};
-use crate::local::hardware::{LocalTierPref, Tier, choose_tier, vram_mib_now};
+use crate::local::hardware::{LocalTierPref, Tier, choose_tier, saved_setup, vram_mib_now};
 use crate::local::models::record_acceptance;
 use crate::overlay::{self, DownloadProgress, UiEvent, Version};
 use crate::platform::{Credentials, WindowHandle};
@@ -297,14 +297,14 @@ async fn save_settings_inner(
 
     // A saved setup that this machine cannot run falls back to the best one.
     let vram = detected_vram(&state);
-    let (tier, fell_back) = choose_tier(new.local_tier_pref, vram);
+    let (stored_pref, tier, fell_back) = saved_setup(new.local_tier_pref, vram);
     if fell_back {
         crate::logging::warn(&format!(
             "local setup: pref {:?} is not runnable with {vram} MiB; using {tier:?}",
             new.local_tier_pref
         ));
-        new.local_tier_pref = LocalTierPref::Auto;
     }
+    new.local_tier_pref = stored_pref;
 
     // A folder change never moves gigabytes silently: make the user choose.
     let mut models_dir_changed = old_models != new_models;
