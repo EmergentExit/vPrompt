@@ -123,20 +123,25 @@ fn segment_key(seg: &str) -> String {
 /// Mail words only count as a whole segment ("Mail merge tutorial" is not mail).
 fn builtin_title(title: &str) -> Option<&'static str> {
     let segs = super::title::page_segments(title, false);
-    for seg in segs.iter().rev() {
-        let key = segment_key(seg);
-        if let Some((_, id)) = SITE_SEGMENTS.iter().find(|(name, _)| *name == key) {
+    let keys: Vec<String> = segs.iter().map(|s| segment_key(s)).collect();
+    // 1. An explicit site segment, last first.
+    for key in keys.iter().rev() {
+        if let Some((_, id)) = SITE_SEGMENTS.iter().find(|(name, _)| name == key) {
             return Some(id);
         }
-        if is_mail_brand_segment(&key) {
-            return Some(super::EMAIL);
-        }
     }
+    // 2. A webmail brand as the site (last) segment: "LinkedIn invitation - Yahoo Mail".
+    if keys.last().is_some_and(|k| is_mail_brand_segment(k)) {
+        return Some(super::EMAIL);
+    }
+    // 3. Piazza / LinkedIn / Microsoft Teams anywhere: "Yahoo Mail | LinkedIn Help".
     let page = segs.join(" - ");
-    [("Piazza", super::PIAZZA), ("LinkedIn", super::LINKEDIN), ("Microsoft Teams", super::TEAMS)]
+    let named = [("Piazza", super::PIAZZA), ("LinkedIn", super::LINKEDIN), ("Microsoft Teams", super::TEAMS)]
         .into_iter()
         .find(|(w, _)| has_word(&page, w))
-        .map(|(_, id)| id)
+        .map(|(_, id)| id);
+    // 4. A webmail brand in another segment: "QQ邮箱 - 收件箱".
+    named.or_else(|| keys.iter().any(|k| is_mail_brand_segment(k)).then_some(super::EMAIL))
 }
 
 fn user_match(r: &TemplateRule, process: &str, title_lc: &str) -> bool {
@@ -278,6 +283,13 @@ mod tests {
         // Not a mail site: an article title that merely mentions mail / 邮箱.
         assert_eq!(d("chrome.exe", "How to send mail from Python - Google Chrome").0, "plain");
         assert_eq!(d("chrome.exe", "怎么修改绑定的邮箱 - 知乎 - Google Chrome").0, "plain");
+        assert_eq!(d("chrome.exe", "QQ音乐 - 千万正版音乐海量无损曲库 - Google Chrome").0, "plain");
+        assert_eq!(d("chrome.exe", "AAPL stock price - Yahoo Finance - Google Chrome").0, "plain");
+        // An explicit site wins over a mail brand elsewhere in the title...
+        assert_eq!(d("chrome.exe", "Yahoo Mail | LinkedIn Help - Google Chrome").0, "linkedin");
+        assert_eq!(d("chrome.exe", "Yahoo Mail tips | Piazza - Google Chrome").0, "piazza");
+        // ...but a mail brand as the site (last) segment is mail, whatever the subject says.
+        assert_eq!(d("chrome.exe", "LinkedIn invitation - me@yahoo.com - Yahoo Mail - Google Chrome").0, "email");
     }
 
     #[test]
