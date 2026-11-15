@@ -196,8 +196,9 @@ impl ContextSource for AppContext {
 
     fn project_vocab(&self, s: &SessionRef) -> Vec<String> {
         let mut order: Vec<PathBuf> = Vec::new();
-        // 1. The folder chosen in Settings always wins.
-        if let Some(c) = (self.project_dir)().filter(|p| p.is_dir()) {
+        // 1. The folder chosen in Settings wins (never the home folder or a
+        //    drive root: walking those would scan the whole disk).
+        if let Some(c) = (self.project_dir)().filter(|p| p.is_dir() && is_project_dir(p, self.home.as_deref())) {
             order.push(c);
         }
         // 2. The current session's cwd (when it is a real project folder).
@@ -398,6 +399,28 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let ctx = test_ctx(Some(home.clone()), None, Arc::new(|_| Vec::new()));
         assert!(ctx.project_vocab(&sref(&home)).is_empty());
+    }
+
+    #[test]
+    fn a_home_or_drive_root_project_setting_is_not_walked() {
+        // Picking the home folder (or a drive root) as the project folder would
+        // walk the whole tree on every refresh; the session cwd is used instead.
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let session = home.join("code").join("app");
+        std::fs::create_dir_all(&session).unwrap();
+        let walked = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let w = walked.clone();
+        let ctx = test_ctx(
+            Some(home.clone()),
+            Some(home.clone()),
+            Arc::new(move |dir| {
+                w.lock().unwrap().push(dir.to_path_buf());
+                vec![format!("from {}", dir.file_name().unwrap().to_string_lossy())]
+            }),
+        );
+        assert_eq!(ctx.project_vocab(&sref(&session)), vec!["from app"]);
+        assert!(!walked.lock().unwrap().contains(&home), "home folder walked");
     }
 
     #[test]
