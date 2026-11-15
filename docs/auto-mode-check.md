@@ -2,7 +2,7 @@
 
 范围：vPrompt 里所有"自动决定"的地方。方法：逐段读代码找问题；在这台机器上只读地实测（打开的窗口都已关掉）；对读代码发现的问题先写一个会失败的测试，修好后再让它通过。每个修复单独提交，分支 `feat/desktop-mvp`，没有 push。
 
-结果：发现并修好 7 个 bug，见下文各节的「Bug」。另外有几处是规格本身的边界或风险较低，只记下来没改，见「没改的」和最后的「没能验证」。
+结果：发现并修好 7 个 bug（复审后又补了 3 处：设置恢复、目录遍历上限、站点名优先级），见下文各节的「Bug」。另外有几处是规格本身的边界或风险较低，只记下来没改，见「没改的」和最后的「没能验证」。
 
 ---
 
@@ -24,6 +24,7 @@
 - 原因：规格写的是"标题包含 Gmail、Outlook 或 邮件/Mail"。代码为了避免把 "Mail merge 教程" 误判成邮件，只认整段等于 mail/邮件 的标题段，结果"<品牌> Mail"和"<品牌>邮箱"全都漏掉了。
 - 修复：增加一份已知邮箱品牌的名单。标题段是「yahoo/proton/icloud/zoho/aol/gmx/yandex/fastmail + Mail」，或「qq/网易/163/126/新浪/搜狐/阿里/企业…+ 邮箱（可以带版本号，比如 6.0版）」时，判为 email。只是顺带提到"邮箱"的文章标题（比如「怎么修改绑定的邮箱 - 知乎」）仍然是 plain。
 - 测试：`template::detect::tests::named_webmail_sites_are_email`。
+- 复审后补充（提交 `2646f79`）：标题里同时有明确站点名和邮箱品牌时，原来是邮箱优先，「Yahoo Mail | LinkedIn Help」会被判成 email。现在按这个顺序判断：明确的站点段 → 最后一段是邮箱品牌 → 标题任意位置出现 Piazza/LinkedIn/Teams → 其他段是邮箱品牌。测试补了 QQ音乐、Yahoo Finance 两个反例。
 
 **没改的（规格本身就是这样，或者影响很小）**
 - 标题里任何位置出现 Piazza / LinkedIn / Microsoft Teams 就会命中，所以「Microsoft Teams tutorial - YouTube」会识别成 teams，在 Google 搜「linkedin」或「gmail」时，结果页也会被识别成 linkedin 或 email。规格就是"标题包含即可"，代码没有违背。如果要收紧，需要改规格。
@@ -83,7 +84,13 @@
 - 修复：设置里的目录也要通过同样的检查；不通过时改用会话 cwd。
 - 测试：`capture::tests::a_home_or_drive_root_project_setting_is_not_walked`。
 
-**没改的**：会话 cwd 是一个"装了很多项目的父目录"（比如 `E:\项目`）时，仍会整个遍历（node_modules、target 等目录会跳过）；会话 cwd 本身没有热词时，会用上一个项目的热词，这是有意的设计。
+**复审后补充：宽泛目录仍然会被无上限地遍历；主目录的判断只比较字面写法**（提交 `d392821`）
+- 用户看到的：会话 cwd 或项目目录是 `C:\Users`、`E:\项目`、`C:\Windows` 这类不是主目录也不是盘符根、但很大的目录时，仍然会整个扫一遍。另外 `C:/Users/u/`、`c:\users\U\.`、`\\?\C:\Users\u`、8.3 短路径（本机 TEMP 就是 `C:\Users\ADAPTA~1\...`）都不会被认成主目录。
+- 修复：遍历超过 5000 个文件或 2 秒就停下，保留已经找到的名字，并在 app 里记一条日志（2 秒从 git log 之后开始算）；跳过 AppData、Program Files、ProgramData、`$` 开头的目录、系统 Windows 目录（以里面有 System32 为准，项目自己的 `windows` 模块不受影响）、site-packages、bower_components、Pods。比较前先规范化路径：canonicalize 还原长路径名，统一用反斜杠，去掉 `\\?\` 前缀和结尾的 `\`、`\.`，转小写；主目录的上一级（`C:\Users`）也不算项目。
+- 实测（使用默认上限）：`E:\项目` 和 `C:\Users` 在 2.0 s 时触发上限停下，`C:\Windows` 0.9 s 停下，本仓库 0.34 s 走完、没有触发上限。
+- 测试：`context::project_vocab::tests::a_broad_folder_walk_stops_at_the_file_cap`、`heavy_system_and_package_folders_are_skipped`、`capture::tests::home_is_recognised_in_any_spelling`；实测用 `#[ignore] live_walk_with_the_default_cap`（通过 `VPROMPT_WALK_DIR` 指定目录）。
+
+**没改的**：会话 cwd 本身没有热词时，会用上一个项目的热词，这是有意的设计。
 
 ## 6. 开机自启、单实例、隐藏启动、Claude hook 自动安装
 
@@ -105,6 +112,10 @@
 - 原因：`load_from` 解析失败时直接返回整份默认值。
 - 修复：先严格解析；失败时逐个字段合并，只有读不出来的那个字段用默认值，并记一条日志。
 - 测试：`settings::tests::one_bad_field_does_not_reset_the_other_settings`。
+- 复审后补充（提交 `0361033`）：
+  - `templates` 里只要有一个元素坏了（比如 `"processes":"slack"`），整个数组都会被丢掉；`model_urls`、`license` 里有一个字段坏了，整个对象也会被丢掉。之后启动迁移或任何一次保存，都会把它们从磁盘上抹掉。现在 templates 逐个元素读取，坏的跳过，并在日志里写明序号；嵌套对象逐个字段读取，只有坏的字段用默认值。`LicenseAcceptance` 加了字段默认值，哈希为空时不算已同意。
+  - 原来不备份就覆盖：整份文件读不出来（被截断、根不是对象）或者丢掉了字段时，原文件都会被下一次保存覆盖。现在丢弃任何内容之前，先把原文件复制一份为 `settings.json.bad-<毫秒>`，最多保留 3 份；能接受 UTF-8 BOM（记事本保存的文件）；文件被其他程序短暂锁住时会重试读取（约 0.5 s）。
+  - 测试：`one_bad_template_drops_only_that_template`（3 个模板坏 1 个，剩 2 个，写回磁盘后仍是 2 个，原文件有备份）、`a_bad_nested_field_defaults_only_that_field`、`unreadable_files_are_kept_before_defaults_are_used`（截断、根是数组、最多 3 份、正常文件不备份）、`a_notepad_bom_is_not_an_error`、`a_briefly_locked_file_is_read_again`。
 
 **没问题的**：hook 安装是幂等的，坏掉的副本会修复，正在被 Claude Code 使用的 exe 不会被替换，Claude 的 settings 是坏 JSON 时只记日志、不覆盖；遵守 `CLAUDE_CONFIG_DIR`；单实例：第二次启动会唤出设置窗口。
 
@@ -121,5 +132,5 @@
 - 修好的自启逻辑只在 release 版生效（debug 版不写自启），真实的自启流程没有跑过。
 
 ## 测试
-- `cargo test --workspace -j2`：全部通过（vprompt 186 个通过、18 个 ignore；vprompt-core 120 个；其余集成测试都通过）。
+- `cargo test --workspace -j2`：全部通过（复审修复后：vprompt 192 个通过、18 个 ignore；vprompt-core 122 个通过、1 个 ignore；其余集成测试都通过）。
 - `npm run build` 通过；`npm run tauri build -- --debug --no-bundle` 已重新生成 `target\debug\vprompt.exe`。检查开始时 vPrompt 没有在运行，所以没有结束进程，也没有替你重新启动。
