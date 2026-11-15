@@ -176,6 +176,28 @@ pub fn autostart_supported(debug_build: bool) -> bool {
     !debug_build
 }
 
+/// What the startup check does with the Windows Run entry when autostart is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartFix {
+    /// The entry is there and starts this exe.
+    Keep,
+    /// Write the entry (missing, or it starts another exe path).
+    Register,
+    /// The user turned vPrompt off in Task Manager's startup apps: leave it off.
+    UserDisabled,
+}
+
+/// `entry`: the Run value's command line (None when missing); `disabled`: Task
+/// Manager marked it disabled; `want`: the command line for this exe.
+pub fn autostart_fix(entry: Option<&str>, disabled: bool, want: &str, supported: bool) -> AutostartFix {
+    match entry {
+        None => AutostartFix::Register,
+        Some(_) if disabled => AutostartFix::UserDisabled,
+        Some(cmd) if supported && !cmd.trim().eq_ignore_ascii_case(want.trim()) => AutostartFix::Register,
+        Some(_) => AutostartFix::Keep,
+    }
+}
+
 /// `<appdata>\vPrompt\settings.json`.
 pub fn settings_path_from(appdata: Option<OsString>) -> Option<PathBuf> {
     Some(PathBuf::from(appdata.filter(|v| !v.is_empty())?).join("vPrompt").join("settings.json"))
@@ -489,6 +511,23 @@ mod tests {
         let s: Settings =
             serde_json::from_str(r#"{"local_tier_pref":"gpu_small"}"#).unwrap();
         assert_eq!(s.local_tier_pref, LocalTierPref::GpuSmall);
+    }
+
+    #[test]
+    fn autostart_entry_is_repaired_but_a_task_manager_disable_is_respected() {
+        let want = r"C:\Program Files\vPrompt\vprompt.exe --autostart";
+        // First launch: register.
+        assert_eq!(autostart_fix(None, false, want, true), AutostartFix::Register);
+        // Correct entry (case of the path does not matter): nothing to do.
+        assert_eq!(autostart_fix(Some(want), false, want, true), AutostartFix::Keep);
+        assert_eq!(autostart_fix(Some(&want.to_uppercase()), false, want, true), AutostartFix::Keep);
+        // Disabled in Task Manager: never switched back on behind the user's back.
+        assert_eq!(autostart_fix(Some(want), true, want, true), AutostartFix::UserDisabled);
+        // The exe moved (reinstall elsewhere): the stale entry is rewritten.
+        let old = r"D:\old\vprompt.exe --autostart";
+        assert_eq!(autostart_fix(Some(old), false, want, true), AutostartFix::Register);
+        // A dev build never rewrites the installed app's entry.
+        assert_eq!(autostart_fix(Some(old), false, want, false), AutostartFix::Keep);
     }
 
     #[test]

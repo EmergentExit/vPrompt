@@ -25,7 +25,7 @@ use crate::overlay::{self, DownloadProgress, UiEvent, Version};
 use crate::platform::{Credentials, WindowHandle};
 use crate::recorder::RecorderThread;
 use crate::settings::{
-    CloseAction, Mode, Settings, autostart_supported, default_settings_path, start_hidden,
+    AutostartFix, CloseAction, Mode, Settings, autostart_fix, autostart_supported, default_settings_path, start_hidden,
 };
 use crate::tray;
 
@@ -238,19 +238,30 @@ fn sync_autostart<R: Runtime>(app: &AppHandle<R>, enable: bool) -> Result<(), St
     r.map_err(|e| format!("autostart_failed: {e}"))
 }
 
-/// Startup variant: no registry write when the entry is already enabled.
+/// Startup variant: no registry write when the entry already starts this exe;
+/// a stale path (the app moved) is rewritten; an entry the user disabled in
+/// Task Manager stays disabled.
 fn ensure_autostart<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
-    let al = app.autolaunch();
-    match al.is_enabled() {
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
-        Err(e) => return Err(format!("autostart_failed: {e}")),
+    let supported = autostart_supported(cfg!(debug_assertions));
+    let exe = std::env::current_exe().map_err(|e| format!("autostart_failed: {e}"))?;
+    // The plugin writes "<exe> <args>" under the product name.
+    let want = format!("{} --autostart", exe.display());
+    let (entry, disabled) = crate::platform::windows::autostart::entry(&app.package_info().name);
+    match autostart_fix(entry.as_deref(), disabled, &want, supported) {
+        AutostartFix::Keep => Ok(()),
+        AutostartFix::UserDisabled => {
+            crate::logging::info("autostart: disabled in Task Manager; left off");
+            Ok(())
+        }
+        AutostartFix::Register if !supported => Err("autostart_dev_build".into()),
+        AutostartFix::Register => {
+            if entry.is_some() {
+                crate::logging::info("autostart: entry pointed at another exe; rewritten");
+            }
+            app.autolaunch().enable().map_err(|e| format!("autostart_failed: {e}"))
+        }
     }
-    if !autostart_supported(cfg!(debug_assertions)) {
-        return Err("autostart_dev_build".into());
-    }
-    al.enable().map_err(|e| format!("autostart_failed: {e}"))
 }
 
 fn normalize_optional(v: Option<String>) -> Option<String> {
