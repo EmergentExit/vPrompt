@@ -10,7 +10,7 @@ use vprompt_core::context::codex::read_codex_session;
 use vprompt_core::context::current::{SessionRef, default_codex_home, list_sessions};
 use vprompt_core::context::events::default_events_path;
 use vprompt_core::context::git::{GitContext, git_context};
-use vprompt_core::context::project_vocab::extract_project_vocab;
+use vprompt_core::context::project_vocab::{WalkCap, extract_project_vocab_capped};
 
 use crate::flow::{Clock, ContextSource};
 use crate::platform::{TerminalReader, WindowHandle};
@@ -91,18 +91,38 @@ impl VocabCache {
     }
 }
 
+/// Comparable spelling of a folder: long names (8.3 short names resolved when
+/// the folder exists), backslashes, no `\\?\\` prefix, no trailing `\\` or `\\.`,
+/// lowercase.
 fn norm(p: &Path) -> String {
-    p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+    let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut s = p.to_string_lossy().replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+    loop {
+        let t = s.trim_end_matches('\\');
+        let t = t.strip_suffix("\\.").unwrap_or(t);
+        if t.len() == s.len() {
+            break;
+        }
+        s = t.to_string();
+    }
+    s.to_lowercase()
 }
 
-/// False for the home directory and drive roots: walking them for project
-/// vocab would scan the whole disk.
+/// False for the home directory, the folder holding it (`C:\\Users`) and drive
+/// roots: walking them for project vocab would scan the whole disk.
 pub fn is_project_dir(cwd: &Path, home: Option<&Path>) -> bool {
     let c = norm(cwd);
-    if c.is_empty() || Path::new(&c).parent().is_none() || c.ends_with(':') {
+    if c.is_empty() || !c.contains('\\') || c.ends_with(':') {
         return false;
     }
-    home.is_none_or(|h| norm(h) != c)
+    home.is_none_or(|h| {
+        let h = norm(h);
+        let parent = h.rsplit_once('\\').map(|(p, _)| p.to_string()).unwrap_or_default();
+        h != c && parent != c
+    })
 }
 
 pub struct AppContext {
@@ -132,7 +152,17 @@ impl AppContext {
             terminal,
             clock,
             project_dir,
-            Arc::new(|dir| extract_project_vocab(dir, PROJECT_VOCAB_LIMIT)),
+            Arc::new(|dir| {
+                let (v, hit) = extract_project_vocab_capped(dir, PROJECT_VOCAB_LIMIT, WalkCap::DEFAULT);
+                if hit {
+                    crate::logging::info(&format!(
+                        "project vocab: walk limit reached ({} files / {:?}); using the names found so far",
+                        WalkCap::DEFAULT.max_files,
+                        WalkCap::DEFAULT.max_time
+                    ));
+                }
+                v
+            }),
         )
     }
 
@@ -421,6 +451,23 @@ mod tests {
         );
         assert_eq!(ctx.project_vocab(&sref(&session)), vec!["from app"]);
         assert!(!walked.lock().unwrap().contains(&home), "home folder walked");
+    }
+
+    #[test]
+    fn home_is_recognised_in_any_spelling() {
+        let home = Path::new(r"C:\Users\u");
+        for p in [r"C:/Users/u/", r"c:\users\U\.", r"C:\Users\u\\", r"\\?\C:\Users\u"] {
+            assert!(!is_project_dir(Path::new(p), Some(home)), "{p}");
+        }
+        // The folder holding all user profiles is not a project either.
+        assert!(!is_project_dir(Path::new(r"C:\Users"), Some(home)));
+        assert!(!is_project_dir(Path::new(r"D:/"), Some(home)));
+        assert!(is_project_dir(Path::new(r"C:/Users/u/code/app/."), Some(home)));
+        // 8.3 short names (TEMP is often C:\Users\ADAPTA~1\...) resolve to the long name.
+        let d = tempfile::tempdir().unwrap();
+        let long = std::fs::canonicalize(d.path()).unwrap();
+        assert!(!is_project_dir(d.path(), Some(&long)));
+        assert!(!is_project_dir(&long, Some(d.path())));
     }
 
     #[test]
