@@ -222,11 +222,26 @@ pub fn ensure_dir_writable(dir: &Path) -> Result<(), String> {
 
 impl Settings {
     /// Missing or unreadable file: defaults. Missing fields: their defaults.
+    /// A field this build cannot read (hand edit, a newer build's value) takes
+    /// its default alone; the other fields are kept.
     pub fn load_from(path: &Path) -> Settings {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = std::fs::read(path) else { return Settings::default() };
+        if let Ok(s) = serde_json::from_slice(&bytes) {
+            return s;
+        }
+        let Ok(serde_json::Value::Object(file)) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            crate::logging::warn("settings: file is not valid JSON; using defaults");
+            return Settings::default();
+        };
+        let mut merged = serde_json::Map::new();
+        for (k, v) in file {
+            merged.insert(k.clone(), v);
+            if serde_json::from_value::<Settings>(serde_json::Value::Object(merged.clone())).is_err() {
+                merged.remove(&k);
+                crate::logging::warn(&format!("settings: field {k:?} is unreadable; using its default"));
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default()
     }
 
     /// Atomic write (temp file + rename), creating the directory.
@@ -340,6 +355,33 @@ mod tests {
         // Corrupt file: defaults, no panic.
         std::fs::write(&p, "{not json").unwrap();
         assert_eq!(Settings::load_from(&p), d);
+    }
+
+    #[test]
+    fn one_bad_field_does_not_reset_the_other_settings() {
+        // A value this build cannot read (hand edit, or a newer build's enum
+        // value after a downgrade) must not throw away onboarding, the hotkey
+        // and the user templates.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"mode":"local","onboarded":true,"hotkey":"Ctrl+Alt+K","local_tier_pref":"npu",
+                "close_action":5,"output_lang":null,
+                "templates":[{"id":"u-1","name":"Slack","instructions":"short","processes":["slack"]}]}"#,
+        )
+        .unwrap();
+        let s = Settings::load_from(&p);
+        assert!(s.onboarded);
+        assert_eq!((s.mode, s.hotkey.as_str()), (Mode::Local, "Ctrl+Alt+K"));
+        assert_eq!(s.templates.len(), 1);
+        // Only the unreadable fields take their defaults.
+        assert_eq!(s.local_tier_pref, LocalTierPref::Auto);
+        assert_eq!(s.close_action, CloseAction::Ask);
+        assert_eq!(s.output_lang, "auto");
+        // Not an object at all: defaults.
+        std::fs::write(&p, "[1,2]").unwrap();
+        assert_eq!(Settings::load_from(&p), Settings::default());
     }
 
     #[test]
