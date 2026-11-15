@@ -693,7 +693,7 @@ impl Controller {
         let _op = lock(&self.ops);
         let custom = self.d.backend.custom_templates();
         let settings_lang = self.d.backend.lang();
-        let (seq, manual, target, tpl_ev) = {
+        let tpl_ev = {
             let mut st = lock(&self.st);
             // Inert during onboarding (and while the mic test owns the recorder).
             if !st.hotkey_enabled {
@@ -716,30 +716,31 @@ impl Controller {
                 reply_flow::Route::Dictate => {}
             }
             if st.phase == Phase::Listening {
-                return; // key repeat
+                return; // key repeat while Space records
+            }
+            if st.phase == Phase::Picking {
+                return; // the picker is already open (Esc closes it)
             }
             if let Some(t) = st.task.take() {
                 t.abort(); // cancel the running utterance
             }
             st.seq += 1;
-            st.phase = Phase::Listening;
+            st.phase = Phase::Picking;
             st.pressed_at = self.d.clock.now();
             let fg = self.d.focus.foreground();
             let own = self.d.ui.owns_window(fg);
             crate::logging::info(&format!(
-                "press (foreground {fg:?}, own window: {own}, return to {:?})",
+                "press -> picking (foreground {fg:?}, own window: {own}, return to {:?})",
                 if own { st.focus } else { fg }
             ));
-            if own && st.focus != WindowHandle::default() {
+            if !(own && st.focus != WindowHandle::default()) {
                 // Pressed again while our overlay (or settings) is in front: keep
-                // the window the user came from, and read that one's terminal.
-                st.focus_taken = true;
-                st.term_target = Some(st.focus);
-            } else {
+                // the window the user came from.
                 st.focus = fg;
-                st.focus_taken = own;
-                st.term_target = None;
             }
+            // The picker takes focus (it receives Space); the terminal is read by handle.
+            st.focus_taken = true;
+            st.term_target = Some(st.focus);
             st.results = Results::default();
             st.audio = None;
             st.capture = None;
@@ -757,12 +758,59 @@ impl Controller {
                 pinned_lang(&found.id, &custom).or(title_lang)
             };
             st.tpl = TemplateState { id: found.id, by: found.by, title_lang, lang, lang_overridden: false };
-            let ev = UiEvent::Template { id: st.tpl.id.clone(), lang: st.tpl.lang };
-            (st.seq, st.manual.clone(), st.term_target, ev)
+            UiEvent::Template { id: st.tpl.id.clone(), lang: st.tpl.lang }
+        };
+        self.d.ui.emit(UiEvent::Phase(Phase::Picking));
+        self.d.ui.emit(tpl_ev);
+        self.d.backend.warm_up(self.d.ui.clone());
+        self.d.ui.show_overlay(true);
+    }
+
+    /// Picker: the user chose a template for the utterance about to be spoken.
+    pub fn set_template(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let _op = lock(&self.ops);
+        let custom = self.d.backend.custom_templates();
+        let settings_lang = self.d.backend.lang();
+        // Validates the id (agent / plain / built-in / custom).
+        template_job(id, &custom, None)?;
+        let ev = {
+            let mut st = lock(&self.st);
+            if st.phase != Phase::Picking {
+                return Err("not picking".into());
+            }
+            let lang = if id == tpl::AGENT { Some(settings_lang) } else { pinned_lang(id, &custom).or(st.tpl.title_lang) };
+            st.tpl.id = id.to_string();
+            st.tpl.by = DetectedBy::Fallback;
+            st.tpl.lang = lang;
+            st.tpl.lang_overridden = false;
+            crate::logging::info(&format!("template picked: {id}"));
+            UiEvent::Template { id: st.tpl.id.clone(), lang: st.tpl.lang }
+        };
+        self.d.ui.emit(ev);
+        Ok(())
+    }
+
+    /// Space down in the picker: read the context of the window the user came
+    /// from (by handle: the overlay is in front) and start recording.
+    pub fn record_start(self: &Arc<Self>) -> Result<(), String> {
+        let _op = lock(&self.ops);
+        let (seq, manual, target) = {
+            let mut st = lock(&self.st);
+            if st.phase != Phase::Picking {
+                return Err("not picking".into());
+            }
+            st.phase = Phase::Listening;
+            st.pressed_at = self.d.clock.now();
+            st.results = Results::default();
+            st.audio = None;
+            st.capture = None;
+            st.released_at = None;
+            st.transcript_at = None;
+            st.clean_at = None;
+            crate::logging::info("record start");
+            (st.seq, st.manual.clone(), st.term_target)
         };
         self.d.ui.emit(UiEvent::Phase(Phase::Listening));
-        self.d.ui.emit(tpl_ev);
-        // Capture first: it reads the terminal while it is still the foreground window.
         let rx = self.spawn_capture(seq, manual, target);
         lock(&self.st).capture = Some(rx);
         if let Err(e) = self.d.recorder.start() {
@@ -770,13 +818,13 @@ impl Controller {
             let lang = self.d.backend.lang();
             self.d.ui.emit(UiEvent::Error { message: overlay::mic_unavailable(lang).into() });
             self.to_idle(seq);
-            return;
+            return Err(format!("recorder: {e}"));
         }
-        self.d.backend.warm_up(self.d.ui.clone());
-        self.d.ui.show_overlay(false);
+        Ok(())
     }
 
-    /// Hotkey up (also called by `tick` after MAX_HOLD).
+    /// Space up (also called by `tick` after MAX_HOLD, and by the hotkey's release,
+    /// which is a no-op outside Listening).
     pub fn release(self: &Arc<Self>) {
         let _op = lock(&self.ops);
         if self.reply_instruction_release() {
@@ -942,7 +990,9 @@ impl Controller {
             t.abort();
         }
         self.d.focus.restore(focus);
-        self.d.ui.emit(UiEvent::Copied { version: v });
+        let pasted = self.d.focus.paste_into(focus);
+        crate::logging::info(&format!("paste: {pasted:?}"));
+        self.d.ui.emit(UiEvent::Copied { version: v, pasted });
         let me = self.clone();
         self.rt.spawn(async move {
             tokio::time::sleep(HIDE_AFTER_COPY).await;
@@ -966,7 +1016,7 @@ impl Controller {
             Phase::Listening => {
                 let _ = self.d.recorder.stop();
             }
-            Phase::Processing => {}
+            Phase::Picking | Phase::Processing => {}
         }
         self.to_idle(seq);
         if taken {
@@ -989,7 +1039,7 @@ impl Controller {
         // The overlay may be in front now: read the terminal of the window the user came from.
         let target = Some(st.focus);
         match phase {
-            Phase::Idle => Ok(()),
+            Phase::Idle | Phase::Picking => Ok(()),
             Phase::Listening => {
                 let seq = st.seq;
                 drop(st);
@@ -1257,7 +1307,7 @@ pub(crate) mod tests {
     use vprompt_core::prompt::lang::Lang;
     use vprompt_core::prompt::struct_prompt::ChatMessage;
 
-    use crate::overlay::{Phase, UiEvent, Version, copy_text};
+    use crate::overlay::{PasteOutcome, Phase, UiEvent, Version, copy_text};
     use crate::platform::{Captured, Clipboard, Focus, PlatformError, WindowHandle, WindowInfo};
     use crate::settings::CustomTemplate;
 
@@ -1638,6 +1688,11 @@ pub(crate) mod tests {
     pub struct FakeFocus {
         pub fg: Mutex<WindowHandle>,
         pub restored: Mutex<Vec<WindowHandle>>,
+        /// What `paste_into` answers, and the windows it was asked to paste into.
+        pub paste: Mutex<PasteOutcome>,
+        pub pasted: Mutex<Vec<WindowHandle>>,
+        /// restore / paste calls in order.
+        pub calls: Mutex<Vec<&'static str>>,
         /// Process and title of every window (the fake has one app at a time).
         pub info: Mutex<WindowInfo>,
         pub info_reads: Mutex<Vec<WindowHandle>>,
@@ -1647,6 +1702,9 @@ pub(crate) mod tests {
             Self {
                 fg: Mutex::new(WindowHandle(4242)),
                 restored: Mutex::new(vec![]),
+                paste: Mutex::new(PasteOutcome::Pasted),
+                pasted: Mutex::new(vec![]),
+                calls: Mutex::new(vec![]),
                 info: Mutex::new(WindowInfo { process: "WindowsTerminal.exe".into(), title: "pwsh".into() }),
                 info_reads: Mutex::new(vec![]),
             }
@@ -1658,6 +1716,12 @@ pub(crate) mod tests {
         }
         fn restore(&self, h: WindowHandle) {
             self.restored.lock().unwrap().push(h);
+            self.calls.lock().unwrap().push("restore");
+        }
+        fn paste_into(&self, h: WindowHandle) -> PasteOutcome {
+            self.pasted.lock().unwrap().push(h);
+            self.calls.lock().unwrap().push("paste");
+            *self.paste.lock().unwrap()
         }
         fn window_info(&self, h: WindowHandle) -> Option<WindowInfo> {
             self.info_reads.lock().unwrap().push(h);
@@ -1758,9 +1822,20 @@ pub(crate) mod tests {
     }
 
     /// press, hold `held` (fake clock), release; blocking calls run off the async worker.
+    /// Hotkey press (opens the picker) and Space down: recording.
+    async fn start(r: &Rig) {
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
+    }
+
+    /// Hotkey press (opens the picker), Space down, hold, Space up.
     async fn hold(r: &Rig, held: Duration) {
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
         r.clock.advance(held);
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.release()).await.unwrap();
@@ -1940,14 +2015,14 @@ pub(crate) mod tests {
         hold(&r, Duration::from_millis(1200)).await;
         wait_until("Done", 5, || r.ui.has_done()).await;
         let names = r.ui.names();
-        assert_eq!(names[0], "phase:listening", "{names:?}");
+        assert_eq!(&names[..3], ["phase:picking", "template", "phase:listening"], "{names:?}");
         let pos = |n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n} missing: {names:?}"));
         assert!(pos("phase:processing") < pos("pipeline:Transcript"), "{names:?}");
         assert!(pos("pipeline:Transcript") < pos("pipeline:Done"), "{names:?}");
         assert!(names.contains(&"session".to_string()), "{names:?}");
         assert_eq!(names.last().unwrap(), "pipeline:Done");
-        // Listening overlay does not take focus; the result overlay does.
-        assert_eq!(*r.ui.shows.lock().unwrap(), vec![false, true]);
+        // The picker takes focus (it receives Space); the result overlay does too.
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true, true]);
         // Context from the current (most recent) session reached the ASR as hotwords.
         assert!(r.backend.asr.hotwords.lock().unwrap()[0].contains(&"HotwordMatcher".to_string()));
         let session = r.ui.events.lock().unwrap().iter().find_map(|e| match e {
@@ -1968,7 +2043,9 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || {
             c.press();
             c.press();
+            c.record_start().unwrap();
             c.press();
+            assert!(c.record_start().is_err(), "Space repeat while recording");
         })
         .await
         .unwrap();
@@ -1982,6 +2059,8 @@ pub(crate) mod tests {
         r.rec.fail_start.store(true, Ordering::SeqCst);
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().is_err());
         assert!(r.ui.names().contains(&"error".to_string()), "{:?}", r.ui.names());
         assert_eq!(r.c.phase(), Phase::Idle);
         let c = r.c.clone();
@@ -1998,14 +2077,13 @@ pub(crate) mod tests {
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
         wait_until("asr future dropped", 5, || r.backend.asr.dropped.load(Ordering::SeqCst) == 1).await;
-        assert_eq!(r.c.phase(), Phase::Listening);
+        assert_eq!(r.c.phase(), Phase::Picking);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn auto_stop_after_three_minutes() {
         let r = rig();
-        let c = r.c.clone();
-        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        start(&r).await;
         r.clock.advance(Duration::from_secs(60));
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.tick()).await.unwrap();
@@ -2047,6 +2125,160 @@ pub(crate) mod tests {
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
         assert_eq!(r.clip.text.lock().unwrap().clone().unwrap(), r.c.last_result().unwrap().clean);
+    }
+
+    fn copied_outcomes(r: &Rig) -> Vec<PasteOutcome> {
+        r.ui.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::Copied { pasted, .. } => Some(*pasted),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // ---- pick-then-speak ----
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn press_opens_picker_without_recording() {
+        let r = rig();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Picking);
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 0, "no audio until Space");
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true], "overlay shown with focus (it receives Space)");
+        let names = r.ui.names();
+        assert!(names.contains(&"phase:picking".to_string()), "{names:?}");
+        assert!(names.contains(&"template".to_string()), "{names:?}");
+        assert!(!names.contains(&"phase:listening".to_string()), "{names:?}");
+        // No context read yet: the template may still change.
+        assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
+        assert_eq!(r.ctx.session_lists.load(Ordering::SeqCst), 0);
+
+        // A second hotkey press while picking changes nothing.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Picking);
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true]);
+        // Space up without Space down: nothing happens either.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Picking);
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn record_start_reads_the_original_window_and_runs_the_pipeline() {
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        // The overlay is in front while recording: the terminal is read by handle.
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![Some(WindowHandle(4242))]);
+        let names = r.ui.names();
+        let pick = names.iter().position(|n| n == "phase:picking").unwrap();
+        let listen = names.iter().position(|n| n == "phase:listening").unwrap();
+        assert!(pick < listen, "{names:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn record_start_outside_picking_errs() {
+        let r = rig();
+        let c = r.c.clone();
+        let e = tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap_err();
+        assert!(e.contains("not picking"), "{e}");
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 0);
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().is_err());
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_template_changes_the_first_generation() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("WindowsTerminal.exe", "pwsh", llm.clone());
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(template_events(&r), vec![("agent".to_string(), Some(Lang::Zh))]);
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.set_template("nope")).await.unwrap().is_err());
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.set_template("email")).await.unwrap().unwrap();
+        assert_eq!(template_events(&r).last().unwrap(), &("email".to_string(), None));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
+        r.clock.advance(Duration::from_secs(1));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let out = r.c.last_result().unwrap();
+        assert_eq!(out.template, "email");
+        assert_eq!(out.structured, "OUTPUT-ZH");
+        // Picked a non-agent template: no terminal / session read, like a detected one.
+        assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
+        assert_eq!(r.ctx.session_lists.load(Ordering::SeqCst), 0);
+        // set_template outside picking is refused.
+        let c = r.c.clone();
+        assert!(tokio::task::spawn_blocking(move || c.set_template("agent")).await.unwrap().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_while_picking_restores_focus_and_hides() {
+        let r = rig();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Idle);
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 1);
+        assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242)]);
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0, "nothing was recording");
+        assert_eq!(r.ui.names().last().unwrap(), "phase:idle");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn press_while_result_shown_reopens_the_picker() {
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Picking);
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 1, "no new audio until Space");
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true, true, true]);
+    }
+
+    // ---- auto-paste ----
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn choose_pastes_into_the_original_window() {
+        let r = rig();
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Structured)).await.unwrap().unwrap();
+        assert_eq!(*r.focus.pasted.lock().unwrap(), vec![WindowHandle(4242)]);
+        assert_eq!(*r.focus.calls.lock().unwrap(), vec!["restore", "paste"], "focus first, then Ctrl+V");
+        assert_eq!(copied_outcomes(&r), vec![PasteOutcome::Pasted]);
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 0, "hidden only after the paste went out");
+        wait_until("hidden", 3, || r.ui.hides.load(Ordering::SeqCst) == 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn choose_reports_when_it_could_not_paste() {
+        let r = rig();
+        *r.focus.paste.lock().unwrap() = PasteOutcome::NotForeground;
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert!(r.clip.text.lock().unwrap().is_some(), "the text is still on the clipboard");
+        assert_eq!(copied_outcomes(&r), vec![PasteOutcome::NotForeground]);
+        assert!(!r.ui.names().contains(&"error".to_string()), "{:?}", r.ui.names());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2113,6 +2345,8 @@ pub(crate) mod tests {
         let r = rig_with(Arc::new(ctx), FakeAsr::new("把 foo 函数改成 bar 然后跑一下单元测试看看结果", false));
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
         r.clock.advance(Duration::from_secs(1));
         let t = Instant::now();
         let c = r.c.clone();
@@ -2139,7 +2373,7 @@ pub(crate) mod tests {
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.pick_session("s2")).await.unwrap().unwrap();
         wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
-        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![None, Some(WindowHandle(4242))]);
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![Some(WindowHandle(4242)), Some(WindowHandle(4242))]);
         let wavs = r.backend.asr.wavs.lock().unwrap().clone();
         assert_eq!(wavs.len(), 2);
         assert_eq!(wavs[0], wavs[1]);
@@ -2171,8 +2405,8 @@ pub(crate) mod tests {
         *r.focus.fg.lock().unwrap() = OVERLAY_HWND;
         hold(&r, Duration::from_secs(1)).await;
         wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
-        // The second capture reads the terminal of the original window, not the overlay.
-        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![None, Some(WindowHandle(4242))]);
+        // Both captures read the terminal of the original window, not the overlay.
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![Some(WindowHandle(4242)), Some(WindowHandle(4242))]);
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
         assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242)]);
@@ -2225,7 +2459,7 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
         assert_eq!(r.clip.text.lock().unwrap().as_deref(), Some(FULL_CLEAN));
         let copied = r.ui.events.lock().unwrap().iter().find_map(|e| match e {
-            UiEvent::Copied { version } => Some(*version),
+            UiEvent::Copied { version, .. } => Some(*version),
             _ => None,
         });
         assert_eq!(copied, Some(Version::Clean));
@@ -2239,7 +2473,7 @@ pub(crate) mod tests {
 
     fn copied_version(r: &Rig) -> Option<Version> {
         r.ui.events.lock().unwrap().iter().find_map(|e| match e {
-            UiEvent::Copied { version } => Some(*version),
+            UiEvent::Copied { version, .. } => Some(*version),
             _ => None,
         })
     }
@@ -2578,7 +2812,7 @@ pub(crate) mod tests {
         wait_until("Done", 5, || r.ui.has_done()).await;
         let out = r.c.last_result().unwrap();
         assert!(out.structured.starts_with("## 任务"), "{out:?}");
-        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![None]);
+        assert_eq!(*r.ctx.terminal_targets.lock().unwrap(), vec![Some(WindowHandle(4242))]);
         assert!(llm.last_user().contains("parse_header_v2"), "agent context still sent");
         assert!(r.c.last_utterance_line().contains("template=agent lang=zh detected_by=process"));
     }

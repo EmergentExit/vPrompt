@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, BUILTIN_TEMPLATES, errText, useEvent } from "../ipc";
-import type { CustomTemplate, Lang, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
+import type { CustomTemplate, Lang, PasteOutcome, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
 import { tr } from "../i18n";
 import ReplyOverlay, { useReplyState } from "./ReplyOverlay";
 
-type Phase = "listening" | "processing" | "idle";
+type Phase = "picking" | "listening" | "processing" | "idle";
 type Pane = "clean" | "structured";
 
 /** Auto-scrolling, fixed-size text area so streaming never changes the layout. */
@@ -38,6 +38,9 @@ export default function Overlay() {
   const [out, setOut] = useState<PipelineOut | null>(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [pasted, setPasted] = useState<PasteOutcome | "">("");
+  // Space is down and we asked the backend to record (keyup must stop it).
+  const spaceDown = useRef(false);
   const [menu, setMenu] = useState<SessionInfo[] | null>(null);
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<Pane | null>(null);
@@ -78,6 +81,7 @@ export default function Overlay() {
     setOut(null);
     setError("");
     setCopied("");
+    setPasted("");
     setMenu(null);
     setEditing(null);
     setUpdating(false);
@@ -87,12 +91,17 @@ export default function Overlay() {
 
   useEvent("phase", ({ phase }) => {
     setPhase(phase);
-    if (phase === "listening") {
-      // A dictation press always leaves the reply screen.
+    if (phase === "picking") {
+      // A hotkey press always leaves the reply screen.
       dispatchReply({ kind: "idle" });
       reset();
       setLevel(0);
+      spaceDown.current = false;
+      // A focused control (e.g. Discard) would swallow Space as a click.
+      (document.activeElement as HTMLElement | null)?.blur?.();
       void loadSettings();
+    } else if (phase === "listening") {
+      setLevel(0);
     } else if (phase === "processing") {
       // Also fires again after pick_session: clear the shown result.
       reset();
@@ -134,7 +143,10 @@ export default function Overlay() {
     }
   });
   useEvent("error", ({ message }) => setError(message));
-  useEvent("copied", ({ version }) => setCopied(version));
+  useEvent("copied", ({ version, pasted }) => {
+    setCopied(version);
+    setPasted(pasted);
+  });
   // Local servers: show why "processing" takes long (starting) or what went wrong.
   useEvent("status", ({ key, message }) => {
     if (key === "local_starting") setNote(message);
@@ -158,6 +170,18 @@ export default function Overlay() {
   );
   const cancel = useCallback(() => {
     api.cancel().catch((e) => setError(errText(e)));
+  }, []);
+
+  /** Picker: built-ins first, then the user's own templates. */
+  const pickIds = [...(BUILTIN_TEMPLATES as readonly string[]), ...custom.map((c) => c.id)];
+  const pickTemplate = useCallback((id: string) => {
+    setTplId(id);
+    api.setTemplate(id).catch((e) => setError(errText(e)));
+  }, []);
+  const stopRecording = useCallback(() => {
+    if (!spaceDown.current) return;
+    spaceDown.current = false;
+    api.recordStop().catch((e) => setError(errText(e)));
   }, []);
 
   /** Regenerate the template column for another template / language (this utterance only). */
@@ -229,6 +253,38 @@ export default function Overlay() {
     const onKey = (e: KeyboardEvent) => {
       // The reply screen has its own keys.
       if (replyActive) return;
+      if (phase === "picking" || phase === "listening") {
+        if (e.key === " ") {
+          // Space never reaches a button (it would click Discard); a held key repeats.
+          e.preventDefault();
+          if (phase === "picking" && !e.repeat && !spaceDown.current) {
+            spaceDown.current = true;
+            api.recordStart().catch((err) => {
+              spaceDown.current = false;
+              setError(errText(err));
+            });
+          }
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          if (menu) setMenu(null);
+          else cancel();
+          return;
+        }
+        if (phase !== "picking" || menu) return;
+        const at = pickIds.indexOf(tplId);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const n = pickIds.length;
+          const next = e.key === "ArrowDown" ? (at + 1) % n : (at - 1 + n) % n;
+          pickTemplate(pickIds[next]);
+        } else if (/^[1-9]$/.test(e.key) && Number(e.key) <= pickIds.length) {
+          e.preventDefault();
+          pickTemplate(pickIds[Number(e.key) - 1]);
+        }
+        return;
+      }
       // While the template column says 更新中… / 生成中… no key may copy or cancel
       // (Discard stays clickable).
       if (busy) {
@@ -255,9 +311,19 @@ export default function Overlay() {
         choose(e.shiftKey ? "clean" : "preferred");
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === " ") stopRecording();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [choose, cancel, menu, editing, busy, cancelEdit, confirmEdit, replyActive]);
+    window.addEventListener("keyup", onKeyUp);
+    // Focus lost while Space is held: the keyup would never arrive.
+    window.addEventListener("blur", stopRecording);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", stopRecording);
+    };
+  }, [choose, cancel, menu, editing, busy, cancelEdit, confirmEdit, replyActive, phase, tplId, pickIds, pickTemplate, stopRecording]);
 
   useEffect(() => () => window.clearTimeout(busyTimer.current), []);
 
@@ -284,7 +350,10 @@ export default function Overlay() {
   const suspect = !!out?.suspect && !fallback && !single;
   const agentIcon = session?.agent === "codex" ? "⌘" : session?.agent === "claude" ? "✺" : "○";
   const listening = phase === "listening";
+  const picking = phase === "picking";
   const outLang: Lang = tplLang ?? lang;
+  const pasteText =
+    pasted === "pasted" ? t.pasted : pasted === "not_foreground" ? t.pastedNotForeground : pasted === "elevated" ? t.pastedElevated : t.copied;
 
   const tplName = (id: string) =>
     (BUILTIN_TEMPLATES as readonly string[]).includes(id)
@@ -421,7 +490,17 @@ export default function Overlay() {
     return <ReplyOverlay lang={lang} hotkey={hotkey} note={note} state={reply} dispatch={dispatchReply} />;
   }
 
-  const hints = suspect ? t.hintsSuspect : single ? t.hintsSingle : tplId === "agent" ? t.hints : t.hintsTemplate;
+  const hints = picking
+    ? t.hintsPicking
+    : listening
+      ? t.hintListening
+      : suspect
+        ? t.hintsSuspect
+        : single
+          ? t.hintsSingle
+          : tplId === "agent"
+            ? t.hints
+            : t.hintsTemplate;
 
   return (
     <div className="ov">
@@ -432,8 +511,8 @@ export default function Overlay() {
           ▾
         </button>
         <span className="ov-state">
-          {listening ? t.listening : phase === "processing" && !out && !error ? note || t.processing : ""}
-          {copied && " " + t.copied}
+          {listening ? t.listening : picking ? t.pickTitle : phase === "processing" && !out && !error ? note || t.processing : ""}
+          {copied && " " + pasteText}
         </span>
         {/* Visible way out of an accidental press: same as Esc (restores the original window).
             It also cancels a template switch that is generating. */}
@@ -453,7 +532,24 @@ export default function Overlay() {
         </div>
       )}
 
-      {listening ? (
+      {picking ? (
+        <div className="ov-pick">
+          {pickIds.map((id, i) => (
+            <button
+              key={id}
+              className={id === tplId ? "current" : ""}
+              onClick={(e) => {
+                e.currentTarget.blur(); // Space must record, not re-click this button
+                pickTemplate(id);
+              }}
+              tabIndex={-1}
+            >
+              <kbd>{i < 9 ? i + 1 : ""}</kbd>
+              {tplName(id)}
+            </button>
+          ))}
+        </div>
+      ) : listening ? (
         <div className="ov-listen">
           <div className="level">
             <div className="level-fill" style={{ width: `${Math.round(Math.sqrt(level) * 100)}%` }} />

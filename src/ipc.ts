@@ -34,6 +34,9 @@ export interface CustomTemplate {
   lang: "auto" | "zh" | "en";
 }
 
+/** After a copy: pasted into the original window, or why not (the text is on the clipboard either way). */
+export type PasteOutcome = "pasted" | "not_foreground" | "elevated";
+
 export const BUILTIN_TEMPLATES = ["agent", "email", "piazza", "teams", "linkedin", "plain"] as const;
 export type BuiltinTemplate = (typeof BUILTIN_TEMPLATES)[number];
 
@@ -183,12 +186,12 @@ export type ReplyEvent =
   | { kind: "idle" };
 
 export interface EventMap {
-  phase: { phase: "listening" | "processing" | "idle" };
+  phase: { phase: "picking" | "listening" | "processing" | "idle" };
   listening: { level: number };
   session: SessionEvent;
   pipeline: PipelineEvent;
   status: { key: string; message: string };
-  copied: { version: "structured" | "clean" };
+  copied: { version: "structured" | "clean"; pasted: PasteOutcome };
   error: { message: string };
   download: DownloadEvent;
   /** Template of the shown utterance; lang null until known (follows the speech). */
@@ -217,6 +220,11 @@ export const api = {
   startMicTest: () => invoke<null>("start_mic_test"),
   stopMicTest: () => invoke<null>("stop_mic_test"),
   cancel: () => invoke<null>("cancel"),
+  /** Picker: the template for the utterance about to be spoken. */
+  setTemplate: (template: string) => invoke<null>("set_template", { template }),
+  /** Space down / up in the picker. */
+  recordStart: () => invoke<null>("record_start"),
+  recordStop: () => invoke<null>("record_stop"),
   localStatus: () => invoke<LocalStatus>("local_status"),
   startDownload: (acceptLicense: boolean) => invoke<null>("start_download", { acceptLicense }),
   r2t2License: () => invoke<string>("r2t2_license"),

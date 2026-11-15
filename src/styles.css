@@ -91,6 +91,14 @@ details { margin: 12px 0; }
 .ov-menu button { text-align: left; background: transparent; border: 0; color: #e8eaed; border-radius: 0; padding: 6px 10px; }
 .ov-menu button:hover, .ov-menu button.current { background: #2f333c; }
 .ov-menu-empty { padding: 8px 10px; color: #9aa0a6; }
+.ov-pick { flex: 1; min-height: 0; overflow: auto; margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start; }
+.ov-pick button {
+  display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 10px; font-size: 13px;
+  background: #1f2227; border: 1px solid #343841; color: #e8eaed; border-radius: 8px;
+}
+.ov-pick button:hover { background: #2f333c; }
+.ov-pick button.current { border-color: #8ab4f8; background: #263142; }
+.ov-pick kbd { flex: none; min-width: 18px; text-align: center; font-size: 11px; color: #9aa0a6; }
 .ov-listen { flex: 1; display: flex; align-items: center; padding: 0 8px; }
 .ov-listen .level { flex: 1; height: 10px; background: #343841; }
 .ov-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }

@@ -1,20 +1,67 @@
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, SW_RESTORE,
     SetForegroundWindow, ShowWindow,
 };
 
+use crate::overlay::PasteOutcome;
+use crate::platform::windows::clipboard_store::{MODIFIERS, down};
 use crate::platform::{Focus, WindowHandle, WindowInfo};
 
 pub struct WinFocus;
+
+/// How long `paste_into` waits for the target to come to the front after `restore`.
+const FOREGROUND_WAIT: Duration = Duration::from_millis(300);
+/// How long it waits for the user's Ctrl/Shift/Alt/Win to be up before typing Ctrl+V.
+const MODIFIER_WAIT: Duration = Duration::from_millis(500);
+
+/// True when the token of `h` (a process handle) is elevated; None when it cannot be read.
+fn token_elevated(h: HANDLE) -> Option<bool> {
+    unsafe {
+        let mut tok = HANDLE::default();
+        OpenProcessToken(h, TOKEN_QUERY, &mut tok).ok()?;
+        let mut info = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            tok,
+            TokenElevation,
+            Some(&mut info as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(tok);
+        ok.ok()?;
+        Some(info.TokenIsElevated != 0)
+    }
+}
+
+/// True when the window's process is elevated and ours is not (UIPI would drop
+/// our synthetic input). Unknown → false (the paste is attempted).
+fn elevated_above_us(hwnd: HWND) -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let target = token_elevated(h);
+        let _ = CloseHandle(h);
+        let me = token_elevated(GetCurrentProcess());
+        matches!((target, me), (Some(true), Some(false)))
+    }
+}
 
 fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
@@ -124,5 +171,37 @@ impl Focus for WinFocus {
             SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+
+    fn paste_into(&self, h: WindowHandle) -> PasteOutcome {
+        if h.0 == 0 {
+            return PasteOutcome::NotForeground;
+        }
+        let hwnd = HWND(h.0 as *mut _);
+        let t = Instant::now();
+        while !is_foreground(hwnd) {
+            if t.elapsed() >= FOREGROUND_WAIT || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                return PasteOutcome::NotForeground;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if elevated_above_us(hwnd) {
+            return PasteOutcome::Elevated;
+        }
+        // The user may still hold the modifiers of Enter / the hotkey: wait, so
+        // the target sees a plain Ctrl+V. Still-held ones are not released here
+        // (they belong to the user); the paste is sent anyway.
+        let t = Instant::now();
+        while MODIFIERS.iter().any(|m| down(*m)) && t.elapsed() < MODIFIER_WAIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !is_foreground(hwnd) {
+            return PasteOutcome::NotForeground;
+        }
+        let v = VIRTUAL_KEY(0x56);
+        let none = KEYBD_EVENT_FLAGS(0);
+        let inputs = [key(VK_CONTROL, none), key(v, none), key(v, KEYEVENTF_KEYUP), key(VK_CONTROL, KEYEVENTF_KEYUP)];
+        unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        PasteOutcome::Pasted
     }
 }

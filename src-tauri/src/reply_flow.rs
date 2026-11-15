@@ -1053,7 +1053,7 @@ mod tests {
         instruction(&r).await;
         assert_eq!(r.c.reply_stage(), Stage::Idle);
         assert!(kinds(&r).contains(&"idle".to_string()));
-        assert!(r.ui.names().contains(&"phase:listening".to_string()), "normal dictation ran");
+        assert!(r.ui.names().contains(&"phase:picking".to_string()), "normal dictation (picker) opened");
     }
 
     #[tokio::test(flavor = "multi_thread")]

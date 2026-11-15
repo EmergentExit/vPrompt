@@ -67,6 +67,11 @@ pub struct WindowInfo {
 pub trait Focus {
     fn foreground(&self) -> WindowHandle;
     fn restore(&self, h: WindowHandle);
+    /// Sends Ctrl+V to `h` after `restore(h)`: only when it is the foreground
+    /// window and not elevated. Never types anywhere else.
+    fn paste_into(&self, _h: WindowHandle) -> crate::overlay::PasteOutcome {
+        crate::overlay::PasteOutcome::NotForeground
+    }
     /// Process name and title of `h`; None when unavailable.
     fn window_info(&self, _h: WindowHandle) -> Option<WindowInfo> {
         None

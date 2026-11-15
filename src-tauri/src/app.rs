@@ -693,6 +693,27 @@ pub async fn choose(state: tauri::State<'_, AppState>, version: String) -> Resul
     logged("choose", r)
 }
 
+/// Picker: the template for the utterance about to be spoken.
+#[tauri::command]
+pub async fn set_template(state: tauri::State<'_, AppState>, template: String) -> Result<(), String> {
+    let r = blocking(&state, move |c| c.set_template(&template)).await;
+    logged("set_template", r)
+}
+
+/// Space down in the picker: start recording.
+#[tauri::command]
+pub async fn record_start(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let r = blocking(&state, |c| c.record_start()).await;
+    logged("record_start", r)
+}
+
+/// Space up: stop recording (a no-op when nothing records).
+#[tauri::command]
+pub async fn record_stop(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let c = state.controller.clone();
+    tauri::async_runtime::spawn_blocking(move || c.release()).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn cancel(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let c = state.controller.clone();

@@ -138,6 +138,8 @@ async fn drive(mode: Mode, timeout: Duration) {
 
     let c2 = c.clone();
     tokio::task::spawn_blocking(move || c2.press()).await.unwrap();
+    let c2 = c.clone();
+    tokio::task::spawn_blocking(move || c2.record_start()).await.unwrap().unwrap();
     // Hold like a user would (also lets the context capture finish in parallel).
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let released = Instant::now();

@@ -46,7 +46,9 @@ impl Version {
 pub enum Phase {
     /// Hidden / nothing in progress.
     Idle,
-    /// Hotkey held, recording.
+    /// Hotkey pressed: the overlay shows the template list; Space starts recording.
+    Picking,
+    /// Space held, recording.
     Listening,
     /// Released: transcribing / cleaning up / showing results.
     Processing,
@@ -57,10 +59,23 @@ impl Phase {
     pub fn as_str(self) -> &'static str {
         match self {
             Phase::Idle => "idle",
+            Phase::Picking => "picking",
             Phase::Listening => "listening",
             Phase::Processing => "processing",
         }
     }
+}
+
+/// What happened after the copy: the text was pasted into the window the user
+/// came from, or why it was not (the text is on the clipboard either way).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteOutcome {
+    Pasted,
+    /// The window the user came from is no longer in front.
+    NotForeground,
+    /// That window runs elevated; a normal process cannot type into it.
+    Elevated,
 }
 
 /// The session the utterance is attached to (`id` None: no session found).
@@ -93,7 +108,7 @@ pub enum UiEvent {
     Pipeline(PipelineEvent),
     /// Long-running backend state, e.g. local models starting.
     Status { key: String, message: String },
-    Copied { version: Version },
+    Copied { version: Version, pasted: PasteOutcome },
     Error { message: String },
     Download(DownloadProgress),
     /// Template of the shown utterance and its output language (None: not known
@@ -171,7 +186,7 @@ impl UiEvent {
             UiEvent::Session(s) => json!(s),
             UiEvent::Pipeline(e) => pipeline_json(e),
             UiEvent::Status { key, message } => json!({"key": key, "message": message}),
-            UiEvent::Copied { version } => json!({"version": version}),
+            UiEvent::Copied { version, pasted } => json!({"version": version, "pasted": pasted}),
             UiEvent::Error { message } => json!({"message": message}),
             UiEvent::Download(d) => json!(d),
             UiEvent::Reply(v) => v.clone(),
@@ -497,8 +512,12 @@ mod tests {
         assert_eq!(e.payload()["agent"], "claude");
 
         assert_eq!(UiEvent::Phase(Phase::Processing).payload(), serde_json::json!({"phase": "processing"}));
-        assert_eq!(UiEvent::Copied { version: Version::Clean }.payload(), serde_json::json!({"version": "clean"}));
-        assert_eq!(UiEvent::Copied { version: Version::Clean }.name(), "copied");
+        let copied = UiEvent::Copied { version: Version::Clean, pasted: PasteOutcome::Pasted };
+        assert_eq!(copied.payload(), serde_json::json!({"version": "clean", "pasted": "pasted"}));
+        assert_eq!(copied.name(), "copied");
+        let copied = UiEvent::Copied { version: Version::Structured, pasted: PasteOutcome::NotForeground };
+        assert_eq!(copied.payload(), serde_json::json!({"version": "structured", "pasted": "not_foreground"}));
+        assert_eq!(UiEvent::Phase(Phase::Picking).payload(), serde_json::json!({"phase": "picking"}));
         assert_eq!(UiEvent::Error { message: "复制失败".into() }.payload(), serde_json::json!({"message": "复制失败"}));
         let e = UiEvent::Template { id: "email".into(), lang: Some(Lang::En) };
         assert_eq!(e.name(), "template");
