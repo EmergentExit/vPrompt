@@ -110,7 +110,12 @@ pub fn context_turn_chars(tier: Tier) -> usize {
 
 /// Runs nvidia-smi (hidden window, 5 s timeout). None on any failure.
 pub fn query_nvidia_smi() -> Option<String> {
-    let mut cmd = Command::new("nvidia-smi");
+    run_smi(std::path::Path::new("nvidia-smi"), Duration::from_secs(5))
+}
+
+/// `program` with the memory query; None on spawn failure, non-zero exit or timeout.
+fn run_smi(program: &std::path::Path, timeout: Duration) -> Option<String> {
+    let mut cmd = Command::new(program);
     cmd.args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -131,7 +136,7 @@ pub fn query_nvidia_smi() -> Option<String> {
         match child.try_wait().ok()? {
             Some(st) if st.success() => return reader.join().ok().flatten(),
             Some(_) => return None,
-            None if start.elapsed() > Duration::from_secs(5) => {
+            None if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -201,6 +206,57 @@ mod tests {
         assert_eq!(choose_tier(LocalTierPref::GpuSmall, 2048), (Tier::Cpu, true));
         // The CPU setup is always runnable, even on a strong GPU.
         assert_eq!(choose_tier(LocalTierPref::Cpu, 0), (Tier::Cpu, false));
+    }
+
+    /// A stand-in nvidia-smi (a .cmd script) in a temp folder.
+    fn fake_smi(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let p = dir.join("nvidia-smi.cmd");
+        std::fs::write(&p, format!("@echo off
+{body}
+")).unwrap();
+        p
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fake_nvidia_smi_outputs() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Duration::from_secs(5);
+        let tier = |body: &str| detect_tier(run_smi(&fake_smi(d.path(), body), t).as_deref());
+        assert_eq!(tier("echo 8188"), Tier::Gpu);
+        assert_eq!(tier("echo 6144"), Tier::GpuSmall);
+        // Two cards: the larger one decides.
+        assert_eq!(tier("echo 2048& echo 8192"), Tier::Gpu);
+        // Garbled / N/A / units / error text: CPU, no panic.
+        assert_eq!(tier("echo [N/A]& echo No devices were found"), Tier::Cpu);
+        assert_eq!(tier("echo 8188 MiB"), Tier::Cpu);
+        assert_eq!(tier("echo."), Tier::Cpu);
+        // Failure exit code: CPU.
+        assert_eq!(tier("echo 8188& exit /b 9"), Tier::Cpu);
+        // Missing program: CPU.
+        assert_eq!(detect_tier(run_smi(&d.path().join("missing.exe"), t).as_deref()), Tier::Cpu);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slow_nvidia_smi_times_out() {
+        let d = tempfile::tempdir().unwrap();
+        let p = fake_smi(d.path(), "ping -n 6 127.0.0.1 >nul& echo 8188");
+        let start = Instant::now();
+        assert_eq!(run_smi(&p, Duration::from_millis(500)), None);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    }
+
+    /// Live: the real nvidia-smi on this machine.
+    #[test]
+    #[ignore]
+    fn real_nvidia_smi() {
+        let start = Instant::now();
+        let out = query_nvidia_smi();
+        println!("nvidia-smi {:?} in {:?} -> {} MiB, {:?}", out, start.elapsed(), vram_from_csv(out.as_deref()), detect_tier(out.as_deref()));
+        for pref in [LocalTierPref::Auto, LocalTierPref::Gpu, LocalTierPref::GpuSmall, LocalTierPref::Cpu] {
+            println!("  pref {pref:?} -> {:?}", choose_tier(pref, vram_from_csv(out.as_deref())));
+        }
     }
 
     #[test]

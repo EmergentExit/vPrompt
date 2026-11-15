@@ -81,6 +81,38 @@ mod smoke {
         assert!(info.process.to_lowercase().ends_with(".exe"), "{info:?}");
     }
 
+    /// Read-only probe: for the foreground window and every visible titled
+    /// top-level window, prints process, title, detected template and page language.
+    #[test]
+    #[ignore]
+    fn template_probe_all_windows() {
+        use ::windows::Win32::Foundation::{HWND, LPARAM};
+        use ::windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextLengthW, IsWindowVisible};
+        use ::windows::core::BOOL;
+        unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
+            let v = unsafe { &mut *(l.0 as *mut Vec<isize>) };
+            if unsafe { IsWindowVisible(h) }.as_bool() && unsafe { GetWindowTextLengthW(h) } > 0 {
+                v.push(h.0 as isize);
+            }
+            BOOL(1)
+        }
+        let p = default_platform();
+        let show = |label: &str, h: WindowHandle| {
+            let Some(info) = p.focus.window_info(h) else { return println!("{label}: no window info") };
+            let d = vprompt_core::template::detect(&info.process, &info.title, &[]);
+            let lang = vprompt_core::template::title_lang(&info.title);
+            println!("{label}: {:<24} {:<10} {:<9} {:?} | {:?}", info.process, d.id, d.by.as_str(), lang, info.title);
+        };
+        show("FOREGROUND", p.focus.foreground());
+        let mut hs: Vec<isize> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut hs as *mut _ as isize));
+        }
+        for h in hs {
+            show("window", WindowHandle(h));
+        }
+    }
+
     #[test]
     #[ignore]
     fn credentials_roundtrip_test_service() {
