@@ -170,6 +170,13 @@ pub fn start_hidden(args: &[String]) -> bool {
     args.iter().any(|a| a == "--autostart")
 }
 
+/// Whether the Settings/onboarding window opens at startup. An autostart
+/// launch stays hidden unless something needs the user (a hotkey that could
+/// not be registered is also reported in the tray).
+pub fn show_window_at_start(onboarded: bool, hidden: bool, hotkey_failed: bool) -> bool {
+    !onboarded || (hotkey_failed && !hidden)
+}
+
 /// Autostart needs a stable installed exe; debug builds point at `target\debug`
 /// and must not write a Run entry to the user's machine.
 pub fn autostart_supported(debug_build: bool) -> bool {
@@ -528,6 +535,20 @@ mod tests {
         assert_eq!(autostart_fix(Some(old), false, want, true), AutostartFix::Register);
         // A dev build never rewrites the installed app's entry.
         assert_eq!(autostart_fix(Some(old), false, want, false), AutostartFix::Keep);
+    }
+
+    #[test]
+    fn unfinished_onboarding_opens_even_on_an_autostart_launch() {
+        // The hotkey is inert until onboarding finishes: a hidden start would
+        // leave an app that ignores the hotkey with nothing on screen.
+        assert!(show_window_at_start(false, true, false));
+        assert!(show_window_at_start(false, false, false));
+        // Set up: an autostart launch stays in the tray, a manual one too.
+        assert!(!show_window_at_start(true, true, false));
+        assert!(!show_window_at_start(true, false, false));
+        // Hotkey taken: shown on a manual launch only (tray tooltip otherwise).
+        assert!(show_window_at_start(true, false, true));
+        assert!(!show_window_at_start(true, true, true));
     }
 
     #[test]

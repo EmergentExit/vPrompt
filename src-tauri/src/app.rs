@@ -25,7 +25,7 @@ use crate::overlay::{self, DownloadProgress, UiEvent, Version};
 use crate::platform::{Credentials, WindowHandle};
 use crate::recorder::RecorderThread;
 use crate::settings::{
-    AutostartFix, CloseAction, Mode, Settings, autostart_fix, autostart_supported, default_settings_path, start_hidden,
+    AutostartFix, CloseAction, Mode, Settings, autostart_fix, autostart_supported, default_settings_path, show_window_at_start, start_hidden,
 };
 use crate::tray;
 
@@ -1210,7 +1210,7 @@ pub fn setup<R: Runtime>(
         }
     }
 
-    let mut show_settings = !snapshot.onboarded && !hidden;
+    let mut show_settings = show_window_at_start(snapshot.onboarded, hidden, false);
     if !snapshot.onboarded {
         // Onboarding owns the microphone and the UI; the global hotkey is not
         // registered (and Controller ignores presses) until Finish.
@@ -1236,7 +1236,7 @@ pub fn setup<R: Runtime>(
                 st.ui.emit(UiEvent::Error { message: msg });
                 // A hotkey problem must be visible on a real launch, but an
                 // autostart launch stays hidden (the tray tooltip still reports it).
-                show_settings |= !hidden;
+                show_settings = show_window_at_start(snapshot.onboarded, hidden, true);
             }
         }
         // The reply assistant hotkey, independent of the dictation one. It is
