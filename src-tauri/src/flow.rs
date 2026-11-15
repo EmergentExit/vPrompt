@@ -1004,7 +1004,13 @@ impl Controller {
                 }
                 st.seq += 1;
                 st.results = Results::default();
-                let (seq, lang) = (st.seq, st.lang);
+                // The agent column follows a 中/EN toggle (non-agent templates carry
+                // their language in the template job).
+                let lang = match st.tpl.lang {
+                    Some(l) if st.tpl.id == tpl::AGENT && st.tpl.lang_overridden => l,
+                    _ => st.lang,
+                };
+                let seq = st.seq;
                 // Tells the UI to clear the shown result.
                 self.d.ui.emit(UiEvent::Phase(Phase::Processing));
                 drop(st);
@@ -2535,6 +2541,23 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || c.choose(Version::Structured)).await.unwrap().unwrap();
         let copied = r.clip.text.lock().unwrap().clone().unwrap();
         assert!(copied.contains("## Referenced context"), "{copied}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_pick_keeps_the_toggled_agent_language() {
+        let llm = RoutingChat::new(MAIL);
+        let r = template_rig("WindowsTerminal.exe", "pwsh", llm.clone());
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let zh_system = llm.systems()[0].clone();
+        // 中/EN toggle to English, then pick a session: the re-run keeps English.
+        r.c.switch_template("agent".into(), Some(Lang::En)).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.pick_session("s1")).await.unwrap().unwrap();
+        wait_until("Done 2", 5, || r.ui.done_count() == 2).await;
+        let rerun_system = llm.systems().last().unwrap().clone();
+        assert_ne!(rerun_system, zh_system, "re-run went back to the Settings language");
+        assert!(r.c.last_utterance_line().contains("template=agent lang=en"), "{}", r.c.last_utterance_line());
     }
 
     #[tokio::test(flavor = "multi_thread")]
