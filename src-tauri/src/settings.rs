@@ -177,6 +177,132 @@ pub fn show_window_at_start(onboarded: bool, hidden: bool, hotkey_failed: bool) 
     !onboarded || (hotkey_failed && !hidden)
 }
 
+/// Backup copies of an unusable settings file that are kept.
+const BAD_COPIES: usize = 3;
+
+/// Reads the file; a sharing violation (sync tool, antivirus) is retried briefly.
+fn read_settings_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && path.is_file() && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Copies the original settings file to `<name>.bad-<unix ms>` and keeps the newest 3.
+fn backup_bad(path: &Path, bytes: Option<&[u8]>) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().map(|n| n.to_string_lossy().into_owned())) else {
+        return;
+    };
+    let prefix = format!("{name}.bad-");
+    let mut ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut dest = dir.join(format!("{prefix}{ms:015}"));
+    while dest.exists() {
+        ms += 1;
+        dest = dir.join(format!("{prefix}{ms:015}"));
+    }
+    let r = match bytes {
+        Some(b) => std::fs::write(&dest, b),
+        None => std::fs::copy(path, &dest).map(|_| ()),
+    };
+    match r {
+        Ok(()) => crate::logging::warn(&format!("settings: original kept as {}", dest.display())),
+        Err(e) => crate::logging::warn(&format!("settings: could not keep a copy of the original: {e}")),
+    }
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+                .collect()
+        })
+        .unwrap_or_default();
+    copies.sort();
+    let extra = copies.len().saturating_sub(BAD_COPIES);
+    for old in &copies[..extra] {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Settings from a JSON object, keeping every readable part (see `load_from`).
+/// Returns the dropped parts (`hotkey`, `model_urls.server_dir`, `templates[1]`).
+fn lenient_settings(file: serde_json::Map<String, serde_json::Value>) -> (Settings, Vec<String>) {
+    use serde_json::{Map, Value};
+    let ok = |m: &Map<String, Value>| serde_json::from_value::<Settings>(Value::Object(m.clone())).is_ok();
+    let mut merged = match serde_json::to_value(Settings::default()) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    let mut dropped = Vec::new();
+    for (k, v) in file {
+        let old = merged.insert(k.clone(), v.clone());
+        if ok(&merged) {
+            continue;
+        }
+        let restore = |merged: &mut Map<String, Value>| match &old {
+            Some(o) => {
+                merged.insert(k.clone(), o.clone());
+            }
+            None => {
+                merged.remove(&k);
+            }
+        };
+        restore(&mut merged);
+        match v {
+            // A list (templates): element by element.
+            Value::Array(items) if old.as_ref().is_some_and(Value::is_array) => {
+                merged.insert(k.clone(), Value::Array(Vec::new()));
+                for (i, item) in items.into_iter().enumerate() {
+                    if let Some(Value::Array(a)) = merged.get_mut(&k) {
+                        a.push(item);
+                    }
+                    if !ok(&merged) {
+                        if let Some(Value::Array(a)) = merged.get_mut(&k) {
+                            a.pop();
+                        }
+                        dropped.push(format!("{k}[{i}]"));
+                    }
+                }
+            }
+            // A nested struct (model_urls, license): field by field over its defaults.
+            Value::Object(fields) => {
+                let base = match &old {
+                    Some(Value::Object(o)) => o.clone(),
+                    _ => Map::new(),
+                };
+                merged.insert(k.clone(), Value::Object(base));
+                if !ok(&merged) {
+                    restore(&mut merged);
+                    dropped.push(k.clone());
+                    continue;
+                }
+                for (nk, nv) in fields {
+                    let prev = match merged.get_mut(&k) {
+                        Some(Value::Object(o)) => o.insert(nk.clone(), nv),
+                        _ => None,
+                    };
+                    if !ok(&merged) {
+                        if let Some(Value::Object(o)) = merged.get_mut(&k) {
+                            match prev {
+                                Some(p) => o.insert(nk.clone(), p),
+                                None => o.remove(&nk),
+                            };
+                        }
+                        dropped.push(format!("{k}.{nk}"));
+                    }
+                }
+            }
+            _ => dropped.push(k.clone()),
+        }
+    }
+    (serde_json::from_value(Value::Object(merged)).unwrap_or_default(), dropped)
+}
+
 /// Autostart needs a stable installed exe; debug builds point at `target\debug`
 /// and must not write a Run entry to the user's machine.
 pub fn autostart_supported(debug_build: bool) -> bool {
@@ -250,27 +376,37 @@ pub fn ensure_dir_writable(dir: &Path) -> Result<(), String> {
 }
 
 impl Settings {
-    /// Missing or unreadable file: defaults. Missing fields: their defaults.
-    /// A field this build cannot read (hand edit, a newer build's value) takes
-    /// its default alone; the other fields are kept.
+    /// Missing file: defaults. Missing fields: their defaults. A value this
+    /// build cannot read (hand edit, a newer build's value) takes its default
+    /// alone: per field, per field of `model_urls` / `license`, per element of
+    /// `templates`. Before anything is dropped (or the whole file is unusable)
+    /// the original is copied to `settings.json.bad-<ms>` (newest 3 kept), so a
+    /// later save never destroys the only copy. A UTF-8 BOM is accepted.
     pub fn load_from(path: &Path) -> Settings {
-        let Ok(bytes) = std::fs::read(path) else { return Settings::default() };
-        if let Ok(s) = serde_json::from_slice(&bytes) {
+        let bytes = match read_settings_file(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+            Err(e) => {
+                crate::logging::warn(&format!("settings: file unreadable ({e}); using defaults"));
+                backup_bad(path, None);
+                return Settings::default();
+            }
+        };
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        if let Ok(s) = serde_json::from_slice(body) {
             return s;
         }
-        let Ok(serde_json::Value::Object(file)) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            crate::logging::warn("settings: file is not valid JSON; using defaults");
+        let Ok(serde_json::Value::Object(file)) = serde_json::from_slice::<serde_json::Value>(body) else {
+            crate::logging::warn("settings: file is not a JSON object; using defaults");
+            backup_bad(path, Some(&bytes));
             return Settings::default();
         };
-        let mut merged = serde_json::Map::new();
-        for (k, v) in file {
-            merged.insert(k.clone(), v);
-            if serde_json::from_value::<Settings>(serde_json::Value::Object(merged.clone())).is_err() {
-                merged.remove(&k);
-                crate::logging::warn(&format!("settings: field {k:?} is unreadable; using its default"));
-            }
+        let (s, dropped) = lenient_settings(file);
+        if !dropped.is_empty() {
+            crate::logging::warn(&format!("settings: unreadable {}; using defaults for them", dropped.join(", ")));
+            backup_bad(path, Some(&bytes));
         }
-        serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default()
+        s
     }
 
     /// Atomic write (temp file + rename), creating the directory.
@@ -411,6 +547,115 @@ mod tests {
         // Not an object at all: defaults.
         std::fs::write(&p, "[1,2]").unwrap();
         assert_eq!(Settings::load_from(&p), Settings::default());
+    }
+
+    fn bad_copies(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("settings.json.bad-"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn one_bad_template_drops_only_that_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let raw = r#"{"onboarded":true,"templates":[
+            {"id":"u-1","name":"A","instructions":"a"},
+            {"id":"u-2","name":"B","instructions":"b","processes":"slack"},
+            {"id":"u-3","name":"C","instructions":"c"}]}"#;
+        std::fs::write(&p, raw).unwrap();
+        let s = Settings::load_from(&p);
+        let ids: Vec<&str> = s.templates.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["u-1", "u-3"]);
+        assert!(s.onboarded);
+        // Written back (any save): the two good ones stay on disk.
+        s.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p).templates.len(), 2);
+        // The original, with the dropped template, was kept once.
+        let copies = bad_copies(dir.path());
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), raw);
+    }
+
+    #[test]
+    fn a_bad_nested_field_defaults_only_that_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"onboarded":true,
+                "model_urls":{"asr_gguf":"D:/m/asr.gguf","server_dir":7},
+                "license":{"accepted_at":"yesterday","license_sha256":"abc"}}"#,
+        )
+        .unwrap();
+        let s = Settings::load_from(&p);
+        assert!(s.onboarded);
+        assert_eq!(s.model_urls.asr_gguf, "D:/m/asr.gguf");
+        assert_eq!(s.model_urls.server_dir, ModelUrls::default().server_dir);
+        let lic = s.license.expect("license kept");
+        assert_eq!((lic.accepted_at, lic.license_sha256.as_str()), (0, "abc"));
+    }
+
+    #[test]
+    fn unreadable_files_are_kept_before_defaults_are_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        // Truncated file.
+        std::fs::write(&p, r#"{"onboarded":true,"hotkey":"Ctrl+Al"#).unwrap();
+        assert_eq!(Settings::load_from(&p), Settings::default());
+        assert_eq!(bad_copies(dir.path()).len(), 1);
+        // Root not an object.
+        std::fs::write(&p, "[1,2]").unwrap();
+        assert_eq!(Settings::load_from(&p), Settings::default());
+        assert_eq!(bad_copies(dir.path()).len(), 2);
+        // At most 3 copies, the newest kept.
+        for i in 0..4 {
+            std::fs::write(&p, format!("broken {i}")).unwrap();
+            Settings::load_from(&p);
+        }
+        let copies = bad_copies(dir.path());
+        assert_eq!(copies.len(), 3, "{copies:?}");
+        assert_eq!(std::fs::read_to_string(copies.last().unwrap()).unwrap(), "broken 3");
+        // A good file makes no copy.
+        let before = bad_copies(dir.path());
+        Settings::default().save_to(&p).unwrap();
+        Settings::load_from(&p);
+        assert_eq!(bad_copies(dir.path()), before);
+    }
+
+    #[test]
+    fn a_notepad_bom_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let mut b = b"\xEF\xBB\xBF".to_vec();
+        b.extend_from_slice(br#"{"onboarded":true,"hotkey":"Ctrl+Alt+K"}"#);
+        std::fs::write(&p, b).unwrap();
+        let s = Settings::load_from(&p);
+        assert!(s.onboarded);
+        assert_eq!(s.hotkey, "Ctrl+Alt+K");
+        assert!(bad_copies(dir.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_briefly_locked_file_is_read_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"onboarded":true}"#).unwrap();
+        // Another program (sync tool, antivirus) holds it without sharing.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(lock);
+        });
+        assert!(Settings::load_from(&p).onboarded, "locked read fell back to defaults");
+        t.join().unwrap();
     }
 
     #[test]

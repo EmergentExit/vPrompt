@@ -103,8 +103,10 @@ pub fn models_for(tier: Tier, models_dir: Option<&Path>, server_dir: Option<&Pat
     }
 }
 
-/// Minimal license record; Task 14 embeds it in Settings.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Minimal license record; Task 14 embeds it in Settings. Missing fields default
+/// (an empty hash never matches, so such a record is not an acceptance).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LicenseAcceptance {
     pub accepted_at: u64,
     pub license_sha256: String,
