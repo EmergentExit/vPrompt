@@ -863,6 +863,7 @@ impl Controller {
             }
         };
         let Some(wav) = wav else {
+            crate::logging::info("release: no speech heard, dropped");
             self.to_idle(seq);
             return;
         };

@@ -71,6 +71,20 @@ mod smoke {
         assert_eq!(p.focus.foreground(), h);
     }
 
+    /// Pastes into the window named by VPROMPT_PASTE_HWND (decimal): run with
+    /// `--ignored` after putting e.g. Notepad in front; prints the outcome.
+    #[test]
+    #[ignore]
+    fn paste_into_window_from_env() {
+        let h: isize = std::env::var("VPROMPT_PASTE_HWND").expect("VPROMPT_PASTE_HWND").parse().expect("decimal hwnd");
+        let p = default_platform();
+        p.clipboard.set_text("vPrompt paste probe 粘贴测试").expect("set");
+        p.focus.restore(WindowHandle(h));
+        let out = p.focus.paste_into(WindowHandle(h));
+        println!("paste outcome: {out:?}");
+        assert_eq!(out, crate::overlay::PasteOutcome::Pasted);
+    }
+
     #[test]
     #[ignore]
     fn window_info_of_foreground() {
