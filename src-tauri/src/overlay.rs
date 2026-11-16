@@ -76,6 +76,8 @@ pub enum PasteOutcome {
     NotForeground,
     /// That window runs elevated; a normal process cannot type into it.
     Elevated,
+    /// Ctrl/Shift/Alt/Win were still held: Ctrl+V would have become another chord.
+    KeysHeld,
 }
 
 /// The session the utterance is attached to (`id` None: no session found).

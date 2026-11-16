@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, BUILTIN_TEMPLATES, errText, useEvent } from "../ipc";
 import type { CustomTemplate, Lang, PasteOutcome, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
@@ -39,8 +39,11 @@ export default function Overlay() {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
   const [pasted, setPasted] = useState<PasteOutcome | "">("");
-  // Space is down and we asked the backend to record (keyup must stop it).
+  // Space is down and we asked the backend to record (keyup must stop it). The
+  // stop is sent only after the start settled: the two commands run on
+  // different threads, and a stop arriving first would be a no-op.
   const spaceDown = useRef(false);
+  const startP = useRef<Promise<unknown>>(Promise.resolve());
   const [menu, setMenu] = useState<SessionInfo[] | null>(null);
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<Pane | null>(null);
@@ -95,6 +98,7 @@ export default function Overlay() {
       // A hotkey press always leaves the reply screen.
       dispatchReply({ kind: "idle" });
       reset();
+      setSession(null);
       setLevel(0);
       spaceDown.current = false;
       // A focused control (e.g. Discard) would swallow Space as a click.
@@ -173,7 +177,7 @@ export default function Overlay() {
   }, []);
 
   /** Picker: built-ins first, then the user's own templates. */
-  const pickIds = [...(BUILTIN_TEMPLATES as readonly string[]), ...custom.map((c) => c.id)];
+  const pickIds = useMemo(() => [...(BUILTIN_TEMPLATES as readonly string[]), ...custom.map((c) => c.id)], [custom]);
   const pickTemplate = useCallback((id: string) => {
     setTplId(id);
     api.setTemplate(id).catch((e) => setError(errText(e)));
@@ -181,7 +185,7 @@ export default function Overlay() {
   const stopRecording = useCallback(() => {
     if (!spaceDown.current) return;
     spaceDown.current = false;
-    api.recordStop().catch((e) => setError(errText(e)));
+    void startP.current.finally(() => api.recordStop().catch((e) => setError(errText(e))));
   }, []);
 
   /** Regenerate the template column for another template / language (this utterance only). */
@@ -259,7 +263,7 @@ export default function Overlay() {
           e.preventDefault();
           if (phase === "picking" && !e.repeat && !spaceDown.current) {
             spaceDown.current = true;
-            api.recordStart().catch((err) => {
+            startP.current = api.recordStart().catch((err) => {
               spaceDown.current = false;
               setError(errText(err));
             });
@@ -273,7 +277,7 @@ export default function Overlay() {
           return;
         }
         if (phase !== "picking" || menu) return;
-        const at = pickIds.indexOf(tplId);
+        const at = Math.max(0, pickIds.indexOf(tplId));
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           const n = pickIds.length;
@@ -353,7 +357,15 @@ export default function Overlay() {
   const picking = phase === "picking";
   const outLang: Lang = tplLang ?? lang;
   const pasteText =
-    pasted === "pasted" ? t.pasted : pasted === "not_foreground" ? t.pastedNotForeground : pasted === "elevated" ? t.pastedElevated : t.copied;
+    pasted === "pasted"
+      ? t.pasted
+      : pasted === "not_foreground"
+        ? t.pastedNotForeground
+        : pasted === "elevated"
+          ? t.pastedElevated
+          : pasted === "keys_held"
+            ? t.pastedKeysHeld
+            : t.copied;
 
   const tplName = (id: string) =>
     (BUILTIN_TEMPLATES as readonly string[]).includes(id)

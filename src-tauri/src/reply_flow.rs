@@ -142,7 +142,9 @@ impl Controller {
                 crate::logging::info("reply hotkey: ignored (still reading)");
                 return;
             }
-            // A dictation in progress gives way.
+            // A dictation in progress gives way. Its overlay is in front (or was):
+            // the chat to read is the window the dictation came from.
+            let mut came_from = None;
             if st.phase != Phase::Idle {
                 if let Some(t) = st.task.take() {
                     t.abort();
@@ -152,6 +154,7 @@ impl Controller {
                 }
                 st.seq += 1;
                 st.phase = Phase::Idle;
+                came_from = Some(st.focus);
                 self.d.ui.emit(UiEvent::Phase(Phase::Idle));
             }
             if st.reply.stage == Stage::Listening {
@@ -164,8 +167,13 @@ impl Controller {
             let own = self.d.ui.owns_window(fg);
             let r = &mut st.reply;
             r.seq += 1;
-            // Pressed again over our own overlay: keep the chat window from before.
-            if !(own && r.focus != WindowHandle::default()) {
+            // Pressed again over our own overlay: keep the chat window from before,
+            // or the one the interrupted dictation came from.
+            if let (true, Some(from)) = (own, came_from) {
+                if !self.d.ui.owns_window(from) {
+                    r.focus = from;
+                }
+            } else if !(own && r.focus != WindowHandle::default()) {
                 r.focus = fg;
             }
             r.stage = Stage::Reading;
@@ -1043,6 +1051,23 @@ mod tests {
         assert_eq!(r.c.reply_stage(), Stage::Idle);
         assert!(!kinds(&r).contains(&"choices".to_string()));
         assert_eq!(r.focus.restored.lock().unwrap().last(), Some(&TEAMS_HWND));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reply_hotkey_while_picking_closes_the_picker_and_reads_the_chat() {
+        let r = reply_rig(ReplyChat::new(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        // Dictation hotkey over Teams: the picker opens and takes focus.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Picking);
+        *r.focus.fg.lock().unwrap() = OVERLAY_HWND;
+        press(&r).await;
+        assert_eq!(r.c.phase(), Phase::Idle, "picker closed");
+        assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0, "nothing was recording");
+        wait_until("choices", 5, || r.c.reply_stage() == Stage::Choices).await;
+        // The Teams window the user came from was read, not the overlay.
+        assert_eq!(*r.chat.reads.lock().unwrap(), vec![TEAMS_HWND]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

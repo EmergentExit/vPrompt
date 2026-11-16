@@ -38,24 +38,29 @@ Idle ──hotkey press──▶ Picking ──Space down──▶ Listening ─
     reply routing). Listening → ignored (key repeat). **Picking → ignored.**
   - Processing → the running utterance is aborted and the picker opens again
     (as a second press did before).
+  - Picking → the overlay is shown and focused again (the user may have clicked
+    away; the picker is always-on-top, so it looks open but gets no keys).
   - Records the foreground window as `st.focus` (own window → keep the previous
     one), detects the template from its process/title, sets `st.tpl`.
   - Emits `Phase(Picking)` and `Template{id, lang}`, then `show_overlay(true)`
     (the overlay takes focus so it receives Space). `focus_taken = true`.
   - Does **not** start the recorder and does **not** spawn the capture.
-- `set_template(id)`: Picking only. Unknown id → `Err`. Updates `st.tpl`
+- `set_template(id)`: Picking only. Unknown id → `Err`. A changed id is logged
+  as `detected_by=user`. Updates `st.tpl`
   (`lang` = pinned language for custom templates, else the title language;
   agent → settings language; `lang_overridden = false`) and emits `Template`.
 - `record_start()`: Picking only (else `Err("not picking")`). Spawns the capture
   with `target = Some(st.focus)` (the overlay is in front, so the terminal must
   be read by handle), starts the recorder, `pressed_at = now`, emits
-  `Phase(Listening)`. Mic failure → error event + `to_idle` as before.
+  `Phase(Listening)`. Mic failure → back to Picking with the error shown (Esc
+  then restores the focus); the overlay must not vanish while it holds focus.
 - `release()` (Space up, or `tick` after MAX_HOLD): unchanged; Picking → no-op.
   `MIN_HOLD` still applies to the Space hold.
 - `cancel()`: Picking → `to_idle` + focus restored (like Listening without the
   recorder stop).
 - Reply hotkey while Picking: the existing "dictation in progress gives way"
-  branch sets Idle; it must not call `recorder.stop()` for Picking.
+  branch sets Idle; it must not call `recorder.stop()` for Picking, and the
+  chat it reads is the window the dictation came from (the overlay is in front).
 
 ### Overlay UI in `picking`
 
@@ -65,7 +70,8 @@ Idle ──hotkey press──▶ Picking ──Space down──▶ Listening ─
   - ↑/↓ move, `1`–`9` jump, click selects; each selection calls
     `api.setTemplate(id)`.
 - Space: `keydown` with `!e.repeat` and the target not an input → `api.recordStart()`;
-  `keyup` → `api.recordStop()` (= `release`). The Space that was part of the
+  `keyup` → `api.recordStop()` (= `release`), sent only after the start call
+  settled (the two run on different threads; a stop arriving first is a no-op). The Space that was part of the
   hotkey chord never reaches the webview as a keydown (RegisterHotKey swallows
   it), so the first real Space press is a fresh one. A `blur` while listening
   also calls `recordStop()`.
@@ -87,12 +93,18 @@ After the clipboard write and `focus.restore(focus)`:
      (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `OpenProcessToken(TOKEN_QUERY)`
      + `GetTokenInformation(TokenElevation)`; any failure to query → treat as
      not elevated and try);
-   - wait up to 500 ms for Ctrl/Alt/Shift/Win to be up (reuse the modifier wait),
-     then `SendInput` Ctrl down, V down, V up, Ctrl up → `Pasted`.
+   - wait up to 500 ms for Ctrl/Alt/Shift/Win to be up (reuse the modifier wait);
+     still held → `KeysHeld` (Ctrl+V would become Ctrl+Shift+V / Win+Ctrl+V);
+   - `SendInput` Ctrl down, V down, V up, Ctrl up → `Pasted`; fewer than 4
+     inputs accepted (UIPI) → `Elevated`.
+   - A target whose token cannot be read while we are not elevated counts as
+     elevated. `choose` skips the paste (→ `NotForeground`) when the return
+     window is one of our own (Settings was in front at the press).
 2. `Copied { version, pasted: PasteOutcome }` is emitted. UI status text:
    - `Pasted` → `已粘贴` / `Pasted`
    - `NotForeground` → `已复制，窗口已切换，请自己按 Ctrl+V` / `Copied; the window changed, press Ctrl+V yourself`
-   - `Elevated` → `已复制，目标是管理员窗口，请自己按 Ctrl+V` / `Copied; that window runs as administrator, press Ctrl+V yourself`
+   - `Elevated` → `已复制；目标是管理员窗口，请自己按 Ctrl+V` / `Copied; that window runs as administrator, press Ctrl+V yourself`
+   - `KeysHeld` → `已复制；有按键没松开，请自己按 Ctrl+V` / `Copied; a modifier key was still held, press Ctrl+V yourself`
 3. Hide after `HIDE_AFTER_COPY` as before (the overlay must be hidden *after*
    the paste so the target keeps focus; the order is restore → paste → hide).
 

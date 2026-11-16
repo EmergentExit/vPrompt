@@ -23,7 +23,7 @@ use vprompt_core::prompt::lang::Lang;
 use vprompt_core::template::{self as tpl, DetectedBy};
 
 use crate::audio_proc::{TARGET_RATE, encode_wav, to_mono_16k, too_short, trim_silence};
-use crate::overlay::{self, Phase, SessionInfo, UiEvent, Version, copy_text};
+use crate::overlay::{self, PasteOutcome, Phase, SessionInfo, UiEvent, Version, copy_text};
 use crate::platform::{Captured, ChatReader, Clipboard, Focus, WindowHandle};
 use crate::settings::CustomTemplate;
 
@@ -719,7 +719,10 @@ impl Controller {
                 return; // key repeat while Space records
             }
             if st.phase == Phase::Picking {
-                return; // the picker is already open (Esc closes it)
+                // The picker is open (maybe behind another window): bring it back.
+                drop(st);
+                self.d.ui.show_overlay(true);
+                return;
             }
             if let Some(t) = st.task.take() {
                 t.abort(); // cancel the running utterance
@@ -779,8 +782,10 @@ impl Controller {
                 return Err("not picking".into());
             }
             let lang = if id == tpl::AGENT { Some(settings_lang) } else { pinned_lang(id, &custom).or(st.tpl.title_lang) };
+            if st.tpl.id != id {
+                st.tpl.by = DetectedBy::User;
+            }
             st.tpl.id = id.to_string();
-            st.tpl.by = DetectedBy::Fallback;
             st.tpl.lang = lang;
             st.tpl.lang_overridden = false;
             crate::logging::info(&format!("template picked: {id}"));
@@ -816,8 +821,16 @@ impl Controller {
         if let Err(e) = self.d.recorder.start() {
             crate::logging::warn(&format!("recorder start failed: {e}"));
             let lang = self.d.backend.lang();
+            // Back to the picker with the error shown; Esc gives the focus back.
+            {
+                let mut st = lock(&self.st);
+                if st.seq == seq && st.phase == Phase::Listening {
+                    st.phase = Phase::Picking;
+                    st.capture = None;
+                }
+            }
+            self.d.ui.emit(UiEvent::Phase(Phase::Picking));
             self.d.ui.emit(UiEvent::Error { message: overlay::mic_unavailable(lang).into() });
-            self.to_idle(seq);
             return Err(format!("recorder: {e}"));
         }
         Ok(())
@@ -990,7 +1003,8 @@ impl Controller {
             t.abort();
         }
         self.d.focus.restore(focus);
-        let pasted = self.d.focus.paste_into(focus);
+        // Never type into our own windows (Settings in front at the press).
+        let pasted = if self.d.ui.owns_window(focus) { PasteOutcome::NotForeground } else { self.d.focus.paste_into(focus) };
         crate::logging::info(&format!("paste: {pasted:?}"));
         self.d.ui.emit(UiEvent::Copied { version: v, pasted });
         let me = self.clone();
@@ -2054,7 +2068,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn mic_failure_reports_error_and_hides() {
+    async fn mic_failure_reports_error_and_keeps_the_picker() {
         let r = rig();
         r.rec.fail_start.store(true, Ordering::SeqCst);
         let c = r.c.clone();
@@ -2062,10 +2076,42 @@ pub(crate) mod tests {
         let c = r.c.clone();
         assert!(tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().is_err());
         assert!(r.ui.names().contains(&"error".to_string()), "{:?}", r.ui.names());
-        assert_eq!(r.c.phase(), Phase::Idle);
+        // The picker stays (with the error); the overlay keeps focus until Esc.
+        assert_eq!(r.c.phase(), Phase::Picking);
+        assert_eq!(r.ui.hides.load(Ordering::SeqCst), 0);
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.release()).await.unwrap();
         assert_eq!(r.rec.stopped.load(Ordering::SeqCst), 0);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Idle);
+        assert_eq!(*r.focus.restored.lock().unwrap(), vec![WindowHandle(4242)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn repeated_press_refocuses_the_picker() {
+        let r = rig();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        // The user clicked back into the editor: the picker is behind it.
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.c.phase(), Phase::Picking);
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true, true], "shown again with focus");
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn choose_never_pastes_into_our_own_window() {
+        let r = rig();
+        // First press ever, with Settings in front: the return window is our own.
+        *r.focus.fg.lock().unwrap() = OVERLAY_HWND;
+        hold(&r, Duration::from_secs(1)).await;
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert!(r.focus.pasted.lock().unwrap().is_empty(), "no Ctrl+V into Settings");
+        assert_eq!(copied_outcomes(&r), vec![PasteOutcome::NotForeground]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2157,11 +2203,12 @@ pub(crate) mod tests {
         assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
         assert_eq!(r.ctx.session_lists.load(Ordering::SeqCst), 0);
 
-        // A second hotkey press while picking changes nothing.
+        // A second hotkey press while picking only re-shows the picker.
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
         assert_eq!(r.c.phase(), Phase::Picking);
-        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true]);
+        assert_eq!(*r.ui.shows.lock().unwrap(), vec![true, true]);
+        assert_eq!(r.rec.started.load(Ordering::SeqCst), 0);
         // Space up without Space down: nothing happens either.
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.release()).await.unwrap();
@@ -2221,6 +2268,7 @@ pub(crate) mod tests {
         // Picked a non-agent template: no terminal / session read, like a detected one.
         assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
         assert_eq!(r.ctx.session_lists.load(Ordering::SeqCst), 0);
+        assert!(r.c.last_utterance_line().contains("template=email lang=zh detected_by=user"), "{}", r.c.last_utterance_line());
         // set_template outside picking is refused.
         let c = r.c.clone();
         assert!(tokio::task::spawn_blocking(move || c.set_template("agent")).await.unwrap().is_err());

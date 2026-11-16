@@ -47,19 +47,24 @@ fn token_elevated(h: HANDLE) -> Option<bool> {
 }
 
 /// True when the window's process is elevated and ours is not (UIPI would drop
-/// our synthetic input). Unknown → false (the paste is attempted).
+/// our synthetic input). A token we are not allowed to read while we are not
+/// elevated counts as elevated: that is what an elevated process looks like
+/// from a medium-integrity one.
 fn elevated_above_us(hwnd: HWND) -> bool {
     unsafe {
+        let me = token_elevated(GetCurrentProcess());
+        if me != Some(false) {
+            return false; // we are elevated (or cannot tell): nothing is above us
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 {
             return false;
         }
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return true };
         let target = token_elevated(h);
         let _ = CloseHandle(h);
-        let me = token_elevated(GetCurrentProcess());
-        matches!((target, me), (Some(true), Some(false)))
+        target.unwrap_or(true)
     }
 }
 
@@ -188,12 +193,15 @@ impl Focus for WinFocus {
         if elevated_above_us(hwnd) {
             return PasteOutcome::Elevated;
         }
-        // The user may still hold the modifiers of Enter / the hotkey: wait, so
-        // the target sees a plain Ctrl+V. Still-held ones are not released here
-        // (they belong to the user); the paste is sent anyway.
+        // The user may still hold the modifiers of Shift+Enter / the hotkey: wait,
+        // so the target sees a plain Ctrl+V. Still held after that: Ctrl+V would
+        // become another chord (Ctrl+Shift+V, Win+Ctrl+V), so nothing is typed.
         let t = Instant::now();
         while MODIFIERS.iter().any(|m| down(*m)) && t.elapsed() < MODIFIER_WAIT {
             std::thread::sleep(Duration::from_millis(10));
+        }
+        if MODIFIERS.iter().any(|m| down(*m)) {
+            return PasteOutcome::KeysHeld;
         }
         if !is_foreground(hwnd) {
             return PasteOutcome::NotForeground;
@@ -201,7 +209,11 @@ impl Focus for WinFocus {
         let v = VIRTUAL_KEY(0x56);
         let none = KEYBD_EVENT_FLAGS(0);
         let inputs = [key(VK_CONTROL, none), key(v, none), key(v, KEYEVENTF_KEYUP), key(VK_CONTROL, KEYEVENTF_KEYUP)];
-        unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != inputs.len() {
+            // UIPI (an elevated target we could not identify) or input blocked.
+            return PasteOutcome::Elevated;
+        }
         PasteOutcome::Pasted
     }
 }

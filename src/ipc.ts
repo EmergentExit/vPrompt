@@ -35,7 +35,7 @@ export interface CustomTemplate {
 }
 
 /** After a copy: pasted into the original window, or why not (the text is on the clipboard either way). */
-export type PasteOutcome = "pasted" | "not_foreground" | "elevated";
+export type PasteOutcome = "pasted" | "not_foreground" | "elevated" | "keys_held";
 
 export const BUILTIN_TEMPLATES = ["agent", "email", "piazza", "teams", "linkedin", "plain"] as const;
 export type BuiltinTemplate = (typeof BUILTIN_TEMPLATES)[number];
