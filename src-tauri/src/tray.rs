@@ -58,7 +58,24 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<()> {
             }
         });
     if let Some(icon) = app.default_window_icon() {
-        b = b.icon(icon.clone());
+        #[cfg(target_os = "macos")]
+        {
+            // Template image: black silhouette (alpha kept) so macOS tints it
+            // for light/dark menu bars.
+            let mut rgba = icon.rgba().to_vec();
+            for (i, byte) in rgba.iter_mut().enumerate() {
+                if i % 4 != 3 {
+                    *byte = 0;
+                }
+            }
+            b = b
+                .icon(tauri::image::Image::new_owned(rgba, icon.width(), icon.height()))
+                .icon_as_template(true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            b = b.icon(icon.clone());
+        }
     }
     b.build(app)?;
     Ok(())

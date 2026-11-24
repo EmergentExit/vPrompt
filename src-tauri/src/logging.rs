@@ -17,6 +17,7 @@ pub const KEEP: usize = 3;
 pub mod reason {
     pub const TRAY_QUIT: &str = "quit: tray menu";
     pub const CLOSE_DIALOG_QUIT: &str = "quit: close dialog";
+    pub const SMOKE_EXIT: &str = "quit: smoke-exit";
     pub const EXIT_REQUESTED: &str = "exit: ExitRequested";
     pub const PROCESS_EXIT: &str = "exit: process";
     pub const PANIC: &str = "exit: panic";

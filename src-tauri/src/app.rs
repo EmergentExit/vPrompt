@@ -1139,6 +1139,11 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
     ))
 }
 
+/// True when the process was started with `--smoke-exit` (automated start check).
+pub fn smoke_exit_requested(args: &[impl AsRef<str>]) -> bool {
+    args.iter().any(|a| a.as_ref() == "--smoke-exit")
+}
+
 pub fn setup<R: Runtime>(
     app: &mut tauri::App<R>,
     ui_slot: Arc<OnceLock<AppHandle<R>>>,
@@ -1159,6 +1164,9 @@ pub fn setup<R: Runtime>(
             *st.settings.write().unwrap_or_else(|e| e.into_inner()) = s;
         }
     }
+    // macOS: menu-bar-only app (no Dock icon), matching LSUIElement in Info.plist.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let snapshot = app.state::<AppState>().snapshot();
     let argv: Vec<String> = std::env::args().collect();
     let hidden = start_hidden(&argv);
@@ -1275,6 +1283,14 @@ pub fn setup<R: Runtime>(
     }
     if show_settings {
         overlay::show_settings(&handle);
+    }
+    if smoke_exit_requested(&argv) {
+        crate::logging::info("smoke: ready");
+        let h = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            quit_with_reason(&h, crate::logging::reason::SMOKE_EXIT);
+        });
     }
     Ok(())
 }
@@ -1412,6 +1428,13 @@ mod ui_text {
 #[cfg(test)]
 mod before_setup {
     use super::*;
+
+    #[test]
+    fn smoke_exit_flag_is_recognised() {
+        assert!(smoke_exit_requested(&["vprompt", "--smoke-exit"]));
+        assert!(!smoke_exit_requested(&["vprompt", "--autostart"]));
+        assert!(!smoke_exit_requested(&["vprompt"]));
+    }
 
     /// Commands can arrive before `.setup()`; the UI handle is still empty then.
     #[test]

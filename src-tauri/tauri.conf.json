@@ -50,6 +50,11 @@
     ],
     "externalBin": [
       "binaries/vprompt-claude-hook"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "vPrompt Dev",
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "13.0"
+    }
   }
 }
