@@ -148,7 +148,7 @@ impl AppContext {
         Self::build(
             default_events_path(),
             default_codex_home(),
-            std::env::var_os("USERPROFILE").map(PathBuf::from),
+            vprompt_core::paths::home_dir(),
             terminal,
             clock,
             project_dir,

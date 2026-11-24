@@ -210,7 +210,7 @@ pub fn tier_sizes(urls: &ModelUrls) -> TierSizes {
 pub enum ModelsDirSource {
     /// The user chose a folder in Settings.
     Configured,
-    /// `%LOCALAPPDATA%\vPrompt\models`.
+    /// `%LOCALAPPDATA%\vPrompt\models` (macOS: Application Support).
     Default,
     /// The dev model folder, used when the default folder is absent.
     Dev,

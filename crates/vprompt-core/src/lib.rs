@@ -6,6 +6,7 @@ pub mod client;
 pub mod context;
 pub mod edit;
 pub mod hook_install;
+pub mod paths;
 pub mod pipeline;
 pub mod prompt;
 pub mod redact;

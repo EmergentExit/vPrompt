@@ -173,3 +173,12 @@ fn env_overrides_for_paths() {
     );
     assert_eq!(events_path_from(None, None), None);
 }
+
+#[test]
+fn events_file_lives_under_mac_application_support() {
+    use vprompt_core::paths::mac_support_from;
+    assert_eq!(
+        events_path_from(None, mac_support_from(Some("/Users/u".into())).map(Into::into)),
+        Some(PathBuf::from("/Users/u/Library/Application Support/vPrompt/agent-events.jsonl"))
+    );
+}

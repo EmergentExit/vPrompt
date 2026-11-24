@@ -1,4 +1,4 @@
-//! User settings, stored as JSON at `%APPDATA%\vPrompt\settings.json`.
+//! User settings, stored as JSON at `%APPDATA%\vPrompt\settings.json` (macOS: `~/Library/Application Support/vPrompt`).
 //! The API key is not a setting: it lives only in the OS credential store.
 
 use std::ffi::OsString;
@@ -341,7 +341,7 @@ pub fn legacy_settings_path_from(appdata: Option<OsString>) -> Option<PathBuf> {
     Some(PathBuf::from(appdata.filter(|v| !v.is_empty())?).join("vText").join("settings.json"))
 }
 
-/// `%APPDATA%\vPrompt\settings.json` (VPROMPT_SETTINGS overrides, for dev/tests).
+/// `%APPDATA%\vPrompt\settings.json`, or the macOS Application Support folder (VPROMPT_SETTINGS overrides, for dev/tests).
 /// The old `VTEXT_SETTINGS` is still read for one release, with a log line.
 pub fn default_settings_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("VPROMPT_SETTINGS").filter(|v| !v.is_empty()) {
@@ -351,7 +351,7 @@ pub fn default_settings_path() -> Option<PathBuf> {
         crate::logging::warn("env: VTEXT_SETTINGS is deprecated; use VPROMPT_SETTINGS");
         return Some(PathBuf::from(p));
     }
-    settings_path_from(std::env::var_os("APPDATA"))
+    settings_path_from(vprompt_core::paths::roaming_data_base().map(PathBuf::into_os_string))
 }
 
 /// Creates `dir` when it is missing and checks that it is a writable folder.

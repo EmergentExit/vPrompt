@@ -90,5 +90,5 @@ pub fn default_events_path() -> Option<PathBuf> {
     let env = std::env::var_os("VPROMPT_EVENTS")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("VTEXT_EVENTS").filter(|v| !v.is_empty()));
-    events_path_from(env, std::env::var_os("LOCALAPPDATA"))
+    events_path_from(env, crate::paths::local_data_base().map(PathBuf::into_os_string))
 }

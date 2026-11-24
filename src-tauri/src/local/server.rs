@@ -100,10 +100,9 @@ fn log_tail_entry(p: &Path) {
     }
 }
 
-/// Server logs kept per app run: `%LOCALAPPDATA%\vPrompt\logs`.
+/// Server logs kept per app run: `%LOCALAPPDATA%\vPrompt\logs` (macOS: Application Support).
 pub fn server_log_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
+    vprompt_core::paths::local_data_base()
         .unwrap_or_else(std::env::temp_dir)
         .join("vPrompt")
         .join("logs")

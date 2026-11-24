@@ -1,6 +1,6 @@
 //! Append-only lifecycle log for diagnosing unexpected exits.
 //!
-//! Default path: `%LOCALAPPDATA%\vPrompt\logs\app.log`; when that folder cannot
+//! Default path: `%LOCALAPPDATA%\vPrompt\logs\app.log` (macOS: `~/Library/Application Support/vPrompt/logs`); when that folder cannot
 //! be created, `%TEMP%\vPrompt\app.log`. Every line carries the local timestamp,
 //! pid and app version. The file rotates at ~2 MB and keeps three files.
 
@@ -55,8 +55,8 @@ pub fn default_log_path() -> PathBuf {
         return p.clone();
     }
     let (preferred, fallback) = log_paths(
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).as_deref(),
-        std::env::var_os("TEMP").map(PathBuf::from).as_deref(),
+        vprompt_core::paths::local_data_base().as_deref(),
+        temp_base().as_deref(),
     );
     if preferred.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) {
         preferred
@@ -65,11 +65,23 @@ pub fn default_log_path() -> PathBuf {
     }
 }
 
+/// Temp folder for the log fallback (`%TEMP%` on Windows).
+#[cfg(windows)]
+fn temp_base() -> Option<PathBuf> {
+    std::env::var_os("TEMP").map(PathBuf::from)
+}
+
+/// Temp folder for the log fallback.
+#[cfg(not(windows))]
+fn temp_base() -> Option<PathBuf> {
+    Some(std::env::temp_dir())
+}
+
 /// Picks the writable path and remembers it for `log`.
 pub fn init_default() {
     let (preferred, fallback) = log_paths(
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).as_deref(),
-        std::env::var_os("TEMP").map(PathBuf::from).as_deref(),
+        vprompt_core::paths::local_data_base().as_deref(),
+        temp_base().as_deref(),
     );
     let _ = FALLBACK.set(fallback.clone());
     let usable = preferred

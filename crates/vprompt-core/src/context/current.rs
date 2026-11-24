@@ -161,7 +161,7 @@ pub fn codex_home_from(env: Option<OsString>, home: Option<PathBuf>) -> PathBuf 
 
 /// `CODEX_HOME`, else `~/.codex`.
 pub fn default_codex_home() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let home = crate::paths::home_dir();
     codex_home_from(std::env::var_os("CODEX_HOME"), home)
 }
 

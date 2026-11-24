@@ -178,7 +178,7 @@ pub struct SettingsView {
 }
 
 fn local_app_data() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    vprompt_core::paths::local_data_base()
 }
 
 fn resolved_hook_dir(s: &Settings) -> PathBuf {
@@ -519,8 +519,7 @@ pub struct HooksStatus {
 fn claude_settings_path() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         Some(d) => PathBuf::from(d).join("settings.json"),
-        None => std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
+        None => vprompt_core::paths::home_dir()
             .unwrap_or_default()
             .join(".claude")
             .join("settings.json"),
