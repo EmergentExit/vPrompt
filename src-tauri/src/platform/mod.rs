@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod audio;
+
 #[cfg(windows)]
 pub mod windows;
 

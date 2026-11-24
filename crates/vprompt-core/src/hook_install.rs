@@ -191,8 +191,14 @@ mod tests {
         assert!(hooks_installed(&settings, &new));
         assert!(!hooks_installed(&settings, &old));
         let raw = std::fs::read_to_string(&settings).unwrap();
-        assert!(raw.contains("new"), "{raw}");
-        assert!(!raw.contains("old"), "{raw}");
+        // Compare as JSON-escaped strings (backslashes are escaped on Windows)
+        // so the temp dir's own name cannot collide with "old"/"new".
+        let esc = |p: &Path| {
+            let q = serde_json::to_string(&p.display().to_string()).unwrap();
+            q[1..q.len() - 1].to_string()
+        };
+        assert!(raw.contains(&esc(&new)), "{raw}");
+        assert!(!raw.contains(&esc(&old)), "{raw}");
         // Other settings keys survive.
         assert!(raw.contains("\"hooks\""), "{raw}");
 

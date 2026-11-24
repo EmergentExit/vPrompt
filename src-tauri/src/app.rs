@@ -1074,7 +1074,7 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
     let clock = Arc::new(SystemClock);
     let recorder = Arc::new(RecorderThread::spawn(
         settings.mic.clone(),
-        crate::platform::windows::audio::CpalRecorder::new,
+        crate::platform::audio::CpalRecorder::new,
     ));
     let (models_dir, _) = resolved_models(&settings);
     let local = Arc::new(LocalRuntime::new(models_dir));

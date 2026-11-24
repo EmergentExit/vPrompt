@@ -1,4 +1,3 @@
-pub mod audio;
 pub mod autostart;
 pub mod chat_uia;
 pub mod clipboard_store;
@@ -13,7 +12,7 @@ pub mod ui_lang;
 use super::Platform;
 
 /// Construct all Windows implementations in one place. The recorder is created
-/// separately (`audio::CpalRecorder::new`) because it is not `Send`.
+/// separately (`platform::audio::CpalRecorder::new`) because it is not `Send`.
 pub fn default_platform() -> Platform {
     Platform {
         clipboard: Box::new(clipboard::WinClipboard),
@@ -34,7 +33,7 @@ mod smoke {
     #[test]
     #[ignore]
     fn recorder_records_2s() {
-        let mut r = audio::CpalRecorder::new(None);
+        let mut r = crate::platform::audio::CpalRecorder::new(None);
         r.start().expect("start");
         let mut peak = 0f32;
         for _ in 0..20 {
