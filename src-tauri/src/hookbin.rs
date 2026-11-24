@@ -11,17 +11,45 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Sidecar name next to the app exe (bundle `externalBin`, triple suffix stripped).
+#[cfg(not(target_os = "macos"))]
 pub const SIDECAR_EXE: &str = "vprompt-claude-hook.exe";
+#[cfg(target_os = "macos")]
+pub const SIDECAR_EXE: &str = "vprompt-claude-hook";
 /// Cargo's own output name (dev builds).
+#[cfg(not(target_os = "macos"))]
 pub const CARGO_EXE: &str = "vprompt-hook.exe";
+#[cfg(target_os = "macos")]
+pub const CARGO_EXE: &str = "vprompt-hook";
 /// Name of the installed copy.
+#[cfg(not(target_os = "macos"))]
 pub const INSTALLED_EXE: &str = "vprompt-hook.exe";
+#[cfg(target_os = "macos")]
+pub const INSTALLED_EXE: &str = "vprompt-hook";
 
 /// A real Windows executable (build.rs writes an empty placeholder sidecar
 /// when the hook was not built).
+#[cfg(not(target_os = "macos"))]
 pub fn is_exe(p: &Path) -> bool {
     let Ok(bytes) = std::fs::read(p) else { return false };
     bytes.len() >= 64 && bytes.starts_with(b"MZ")
+}
+
+/// A real Mach-O (thin or fat) executable with an exec bit set (build.rs
+/// writes an empty placeholder sidecar when the hook was not built).
+#[cfg(target_os = "macos")]
+pub fn is_exe(p: &Path) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let Ok(meta) = f.metadata() else { return false };
+    if meta.len() < 64 || meta.permissions().mode() & 0o111 == 0 {
+        return false;
+    }
+    let mut magic = [0u8; 4];
+    if f.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    matches!(magic, [0xcf, 0xfa, 0xed, 0xfe] | [0xfe, 0xed, 0xfa, 0xcf] | [0xca, 0xfe, 0xba, 0xbe])
 }
 
 /// The hook binary shipped with the app: the sidecar, else the cargo output.
@@ -78,6 +106,11 @@ pub fn stage(src: &Path, dest: &Path) -> io::Result<bool> {
     }
     let tmp = dest.with_extension("exe.tmp");
     std::fs::copy(src, &tmp)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
     match std::fs::rename(&tmp, dest) {
         Ok(()) => Ok(true),
         Err(e) => {
@@ -92,9 +125,17 @@ mod tests {
     use super::*;
 
     fn fake_exe(p: &Path, tag: u8) {
+        #[cfg(windows)]
         let mut b = b"MZ".to_vec();
+        #[cfg(not(windows))]
+        let mut b = vec![0xcf, 0xfa, 0xed, 0xfe];
         b.extend(std::iter::repeat_n(tag, 200));
         std::fs::write(p, b).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     #[test]
@@ -162,5 +203,69 @@ mod tests {
         assert!(!vprompt_core::hook_install::hooks_installed(&settings, &src));
         let raw = std::fs::read_to_string(&settings).unwrap();
         assert!(raw.contains(r"vPrompt\\bin\\vprompt-hook.exe"), "{raw}");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn write_mode(p: &Path, magic: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut b = magic.to_vec();
+        b.extend(std::iter::repeat_n(0u8, 200));
+        std::fs::write(p, b).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macho_and_fat_headers_count_as_exe() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("h");
+        for magic in [[0xcf, 0xfa, 0xed, 0xfe], [0xfe, 0xed, 0xfa, 0xcf], [0xca, 0xfe, 0xba, 0xbe]] {
+            write_mode(&p, &magic, 0o755);
+            assert!(is_exe(&p), "{magic:x?}");
+            write_mode(&p, &magic, 0o644);
+            assert!(!is_exe(&p), "no exec bit {magic:x?}");
+        }
+        write_mode(&p, b"MZ", 0o755);
+        assert!(!is_exe(&p));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_hook_path_with_spaces_is_quoted_in_settings() {
+        // Temp Claude settings only; never the real ~/.claude/settings.json.
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join(CARGO_EXE);
+        fake_exe(&src, 3);
+        let dir = resolve_hook_dir(None, Some(&d.path().join("Application Support")));
+        assert!(dir.ends_with("Application Support/vPrompt/bin"));
+        let dest = exe_in(&dir);
+        stage(&src, &dest).unwrap();
+        let settings = d.path().join(".claude").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        vprompt_core::hook_install::install_hooks(&settings, &dest).unwrap();
+        assert!(vprompt_core::hook_install::hooks_installed(&settings, &dest));
+        let raw = std::fs::read_to_string(&settings).unwrap();
+        // JSON-escaped: "\"<path>\" # vprompt"
+        let want = format!("\\\"{}\\\" # vprompt", dest.display());
+        assert!(raw.contains(&want), "{raw}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copied_hook_is_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join(SIDECAR_EXE);
+        fake_exe(&src, 1);
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dest = d.path().join("Application Support").join("vPrompt").join("bin").join(INSTALLED_EXE);
+        assert!(stage(&src, &dest).unwrap());
+        assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o755);
+        assert!(is_exe(&dest));
+        assert!(!stage(&src, &dest).unwrap()); // unchanged: no second copy
+        // Repair of a corrupt copy keeps it executable.
+        std::fs::write(&dest, b"junk").unwrap();
+        assert!(stage(&src, &dest).unwrap());
+        assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o755);
     }
 }

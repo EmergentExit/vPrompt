@@ -9,6 +9,8 @@ mod hookbin;
 mod hotkey;
 mod local;
 mod logging;
+// Used by the Windows-only vText migration.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod migrate;
 mod overlay;
 mod platform;

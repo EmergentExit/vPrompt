@@ -15,16 +15,25 @@ const triple =
   /^host: (\S+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))[1];
 const ext = triple.includes("windows") ? ".exe" : "";
 
-const args = ["build", "-p", "vprompt-hook"];
-if (release) args.push("--release");
-if (process.env.TAURI_ENV_TARGET_TRIPLE) args.push("--target", triple);
-execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
-
 const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target");
-const profileDir = join(targetDir, ...(process.env.TAURI_ENV_TARGET_TRIPLE ? [triple] : []), release ? "release" : "debug");
-const src = join(profileDir, `vprompt-hook${ext}`);
 const destDir = join(root, "src-tauri", "binaries");
 mkdirSync(destDir, { recursive: true });
+
+function build(buildTriple, explicitTarget) {
+  const args = ["build", "-p", "vprompt-hook"];
+  if (release) args.push("--release");
+  if (explicitTarget) args.push("--target", buildTriple);
+  execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
+  const profileDir = join(targetDir, ...(explicitTarget ? [buildTriple] : []), release ? "release" : "debug");
+  return join(profileDir, `vprompt-hook${buildTriple.includes("windows") ? ".exe" : ""}`);
+}
+
 const dest = join(destDir, `vprompt-claude-hook-${triple}${ext}`);
-copyFileSync(src, dest);
+if (triple === "universal-apple-darwin") {
+  // Tauri's universal macOS bundle: build both slices and merge them.
+  const slices = ["x86_64-apple-darwin", "aarch64-apple-darwin"].map((t) => build(t, true));
+  execFileSync("lipo", ["-create", "-output", dest, ...slices], { stdio: "inherit" });
+} else {
+  copyFileSync(build(triple, Boolean(process.env.TAURI_ENV_TARGET_TRIPLE)), dest);
+}
 console.log(`vprompt-hook -> ${dest}`);

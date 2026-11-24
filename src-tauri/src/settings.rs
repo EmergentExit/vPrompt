@@ -337,6 +337,8 @@ pub fn settings_path_from(appdata: Option<OsString>) -> Option<PathBuf> {
 }
 
 /// `<appdata>\vText\settings.json` (the pre-rename location; migration source).
+// Used by the Windows-only vText migration.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn legacy_settings_path_from(appdata: Option<OsString>) -> Option<PathBuf> {
     Some(PathBuf::from(appdata.filter(|v| !v.is_empty())?).join("vText").join("settings.json"))
 }
