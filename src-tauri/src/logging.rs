@@ -279,8 +279,8 @@ mod tests {
     #[test]
     fn log_paths_prefer_local_app_data_then_temp() {
         let (a, b) = log_paths(Some(Path::new(r"C:\Users\u\AppData\Local")), Some(Path::new(r"C:\Temp")));
-        assert!(a.ends_with(r"vPrompt\logs\app.log"), "{}", a.display());
-        assert!(b.ends_with(r"vPrompt\app.log"), "{}", b.display());
+        assert!(a.ends_with(Path::new("vPrompt").join("logs").join("app.log")), "{}", a.display());
+        assert!(b.ends_with(Path::new("vPrompt").join("app.log")), "{}", b.display());
         let (a, b) = log_paths(None, None);
         assert!(a.is_absolute() && b.is_absolute());
     }

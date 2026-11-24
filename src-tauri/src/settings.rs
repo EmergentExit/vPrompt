@@ -700,11 +700,11 @@ mod tests {
     #[test]
     fn settings_path_under_appdata() {
         let p = settings_path_from(Some(r"C:\Users\u\AppData\Roaming".into())).unwrap();
-        assert!(p.ends_with(r"vPrompt\settings.json"), "{}", p.display());
+        assert!(p.ends_with(Path::new("vPrompt").join("settings.json")), "{}", p.display());
         assert!(settings_path_from(None).is_none());
         // The old location stays available as the migration source.
         let old = legacy_settings_path_from(Some(r"C:\Users\u\AppData\Roaming".into())).unwrap();
-        assert!(old.ends_with(r"vText\settings.json"), "{}", old.display());
+        assert!(old.ends_with(Path::new("vText").join("settings.json")), "{}", old.display());
         assert!(legacy_settings_path_from(None).is_none());
     }
 

@@ -755,7 +755,7 @@ mod tests {
             std::fs::write(d.path().join(f), b"x").unwrap();
         }
         std::fs::create_dir_all(d.path().join("bin")).unwrap();
-        std::fs::write(d.path().join("bin").join("llama-server.exe"), b"x").unwrap();
+        std::fs::write(d.path().join("bin").join(format!("llama-server{}", std::env::consts::EXE_SUFFIX)), b"x").unwrap();
         let set = resolve_model_set(Tier::Gpu, &u, &models).unwrap();
         assert!(set.llm_gguf.ends_with("src-gemma.gguf"));
         std::fs::create_dir_all(&models).unwrap();
@@ -778,7 +778,7 @@ mod tests {
         // All models are there, only llama-server is missing.
         let e = resolve_model_set(Tier::Gpu, &u, &models).unwrap_err();
         assert!(e.models.is_empty(), "{e:?}");
-        assert_eq!(e.server, Some(d.path().join("bin").join("llama-server.exe")));
+        assert_eq!(e.server, Some(d.path().join("bin").join(format!("llama-server{}", std::env::consts::EXE_SUFFIX))));
         // Nothing to download, so no license / download offer.
         assert_eq!(e.models_list(), None);
         let en = e.message(Lang::En);

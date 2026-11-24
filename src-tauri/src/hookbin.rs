@@ -48,7 +48,7 @@ pub fn exe_in(dir: &Path) -> PathBuf {
 }
 
 /// `<local_app_data>\vPrompt\bin\vprompt-hook.exe`.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn installed_path(local_app_data: &Path) -> PathBuf {
     exe_in(&resolve_hook_dir(None, Some(local_app_data)))
 }
@@ -118,6 +118,8 @@ mod tests {
         assert_eq!(find_source(d.path()), Some(d.path().join(SIDECAR_EXE)));
     }
 
+    // Windows-only for now: asserts the `.exe` name and `MZ` checks (Task 4 adds the macOS equivalent).
+    #[cfg(windows)]
     #[test]
     fn stage_copies_once_and_replaces_when_newer() {
         let d = tempfile::tempdir().unwrap();
@@ -143,6 +145,8 @@ mod tests {
         assert!(is_exe(&dest));
     }
 
+    // Windows-only for now: asserts the backslash `.exe` path in settings.json (Task 4 adds the macOS equivalent).
+    #[cfg(windows)]
     #[test]
     fn hooks_point_at_the_installed_copy() {
         // Temp Claude settings only; never the real ~/.claude/settings.json.

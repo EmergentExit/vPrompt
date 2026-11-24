@@ -402,6 +402,8 @@ pub(crate) mod tests {
         LlamaServer::start_with(&exe, &args, &env, port, std::time::Duration::from_secs(30), &log)
     }
 
+    // Windows-only: the tie is a kill-on-close Job Object; other platforms do not tie children yet.
+    #[cfg(windows)]
     #[test]
     fn started_server_dies_with_the_app() {
         let srv = start_fake().unwrap();
@@ -436,11 +438,23 @@ pub(crate) mod tests {
         assert!(e.contains("exited"), "{e}");
     }
 
+    #[cfg(windows)]
     fn process_alive(pid: u32) -> bool {
         let out = std::process::Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output().unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    }
+
+    /// `kill -0` succeeds while the process exists (the child is reaped by Drop).
+    #[cfg(unix)]
+    fn process_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
     }
 }
 

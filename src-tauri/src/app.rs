@@ -65,12 +65,7 @@ impl<R: Runtime> Ui for LazyUi<R> {
         }
     }
     fn owns_window(&self, h: WindowHandle) -> bool {
-        h.0 != 0
-            && self.slot.get().is_some_and(|app| {
-                app.webview_windows()
-                    .values()
-                    .any(|w| w.hwnd().map(|x| x.0 as isize == h.0).unwrap_or(false))
-            })
+        self.slot.get().is_some_and(|app| crate::platform::is_own_window(app, h))
     }
 }
 
@@ -247,7 +242,7 @@ fn ensure_autostart<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("autostart_failed: {e}"))?;
     // The plugin writes "<exe> <args>" under the product name.
     let want = format!("{} --autostart", exe.display());
-    let (entry, disabled) = crate::platform::windows::autostart::entry(&app.package_info().name);
+    let (entry, disabled) = crate::platform::autostart_entry(&app.package_info().name);
     match autostart_fix(entry.as_deref(), disabled, &want, supported) {
         AutostartFix::Keep => Ok(()),
         AutostartFix::UserDisabled => {
@@ -515,7 +510,8 @@ pub struct HooksStatus {
     pub settings_path: String,
 }
 
-/// `%CLAUDE_CONFIG_DIR%\settings.json`, else `%USERPROFILE%\.claude\settings.json`.
+/// `%CLAUDE_CONFIG_DIR%\settings.json`, else `%USERPROFILE%\.claude\settings.json`
+/// (macOS: `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json` via `HOME`).
 fn claude_settings_path() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         Some(d) => PathBuf::from(d).join("settings.json"),
@@ -1014,13 +1010,7 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
                     crate::logging::reason::WINDOW_CLOSE_ASK,
                     st.snapshot().close_action
                 ));
-                #[cfg(windows)]
-                let answer = crate::platform::windows::dialog::ask_close(
-                    win.hwnd().ok().map(|h| h.0 as isize),
-                    st.lang(),
-                );
-                #[cfg(not(windows))]
-                let answer: Option<(crate::settings::CloseChoice, bool)> = None;
+                let answer = crate::platform::ask_close(&win, st.lang());
                 match answer {
                     Some((choice, remember)) => {
                         if let Some(action) = CloseAction::remembered(choice, remember) {
@@ -1066,7 +1056,7 @@ fn install_close_handler<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindo
 /// managed state as soon as the webview exists. The UI slot is filled at the
 /// start of `setup`.
 pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>>), String> {
-    let settings_path = default_settings_path().ok_or_else(|| "APPDATA is not set".to_string())?;
+    let settings_path = default_settings_path().ok_or_else(|| "settings path could not be resolved".to_string())?;
     let settings = Settings::load_from(&settings_path);
     let p = crate::platform::default_platform();
     let creds: Arc<dyn Credentials + Send + Sync> = Arc::from(p.credentials);
@@ -1116,7 +1106,7 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
             selection: Arc::new(crate::selection::PlatformSelection {
                 clip: p.clipboard_store,
                 keys: p.keys,
-                focus: Box::new(crate::platform::windows::focus::WinFocus),
+                focus: p.focus_for_selection,
             }),
         },
         tauri::async_runtime::handle().inner().clone(),

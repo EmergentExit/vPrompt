@@ -17,6 +17,7 @@ pub fn default_platform() -> Platform {
     Platform {
         clipboard: Box::new(clipboard::WinClipboard),
         focus: Box::new(focus::WinFocus),
+        focus_for_selection: Box::new(focus::WinFocus),
         credentials: Box::new(credentials::WinCredentials::default()),
         terminal: Box::new(terminal_uia::UiaTerminalReader),
         chat: Box::new(chat_uia::UiaChatReader),

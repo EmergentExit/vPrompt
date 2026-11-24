@@ -1,6 +1,6 @@
 //! OS abstraction traits. Everything OS-specific lives behind these; only
-//! `platform::windows` touches Windows APIs. A macOS module can be added later
-//! with its own `default_platform()` without touching callers.
+//! `platform::windows` touches Windows APIs and only `platform::macos` touches
+//! macOS APIs. Each provides its own `default_platform()`.
 
 #![allow(dead_code)]
 
@@ -9,9 +9,16 @@ pub mod audio;
 #[cfg(windows)]
 pub mod windows;
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 #[cfg(windows)]
 #[allow(unused_imports)]
 pub use windows::default_platform;
+
+#[cfg(target_os = "macos")]
+#[allow(unused_imports)]
+pub use macos::default_platform;
 
 /// Error type for platform operations (message only; never contains secrets).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,9 +181,59 @@ pub fn child_tied_to_app(child: &std::process::Child) -> bool {
 pub struct Platform {
     pub clipboard: Box<dyn Clipboard + Send + Sync>,
     pub focus: Box<dyn Focus + Send + Sync>,
+    /// Focus used by the reply assistant's selection fallback (its own instance).
+    pub focus_for_selection: Box<dyn Focus + Send + Sync>,
     pub credentials: Box<dyn Credentials + Send + Sync>,
     pub terminal: Box<dyn TerminalReader + Send + Sync>,
     pub chat: Box<dyn ChatReader + Send + Sync>,
     pub clipboard_store: Box<dyn ClipboardStore + Send + Sync>,
     pub keys: Box<dyn Keys + Send + Sync>,
+}
+
+/// The autostart entry named `name` (the product name): its command line, if
+/// any, and whether the user disabled it outside the app.
+pub fn autostart_entry(name: &str) -> (Option<String>, bool) {
+    #[cfg(windows)]
+    {
+        windows::autostart::entry(name)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::autostart::entry(name)
+    }
+}
+
+/// Native "quit or hide?" dialog for `win`: the choice plus whether "remember"
+/// was ticked. None when cancelled or not shown (the caller hides).
+pub fn ask_close<R: tauri::Runtime>(
+    win: &tauri::WebviewWindow<R>,
+    lang: vprompt_core::prompt::lang::Lang,
+) -> Option<(crate::settings::CloseChoice, bool)> {
+    #[cfg(windows)]
+    {
+        windows::dialog::ask_close(win.hwnd().ok().map(|h| h.0 as isize), lang)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = win;
+        macos::dialog::ask_close(lang)
+    }
+}
+
+/// True when `h` is one of this app's own windows.
+pub fn is_own_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, h: WindowHandle) -> bool {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        h.0 != 0
+            && app
+                .webview_windows()
+                .values()
+                .any(|w| w.hwnd().map(|x| x.0 as isize == h.0).unwrap_or(false))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos::is_own_handle(h)
+    }
 }
