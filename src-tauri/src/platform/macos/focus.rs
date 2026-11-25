@@ -98,7 +98,9 @@ impl Focus for MacFocus {
         let Some(app) = running_app(h.pid()) else {
             return;
         };
-        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        #[allow(deprecated)] // no effect on 14+, needed on 13
+        // IgnoringOtherApps: a background process needs it on 13; on 14+ it is ignored and plain activation worked in the live probe.
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
         let wid = h.window_id();
         if wid == 0 || !RealSys.ax_trusted() {
             return;

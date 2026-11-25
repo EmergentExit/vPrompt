@@ -1,6 +1,7 @@
 //! Manual smoke tests (need a real session; run with `--ignored`).
 
 use super::ax;
+use crate::platform::WindowHandle;
 
 #[test]
 #[ignore]
@@ -16,6 +17,14 @@ fn sh(cmd: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+/// Ground-truth frontmost pid from LaunchServices. NSWorkspace.frontmostApplication
+/// is only refreshed by a running main run loop, which a bare test binary lacks.
+fn ls_front_pid() -> Option<u32> {
+    let asn = sh("lsappinfo", &["front"]);
+    let out = sh("lsappinfo", &["info", "-only", "pid", &asn]);
+    out.rsplit('=').next()?.trim().parse().ok()
+}
+
 fn textedit_running() -> bool {
     !sh("pgrep", &["-x", "TextEdit"]).is_empty()
 }
@@ -25,7 +34,7 @@ fn textedit_running() -> bool {
 #[test]
 #[ignore]
 fn focus_roundtrip() {
-    use super::focus::{MacFocus, MacSys, RealSys};
+    use super::focus::MacFocus;
     use crate::platform::Focus;
 
     // No Apple Events (osascript hangs on the Automation consent prompt here):
@@ -36,28 +45,36 @@ fn focus_roundtrip() {
     sh("open", &["-a", "TextEdit", file.to_str().unwrap()]);
     std::thread::sleep(std::time::Duration::from_millis(2500));
     let f = MacFocus;
-    let h = f.foreground();
     let te_pid: u32 = sh("pgrep", &["-x", "TextEdit"]).lines().next().unwrap().parse().unwrap();
-    println!("foreground pid={} window_id={} (TextEdit pid {})", h.pid(), h.window_id(), te_pid);
+    let finder_pid: u32 = sh("pgrep", &["-x", "Finder"]).lines().next().unwrap().parse().unwrap();
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(1200));
+    // A background process (like vPrompt) cannot rely on `open -a` to take focus,
+    // so move to TextEdit with restore() itself, then remember it.
+    println!("start: frontmost={:?}", ls_front_pid());
+    f.restore(WindowHandle::mac(te_pid, 0));
+    wait();
+    let h = WindowHandle::mac(ls_front_pid().unwrap_or(0), f.foreground().window_id());
+    println!("after restore(TextEdit): foreground pid={} window_id={} (TextEdit pid {})", h.pid(), h.window_id(), te_pid);
     let info = f.window_info(h);
     println!("info: process={:?} title_chars={:?}", info.as_ref().map(|i| &i.process), info.as_ref().map(|i| i.title.chars().count()));
 
+    // Move away with LaunchServices (not restore), then test restore from a background process.
     sh("open", &["-a", "Finder"]);
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-    let away = RealSys.frontmost_pid();
-    println!("after Finder: frontmost={:?}", away);
+    wait();
+    let away = ls_front_pid();
+    println!("after restore(Finder): frontmost={:?} (Finder pid {})", away, finder_pid);
     f.restore(h);
-    std::thread::sleep(std::time::Duration::from_millis(1000));
-    let back = RealSys.frontmost_pid();
-    println!("after restore: frontmost={:?}", back);
+    wait();
+    let back = ls_front_pid();
+    println!("after restore(h): frontmost={:?}", back);
 
     // The scratch document is unmodified, so SIGTERM closes TextEdit without a save prompt.
     if launched_by_us {
         sh("kill", &[&te_pid.to_string()]);
     }
     let _ = std::fs::remove_file(&file);
-    assert_eq!(h.pid(), te_pid, "TextEdit was foreground before the round trip");
-    assert_ne!(away, Some(te_pid));
+    assert_eq!(h.pid(), te_pid, "restore(TextEdit) brought TextEdit to front");
+    assert_eq!(away, Some(finder_pid));
     assert_eq!(back, Some(te_pid));
 }
 
