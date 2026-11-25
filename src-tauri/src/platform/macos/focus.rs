@@ -195,7 +195,7 @@ pub(crate) fn bundle_id(pid: u32) -> Option<String> {
 }
 
 /// The pid of the first running app with this bundle identifier.
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn pid_of_bundle(bundle: &str) -> Option<u32> {
     let id = objc2_foundation::NSString::from_str(bundle);
     let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);

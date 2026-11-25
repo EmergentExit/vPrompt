@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>vPrompt 需要麦克风来把你说的话转成文字。/ vPrompt uses the microphone to turn your speech into text.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>vPrompt 读取 Terminal/iTerm2 最近的输出作为上下文。/ vPrompt reads recent Terminal/iTerm2 output as context.</string>
   <key>LSUIElement</key>
   <true/>
 </dict>

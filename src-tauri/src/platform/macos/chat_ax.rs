@@ -290,7 +290,7 @@ mod tests {
             println!("role {r}: {c}");
         }
         let mut cs: Vec<_> = classes.into_iter().collect();
-        cs.sort_by(|a, b| b.1.cmp(&a.1));
+        cs.sort_by_key(|c| std::cmp::Reverse(c.1));
         for (c, n) in cs.iter().take(40) {
             println!("class {c}: {n}");
         }

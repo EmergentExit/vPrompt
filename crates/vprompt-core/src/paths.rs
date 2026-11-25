@@ -38,7 +38,7 @@ pub fn roaming_data_base() -> Option<PathBuf> {
 pub fn home_dir() -> Option<PathBuf> {
     ["USERPROFILE", "HOME"]
         .iter()
-        .filter_map(|k| std::env::var_os(k))
+        .filter_map(std::env::var_os)
         .find(|v| !v.is_empty())
         .map(PathBuf::from)
 }
