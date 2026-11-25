@@ -12,6 +12,8 @@ pub mod dialog;
 pub mod focus;
 pub mod keys;
 pub mod permissions;
+#[cfg(debug_assertions)]
+pub mod probe;
 #[cfg(test)]
 mod smoke;
 pub mod terminal_ax;
