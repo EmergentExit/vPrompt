@@ -57,11 +57,9 @@ mod tests {
     #[test]
     fn stubs_are_inert() {
         let p = default_platform();
-        let h = p.focus.foreground();
-        assert_eq!(h, WindowHandle(0));
-        assert_eq!(p.focus.window_info(h), None);
+        // Focus is real since Task 7 (see focus.rs tests); only the zero handle is inert.
+        assert_eq!(p.focus.window_info(WindowHandle(0)), None);
         assert_eq!(p.focus.paste_into(WindowHandle(42)), PasteOutcome::NotForeground);
-        assert_eq!(p.focus_for_selection.foreground(), WindowHandle(0));
         assert_eq!(p.terminal.foreground_terminal_text(20), None);
         assert_eq!(p.terminal.terminal_text_of(WindowHandle(42), 20), None);
         assert!(p.chat.read_chat(WindowHandle(42)).is_none());

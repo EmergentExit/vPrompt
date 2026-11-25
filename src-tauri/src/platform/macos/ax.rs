@@ -4,7 +4,7 @@
 use std::ptr::NonNull;
 
 use objc2_application_services::{AXError, AXUIElement};
-use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType};
 
 /// Messaging timeout applied to every app element so a hung app cannot block us.
 const MESSAGING_TIMEOUT_SECS: f32 = 0.5;
@@ -91,4 +91,37 @@ pub fn window_id(win: &AxElement) -> Option<u32> {
     let mut id: u32 = 0;
     let err = unsafe { _AXUIElementGetWindow(&win.0, &mut id) };
     (err == 0 && id != 0).then_some(id)
+}
+
+/// The app's `AXWindows` (empty on any error).
+pub fn windows(app: &AxElement) -> Vec<AxElement> {
+    let Some(v) = attr_value(app, "AXWindows") else {
+        return Vec::new();
+    };
+    let Ok(arr) = v.downcast::<CFArray>() else {
+        return Vec::new();
+    };
+    // SAFETY: AXWindows is documented as an array of AXUIElementRef.
+    let arr = unsafe { arr.cast_unchecked::<AXUIElement>() };
+    (0..arr.len()).filter_map(|i| arr.get(i)).map(AxElement::new).collect()
+}
+
+/// A boolean attribute such as `AXMinimized`.
+pub fn bool_attr(el: &AxElement, attr: &str) -> Option<bool> {
+    let v = attr_value(el, attr)?;
+    let b = v.downcast::<CFBoolean>().ok()?;
+    Some(b.value())
+}
+
+/// Sets a boolean attribute; true on success.
+pub fn set_bool_attr(el: &AxElement, attr: &str, value: bool) -> bool {
+    let name = CFString::from_str(attr);
+    let v: &CFType = CFBoolean::new(value).as_ref();
+    unsafe { el.0.set_attribute_value(&name, v) == AXError::Success }
+}
+
+/// Performs an AX action such as `AXRaise`; true on success.
+pub fn perform_action(el: &AxElement, action: &str) -> bool {
+    let name = CFString::from_str(action);
+    unsafe { el.0.perform_action(&name) == AXError::Success }
 }

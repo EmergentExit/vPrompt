@@ -10,3 +10,71 @@ fn ax_reads_own_app_title() {
     let _ = ax::focused_window(&app).and_then(|w| ax::string_attr(&w, "AXTitle"));
     let _ = ax::children(&app);
 }
+
+fn sh(cmd: &str, args: &[&str]) -> String {
+    let o = std::process::Command::new(cmd).args(args).output().expect("spawn");
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn textedit_running() -> bool {
+    !sh("pgrep", &["-x", "TextEdit"]).is_empty()
+}
+
+/// Opens TextEdit (a scratch document), remembers it, activates Finder, restores,
+/// and checks TextEdit is frontmost again. Uses only TextEdit and Finder.
+#[test]
+#[ignore]
+fn focus_roundtrip() {
+    use super::focus::{MacFocus, MacSys, RealSys};
+    use crate::platform::Focus;
+
+    // No Apple Events (osascript hangs on the Automation consent prompt here):
+    // open a scratch file so TextEdit shows a document window of our own.
+    let launched_by_us = !textedit_running();
+    let file = std::env::temp_dir().join(format!("vprompt-focus-probe-{}.txt", std::process::id()));
+    std::fs::write(&file, "focus probe").unwrap();
+    sh("open", &["-a", "TextEdit", file.to_str().unwrap()]);
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let f = MacFocus;
+    let h = f.foreground();
+    let te_pid: u32 = sh("pgrep", &["-x", "TextEdit"]).lines().next().unwrap().parse().unwrap();
+    println!("foreground pid={} window_id={} (TextEdit pid {})", h.pid(), h.window_id(), te_pid);
+    let info = f.window_info(h);
+    println!("info: process={:?} title_chars={:?}", info.as_ref().map(|i| &i.process), info.as_ref().map(|i| i.title.chars().count()));
+
+    sh("open", &["-a", "Finder"]);
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let away = RealSys.frontmost_pid();
+    println!("after Finder: frontmost={:?}", away);
+    f.restore(h);
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let back = RealSys.frontmost_pid();
+    println!("after restore: frontmost={:?}", back);
+
+    // The scratch document is unmodified, so SIGTERM closes TextEdit without a save prompt.
+    if launched_by_us {
+        sh("kill", &[&te_pid.to_string()]);
+    }
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(h.pid(), te_pid, "TextEdit was foreground before the round trip");
+    assert_ne!(away, Some(te_pid));
+    assert_eq!(back, Some(te_pid));
+}
+
+/// Prints process name and title length of the foreground window (no title text).
+#[test]
+#[ignore]
+fn window_info_of_foreground() {
+    use super::focus::MacFocus;
+    use crate::platform::Focus;
+    let f = MacFocus;
+    let h = f.foreground();
+    let i = f.window_info(h);
+    println!(
+        "handle pid={} window_id={} process={:?} title_chars={:?}",
+        h.pid(),
+        h.window_id(),
+        i.as_ref().map(|i| i.process.clone()),
+        i.as_ref().map(|i| i.title.chars().count())
+    );
+}

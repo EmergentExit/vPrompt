@@ -49,6 +49,20 @@ pub struct Captured {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WindowHandle(pub isize);
 
+#[cfg(target_os = "macos")]
+impl WindowHandle {
+    /// macOS encoding: low 32 bits = owning pid, high 32 bits = CGWindowID (0 = unknown).
+    pub fn mac(pid: u32, window_id: u32) -> Self {
+        WindowHandle((((window_id as u64) << 32) | pid as u64) as isize)
+    }
+    pub fn pid(self) -> u32 {
+        (self.0 as u64 & 0xFFFF_FFFF) as u32
+    }
+    pub fn window_id(self) -> u32 {
+        ((self.0 as u64) >> 32) as u32
+    }
+}
+
 pub trait Recorder {
     fn start(&mut self) -> Result<()>;
     /// Level meter only: samples are not buffered (onboarding mic test).
