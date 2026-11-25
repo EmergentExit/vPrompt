@@ -20,6 +20,13 @@ export RUSTUP_HOME='E:\rust\rustup' CARGO_HOME='E:\rust\cargo' PATH="/e/rust/car
 
 MSVC Build Tools are at `E:\BuildTools` (cargo finds them automatically). Use npm (no pnpm).
 
+### macOS
+
+- Rust via rustup in `~/.cargo` (`. ~/.cargo/env`); `gh`, node and `llama-server` live in `~/.local/bin` (add it to `PATH`). No Homebrew on the Intel dev Mac.
+- Run `tools/macos/create-dev-cert.sh` once per machine to create the "vPrompt Dev" signing identity (keeps Accessibility/Microphone grants across rebuilds).
+- Build: `tools/macos/build-app.sh [--universal] [--release]` (universal = x86_64 + arm64 `.app` and `.dmg`). Manual CI: `.github/workflows/macos.yml` (Apple Silicon tests + `--smoke-exit`). Tester guide: `docs/macos-testers.md`.
+- Live runs set both `CLAUDE_CONFIG_DIR` and `VPROMPT_SETTINGS` to temp paths.
+
 ## Rules
 
 - `asr-bench` (E:\项目\vText\asr-bench) is the read-only reference. Never modify it.
@@ -38,3 +45,6 @@ MSVC Build Tools are at `E:\BuildTools` (cargo finds them automatically). Use np
 - Local setup: `settings.local_tier_pref` (`auto|gpu|gpu_small|cpu`), gated by VRAM (7680/4096 MiB); unrunnable prefs fall back and log.
 - Lifecycle log: `%LOCALAPPDATA%\vPrompt\logs\app.log`, rotate 2 MB, 3 files; panic hook + exit reasons.
 - Tests must never touch the real `C:\Users\Adaptation\.claude\settings.json`; use temp copies.
+- macOS data root: `~/Library/Application Support/vPrompt` (`settings.json`, `models/`, `bin/` for the hook, `logs/app.log`, `agent-events.jsonl`).
+- macOS autostart: LaunchAgent plist `~/Library/LaunchAgents/vPrompt.plist`.
+- macOS API key: Keychain, service `vPrompt`, account `openai`.

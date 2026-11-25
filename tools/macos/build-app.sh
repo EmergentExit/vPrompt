@@ -12,7 +12,7 @@ SUB=debug
 TARGET=""
 for a in "$@"; do
   case "$a" in
-    --universal) ARGS+=(--target universal-apple-darwin); TARGET=universal-apple-darwin ;;
+    --universal) ARGS=(--bundles app,dmg --target universal-apple-darwin); TARGET=universal-apple-darwin ;;
     --release) DEBUG=(); SUB=release ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
@@ -25,3 +25,5 @@ APP="$TD/${TARGET:+$TARGET/}$SUB/bundle/macos/vPrompt.app"
 echo "App: $PWD/$APP"
 codesign -dv --verbose=4 "$APP" 2>&1 | grep -E "Identifier|Authority|Signature|TeamIdentifier" || true
 lipo -info "$APP/Contents/MacOS/vprompt"
+lipo -info "$APP/Contents/MacOS/vprompt-claude-hook"
+ls "$TD/${TARGET:+$TARGET/}$SUB/bundle/dmg/" 2>/dev/null || true

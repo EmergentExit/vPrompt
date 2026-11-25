@@ -1,0 +1,64 @@
+name: macOS tests
+
+# Manual only: run before handing a test build to testers (macOS minutes are metered).
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest # Apple Silicon
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: macos-cargo-
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+      # No bundling and no signing here: the runner has no "vPrompt Dev" identity,
+      # and the smoke test runs the plain debug binary.
+      - name: Start smoke test
+        env:
+          VPROMPT_SETTINGS: ${{ runner.temp }}/settings.json
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude
+        run: |
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          cargo build -p vprompt
+          ./target/debug/vprompt --smoke-exit &
+          pid=$!
+          for _ in $(seq 60); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid"
+            echo "smoke run did not exit within 60 s"
+            hung=1
+          fi
+          log="$HOME/Library/Application Support/vPrompt/logs/app.log"
+          test -f "$log" || { echo "no app.log"; exit 1; }
+          cat "$log"
+          if grep -qi panic "$log"; then echo "panic in log"; exit 1; fi
+          grep -q "smoke: ready" "$log" || { echo "missing 'smoke: ready'"; exit 1; }
+          test -z "${hung:-}" || exit 1
