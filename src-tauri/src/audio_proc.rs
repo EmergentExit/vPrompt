@@ -8,6 +8,13 @@ const FRAME_MS: usize = 20;
 const PAD_MS: usize = 150;
 const MIN_FLOOR: f32 = 0.01;
 const MIN_SPEECH_SECS: f32 = 0.3;
+/// Quiet-input rescue (see `boost_quiet`): the loudest frame must reach this RMS
+/// and stand this many times above the 10th-percentile frame.
+const QUIET_MIN_LOUDEST: f32 = 0.002;
+const QUIET_MIN_DYNAMICS: f32 = 3.0;
+/// The boost brings the loudest frame to this RMS, by at most `MAX_GAIN`.
+const BOOST_TARGET: f32 = 0.1;
+const MAX_GAIN: f32 = 30.0;
 
 /// Downmix to mono (channel average) and linearly resample to 16 kHz.
 pub fn to_mono_16k(c: &Captured) -> Vec<f32> {
@@ -113,6 +120,32 @@ pub fn too_short(s: &[f32], rate: u32) -> bool {
     (voiced as f32 / 1000.0) < MIN_SPEECH_SECS
 }
 
+/// Rescue for a clip that `too_short` drops only because the input is very quiet
+/// (e.g. a VM's virtual microphone peaking at a few percent of full scale).
+/// Returns the clip scaled so its loudest 20 ms frame reaches `BOOST_TARGET` RMS
+/// (gain capped at `MAX_GAIN`) and the gain, or `None` when the clip has no
+/// speech-like dynamics: digital silence, a loudest frame under
+/// `QUIET_MIN_LOUDEST`, or steady noise whose loudest frame is less than
+/// `QUIET_MIN_DYNAMICS` x its 10th-percentile frame. Callers use it only after
+/// `too_short`, so normal-level input is never changed.
+pub fn boost_quiet(s: &[f32], rate: u32) -> Option<(Vec<f32>, f32)> {
+    let mut rms: Vec<f32> = s.chunks(frame_size(rate)).map(frame_rms).collect();
+    if rms.is_empty() {
+        return None;
+    }
+    rms.sort_by(|a, b| a.total_cmp(b));
+    let loudest = *rms.last()?;
+    let p10 = rms[(rms.len() - 1) / 10];
+    if loudest < QUIET_MIN_LOUDEST || loudest < QUIET_MIN_DYNAMICS * p10 {
+        return None;
+    }
+    let gain = (BOOST_TARGET / loudest).min(MAX_GAIN);
+    if gain <= 1.0 {
+        return None;
+    }
+    Some((s.iter().map(|x| (x * gain).clamp(-1.0, 1.0)).collect(), gain))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +217,72 @@ mod tests {
             .collect();
         assert!(!too_short(&s, rate));
         assert!(trim_silence(&s, rate).len() as f32 >= 0.9 * s.len() as f32);
+    }
+
+    /// Deterministic uniform noise in [-amp, amp].
+    fn noise(n: usize, amp: f32, seed: u32) -> Vec<f32> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                amp * ((x >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0)
+            })
+            .collect()
+    }
+
+    /// `pre` s of faint noise, `secs` s of a sine at `amp`, `post` s of faint noise.
+    fn quiet_clip(rate: u32, pre: f32, secs: f32, amp: f32, post: f32) -> Vec<f32> {
+        let mut s = noise((rate as f32 * pre) as usize, 0.0003, 1);
+        s.extend(sine(rate, secs, amp));
+        s.extend(noise((rate as f32 * post) as usize, 0.0003, 2));
+        s
+    }
+
+    #[test]
+    fn quiet_speech_is_boosted_and_kept() {
+        let rate = 16_000;
+        // Sine RMS ~0.0057: below the 0.01 floor (the VMware mic level).
+        let s = quiet_clip(rate, 0.5, 1.0, 0.008, 0.5);
+        assert!(too_short(&s, rate), "precondition: dropped without the boost");
+        let (b, gain) = boost_quiet(&s, rate).expect("clear speech dynamics");
+        assert!(gain > 1.0 && gain <= MAX_GAIN, "gain {gain}");
+        assert_eq!(b.len(), s.len());
+        assert!(!too_short(&b, rate));
+        let kept = trim_silence(&b, rate).len() as f32 / rate as f32;
+        assert!((kept - 1.3).abs() <= 0.05, "kept {kept}");
+    }
+
+    #[test]
+    fn stationary_noise_is_not_boosted() {
+        let rate = 16_000;
+        let s = noise(rate as usize * 2, 0.004, 7);
+        assert!(too_short(&s, rate));
+        assert!(boost_quiet(&s, rate).is_none());
+    }
+
+    #[test]
+    fn silence_and_near_silence_are_not_boosted() {
+        let rate = 16_000;
+        assert!(boost_quiet(&vec![0.0; rate as usize * 2], rate).is_none());
+        assert!(boost_quiet(&[], rate).is_none());
+        // Loudest frame below the quiet floor: too faint to be speech.
+        let faint = quiet_clip(rate, 0.5, 1.0, 0.002, 0.5);
+        assert!(boost_quiet(&faint, rate).is_none());
+    }
+
+    #[test]
+    fn quiet_click_is_still_dropped_after_boost() {
+        let rate = 16_000;
+        let s = quiet_clip(rate, 1.0, 0.04, 0.008, 1.0);
+        assert!(boost_quiet(&s, rate).is_none_or(|(b, _)| too_short(&b, rate)));
+    }
+
+    #[test]
+    fn boost_gain_is_capped() {
+        let rate = 16_000;
+        let s = quiet_clip(rate, 0.5, 1.0, 0.004, 0.5);
+        let (_, gain) = boost_quiet(&s, rate).expect("speech dynamics");
+        assert_eq!(gain, MAX_GAIN);
     }
 
     #[test]

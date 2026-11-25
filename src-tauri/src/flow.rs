@@ -22,7 +22,7 @@ use vprompt_core::pipeline::{self, CapturedContext, PipelineEvent, TemplateJob, 
 use vprompt_core::prompt::lang::Lang;
 use vprompt_core::template::{self as tpl, DetectedBy};
 
-use crate::audio_proc::{TARGET_RATE, encode_wav, to_mono_16k, too_short, trim_silence};
+use crate::audio_proc::{TARGET_RATE, boost_quiet, encode_wav, to_mono_16k, too_short, trim_silence};
 use crate::overlay::{self, PasteOutcome, Phase, SessionInfo, UiEvent, Version, copy_text};
 use crate::platform::{Captured, ChatReader, Clipboard, Focus, WindowHandle};
 use crate::settings::CustomTemplate;
@@ -394,9 +394,15 @@ pub fn session_info(s: Option<&SessionRef>) -> SessionInfo {
 
 /// Captured audio -> 16 kHz mono WAV with silence trimmed; None when too short.
 fn prepare(c: &Captured) -> Option<Vec<u8>> {
-    let mono = to_mono_16k(c);
+    let mut mono = to_mono_16k(c);
     if too_short(&mono, TARGET_RATE) {
-        return None;
+        // Very quiet input (e.g. a VM microphone): boost it, then judge again.
+        let (boosted, gain) = boost_quiet(&mono, TARGET_RATE)?;
+        if too_short(&boosted, TARGET_RATE) {
+            return None;
+        }
+        crate::logging::info(&format!("audio: quiet input boosted x{gain:.1}"));
+        mono = boosted;
     }
     Some(encode_wav(trim_silence(&mono, TARGET_RATE), TARGET_RATE))
 }
@@ -1325,6 +1331,50 @@ pub(crate) mod tests {
     use crate::overlay::{PasteOutcome, Phase, UiEvent, Version, copy_text};
     use crate::platform::{Captured, Clipboard, Focus, PlatformError, WindowHandle, WindowInfo};
     use crate::settings::CustomTemplate;
+
+    /// 48 kHz stereo capture: 0.5 s faint noise, 1 s of a 220 Hz tone at `amp`, 0.5 s noise.
+    fn stereo_clip(amp: f32) -> Captured {
+        let rate = 48_000usize;
+        let mut x = 1u32;
+        let mut mono = Vec::with_capacity(rate * 2);
+        for i in 0..rate * 2 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = 0.0003 * ((x >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0);
+            let tone = if (rate / 2..rate * 3 / 2).contains(&i) {
+                amp * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / rate as f32).sin()
+            } else {
+                0.0
+            };
+            mono.push(n + tone);
+        }
+        Captured { samples: mono.iter().flat_map(|&s| [s, s]).collect(), rate: 48_000, channels: 2 }
+    }
+
+    fn wav_peak(wav: &[u8]) -> i16 {
+        let r = hound::WavReader::new(std::io::Cursor::new(wav.to_vec())).unwrap();
+        r.into_samples::<i16>().map(|s| s.unwrap().saturating_abs()).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn prepare_keeps_and_boosts_quiet_speech() {
+        // The VMware probe: speech peaking near 0.03, frames under the 0.01 floor.
+        let wav = prepare(&stereo_clip(0.008)).expect("quiet speech kept");
+        assert!(wav_peak(&wav) > i16::MAX / 10, "boosted to a usable level");
+    }
+
+    #[test]
+    fn prepare_leaves_normal_speech_unchanged() {
+        let c = stereo_clip(0.3);
+        let wav = prepare(&c).expect("speech kept");
+        let mono = to_mono_16k(&c);
+        assert_eq!(wav, encode_wav(trim_silence(&mono, TARGET_RATE), TARGET_RATE));
+    }
+
+    #[test]
+    fn prepare_still_drops_silence_and_noise() {
+        assert!(prepare(&stereo_clip(0.0)).is_none());
+        assert!(prepare(&Captured { samples: vec![0.0; 96_000], rate: 48_000, channels: 2 }).is_none());
+    }
 
     // ---- fakes ----
 
