@@ -170,6 +170,14 @@ pub trait TerminalReader {
     }
 }
 
+/// The last `max_lines` lines of `text`, joined with newlines.
+pub(crate) fn last_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("
+")
+}
+
 /// OS UI language id (primary LANGID), if available.
 pub fn ui_langid() -> Option<u16> {
     #[cfg(windows)]
@@ -278,5 +286,16 @@ pub fn is_own_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, h: WindowHand
     {
         let _ = app;
         macos::is_own_handle(h)
+    }
+}
+
+#[cfg(test)]
+mod last_lines_tests {
+    use super::*;
+
+    #[test]
+    fn last_lines_keeps_tail() {
+        assert_eq!(last_lines("a\nb\nc\nd", 2), "c\nd");
+        assert_eq!(last_lines("a", 5), "a");
     }
 }

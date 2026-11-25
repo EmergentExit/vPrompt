@@ -1353,7 +1353,7 @@ pub fn setup<R: Runtime>(
     Ok(())
 }
 
-/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-close-dialog`); run on a
+/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`); run on a
 /// worker thread while the main run loop is live, like the real paste, then quit.
 #[cfg(all(target_os = "macos", debug_assertions))]
 fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
@@ -1361,8 +1361,10 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     let paste = probe::flag_value(argv, "--probe-paste");
     let front = probe::flag_value(argv, "--probe-front");
     let copy = probe::flag_value(argv, "--probe-copy");
+    let terminal = probe::flag_value(argv, "--probe-terminal");
+    let terminal_script = argv.iter().any(|a| a == "--probe-terminal-script");
     let close_dialog = argv.iter().any(|a| a == "--probe-close-dialog");
-    if paste.is_none() && front.is_none() && copy.is_none() && !close_dialog {
+    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && !close_dialog {
         return;
     }
     let h = handle.clone();
@@ -1379,6 +1381,10 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
         if let Some(pid) = copy {
             let (chars, restored) = probe::copy(pid);
             crate::logging::info(&format!("probe-copy: chars={chars} restored={restored}"));
+        }
+        if let Some(pid) = terminal {
+            let (source, chars, marker) = probe::terminal(pid, terminal_script);
+            crate::logging::info(&format!("probe-terminal: source={source} chars={chars} marker={marker}"));
         }
         if close_dialog {
             if let Some(win) = h.get_webview_window(overlay::SETTINGS_LABEL) {

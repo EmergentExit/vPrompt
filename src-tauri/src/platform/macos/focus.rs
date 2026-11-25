@@ -189,6 +189,16 @@ fn running_app(pid: u32) -> Option<objc2::rc::Retained<NSRunningApplication>> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
 }
 
+/// The bundle identifier of the running app with this pid.
+pub(crate) fn bundle_id(pid: u32) -> Option<String> {
+    Some(running_app(pid)?.bundleIdentifier()?.to_string())
+}
+
+/// The frontmost app's pid.
+pub(crate) fn frontmost_pid() -> Option<u32> {
+    RealSys.frontmost_pid()
+}
+
 fn process_name(pid: u32) -> Option<String> {
     let app = running_app(pid)?;
     let url = app.executableURL()?;

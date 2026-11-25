@@ -5,6 +5,10 @@
 //! `--probe-copy <pid>`: runs the real `copy_selection` (real clipboard, real
 //! Cmd+C) while `<pid>` is frontmost; logs the selection's length and whether the
 //! clipboard was put back, never the text.
+//! `--probe-terminal <pid>`: reads that terminal window (20 lines) through the real
+//! reader and logs source, char count and whether the probe marker was found, never
+//! the text. AX only unless `--probe-terminal-script` is given (AppleScript can
+//! raise an Automation prompt).
 //! `--probe-front <secs>`: logs, every 250 ms from a worker thread, the frontmost
 //! pid as `RealSys` (NSWorkspace) sees it next to LaunchServices' answer, to
 //! check that NSWorkspace is not stale in the running app. Posts no events.
@@ -44,6 +48,19 @@ pub fn copy(pid: u32) -> (usize, bool) {
     );
     let restored = before.is_some() && clip.snapshot().ok() == before;
     (text.map_or(0, |t| t.chars().count()), restored)
+}
+
+/// (source, chars, marker found) of the terminal window of `pid`.
+pub fn terminal(pid: u32, allow_script: bool) -> (&'static str, usize, bool) {
+    use super::terminal_ax::{Source, read_terminal};
+    let (text, source) = read_terminal(WindowHandle::mac(pid, 0), 20, allow_script);
+    let source = match source {
+        Source::Ax => "ax",
+        Source::Script => "script",
+        Source::None => "none",
+    };
+    let text = text.unwrap_or_default();
+    (source, text.chars().count(), text.contains("vprompt-terminal-probe"))
 }
 
 fn ls_front_pid() -> Option<u32> {

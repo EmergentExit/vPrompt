@@ -67,7 +67,7 @@ mod tests {
         // Focus is real since Task 7 (see focus.rs tests); only the zero handle is inert.
         assert_eq!(p.focus.window_info(WindowHandle(0)), None);
         assert_eq!(p.focus.paste_into(WindowHandle(42)), PasteOutcome::NotForeground);
-        assert_eq!(p.terminal.foreground_terminal_text(20), None);
+        // The foreground reader depends on the real frontmost app, so only the handle path is checked.
         assert_eq!(p.terminal.terminal_text_of(WindowHandle(42), 20), None);
         assert!(p.chat.read_chat(WindowHandle(42)).is_none());
         // Credentials are real since Task 10 (see credentials.rs live test); never

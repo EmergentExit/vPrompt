@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, IsWindow};
 use windows::core::Interface;
 
-use crate::platform::{TerminalReader, WindowHandle};
+use crate::platform::{TerminalReader, WindowHandle, last_lines};
 
 const WT_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 
@@ -31,13 +31,6 @@ fn class_of(hwnd: HWND) -> Option<String> {
         }
         Some(String::from_utf16_lossy(&buf[..n as usize]))
     }
-}
-
-fn last_lines(text: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].join("
-")
 }
 
 fn element_text(el: &IUIAutomationElement) -> Option<String> {
@@ -126,12 +119,6 @@ impl TerminalReader for UiaTerminalReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn last_lines_keeps_tail() {
-        assert_eq!(last_lines("a\nb\nc\nd", 2), "c\nd");
-        assert_eq!(last_lines("a", 5), "a");
-    }
 
     /// Reads the first Windows Terminal window by handle (not in front). Run with `--ignored`.
     #[test]
