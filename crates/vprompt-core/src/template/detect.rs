@@ -50,15 +50,23 @@ const AGENT_PROCESSES: &[&str] = &[
     "devenv", "zed", "sublime_text",
     // Claude desktop, Codex desktop.
     "claude", "codex",
-    // macOS: executable names (Terminal.app, iTerm2, Electron-based VS Code, Ghostty, kitty, Xcode).
-    "terminal", "iterm2", "electron", "ghostty", "kitty", "xcode",
 ];
 /// User title keywords shorter than this would match almost any window.
 pub const MIN_KEYWORD_CHARS: usize = 3;
-const EMAIL_PROCESSES: &[&str] = &["outlook", "olk", "microsoft outlook"];
-const TEAMS_PROCESSES: &[&str] = &["ms-teams", "teams", "msteams", "microsoft teams"];
-const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "arc", "opera",
-    "google chrome", "microsoft edge", "brave browser", "safari"];
+const EMAIL_PROCESSES: &[&str] = &["outlook", "olk"];
+const TEAMS_PROCESSES: &[&str] = &["ms-teams", "teams"];
+const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "arc", "opera"];
+
+/// macOS executable names, checked only on macOS and only after the shared
+/// lists, so detection on other platforms is unchanged.
+#[cfg(target_os = "macos")]
+mod mac {
+    /// Terminal.app, iTerm2, Electron-based VS Code, Ghostty, kitty, Xcode.
+    pub const AGENT_PROCESSES: &[&str] = &["terminal", "iterm2", "electron", "ghostty", "kitty", "xcode"];
+    pub const EMAIL_PROCESSES: &[&str] = &["microsoft outlook"];
+    pub const TEAMS_PROCESSES: &[&str] = &["msteams", "microsoft teams"];
+    pub const BROWSERS: &[&str] = &["google chrome", "microsoft edge", "brave browser", "safari"];
+}
 
 /// Lowercase file name without directory and `.exe`.
 fn norm_process(p: &str) -> String {
@@ -178,7 +186,30 @@ pub fn detect(process: &str, title: &str, user: &[TemplateRule]) -> Detection {
             return found(id, DetectedBy::Title);
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(d) = detect_mac(&p, title) {
+        return d;
+    }
     found(super::PLAIN, DetectedBy::Fallback)
+}
+
+/// The macOS-only names, in the same order as the shared lists.
+#[cfg(target_os = "macos")]
+fn detect_mac(p: &str, title: &str) -> Option<Detection> {
+    let found = |id: &str, by| Some(Detection { id: id.to_string(), by });
+    if mac::AGENT_PROCESSES.contains(&p) {
+        return found(super::AGENT, DetectedBy::Process);
+    }
+    if mac::EMAIL_PROCESSES.contains(&p) {
+        return found(super::EMAIL, DetectedBy::Process);
+    }
+    if mac::TEAMS_PROCESSES.contains(&p) {
+        return found(super::TEAMS, DetectedBy::Process);
+    }
+    if mac::BROWSERS.contains(&p) {
+        return builtin_title(title).and_then(|id| found(id, DetectedBy::Title));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -305,7 +336,30 @@ mod tests {
         assert_eq!(d("", ""), ("plain".into(), DetectedBy::Fallback));
     }
 
+    /// Mac executable names must not change detection elsewhere (Windows shape).
     #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn mac_only_names_stay_plain_elsewhere() {
+        for p in ["electron.exe", "kitty.exe", "terminal.exe", "iterm2.exe", "ghostty.exe", "xcode.exe"] {
+            assert_eq!(d(p, "x"), ("plain".into(), DetectedBy::Fallback), "{p}");
+        }
+        assert_eq!(d("msteams.exe", "x").0, "plain");
+        assert_eq!(d("safari.exe", "CS 101 Q&A | Piazza").0, "plain");
+    }
+
+    /// Runs on every platform: the shared lists are exactly the Windows ones.
+    #[test]
+    fn shared_lists_have_no_mac_only_names() {
+        for n in ["terminal", "iterm2", "electron", "ghostty", "kitty", "xcode"] {
+            assert!(!AGENT_PROCESSES.contains(&n), "{n}");
+        }
+        assert_eq!(EMAIL_PROCESSES, &["outlook", "olk"]);
+        assert_eq!(TEAMS_PROCESSES, &["ms-teams", "teams"]);
+        assert_eq!(BROWSERS, &["chrome", "msedge", "firefox", "brave", "arc", "opera"]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
     fn mac_process_names_detect() {
         for p in ["Terminal", "iTerm2", "Code", "Cursor"] {
             assert_eq!(d(p, "x"), ("agent".into(), DetectedBy::Process), "{p}");
@@ -317,6 +371,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn mac_browser_titles_without_suffix() {
         let cases = [
             ("Google Chrome", "Inbox (3) - me@gmail.com - Gmail", "email"),

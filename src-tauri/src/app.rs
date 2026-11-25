@@ -164,16 +164,20 @@ pub fn permissions_status() -> PermissionsStatus {
     };
     #[cfg(not(target_os = "macos"))]
     let s = PermissionsStatus { platform: "windows", accessibility: true, microphone: "granted" };
-    // The onboarding step polls this every second: log only when the state changes.
-    static LAST: Mutex<Option<(bool, &'static str)>> = Mutex::new(None);
-    let cur = (s.accessibility, s.microphone);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if *last != Some(cur) {
-        *last = Some(cur);
-        crate::logging::info(&format!(
-            "permissions: accessibility={} microphone={}",
-            s.accessibility, s.microphone
-        ));
+    // macOS only (Windows logs nothing new). The onboarding step polls this every
+    // second: log only when the state changes.
+    #[cfg(target_os = "macos")]
+    {
+        static LAST: Mutex<Option<(bool, &'static str)>> = Mutex::new(None);
+        let cur = (s.accessibility, s.microphone);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != Some(cur) {
+            *last = Some(cur);
+            crate::logging::info(&format!(
+                "permissions: accessibility={} microphone={}",
+                s.accessibility, s.microphone
+            ));
+        }
     }
     s
 }
@@ -937,7 +941,8 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
             ready: resolved.is_ok(),
             missing: missing.map(|m| m.models.len()).filter(|n| *n > 0),
             server_missing: missing.and_then(|m| m.server.as_ref()).map(|p| p.display().to_string()),
-            server_path: server_found.then(|| server_exe.display().to_string()),
+            // macOS only, so the Windows Settings page shows no new row.
+            server_path: (cfg!(target_os = "macos") && server_found).then(|| server_exe.display().to_string()),
             server_install_hint: cfg!(target_os = "macos")
                 && !server_found
                 && crate::local::models::configured_server_dir(&s.model_urls).is_none(),
@@ -1550,8 +1555,16 @@ mod ui_text {
         assert!(settings.contains("draft.reply_hotkey"));
         use crate::overlay::reply_no_message;
         use vprompt_core::prompt::lang::Lang;
-        assert_eq!(reply_no_message(Lang::Zh, "Ctrl+Alt+R"), "先选中对方的消息再按 Ctrl+Alt+R");
-        assert_eq!(reply_no_message(Lang::En, "Ctrl+Alt+R"), "Select the message first, then press Ctrl+Alt+R");
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(reply_no_message(Lang::Zh, "Ctrl+Alt+R"), "先选中对方的消息再按 Ctrl+Alt+R");
+            assert_eq!(reply_no_message(Lang::En, "Ctrl+Alt+R"), "Select the message first, then press Ctrl+Alt+R");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(reply_no_message(Lang::Zh, "Ctrl+Alt+R"), "先选中对方的消息再按 ⌃⌥R");
+            assert_eq!(reply_no_message(Lang::En, "Ctrl+Alt+R"), "Select the message first, then press ⌃⌥R");
+        }
     }
 
     /// Onboarding must not claim the hotkey is unavailable just because it is
