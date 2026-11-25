@@ -290,6 +290,9 @@ fn ensure_autostart<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
     let supported = autostart_supported(cfg!(debug_assertions));
     let exe = std::env::current_exe().map_err(|e| format!("autostart_failed: {e}"))?;
+    // The macOS plugin writes the canonicalized exe path (symlinks resolved).
+    #[cfg(target_os = "macos")]
+    let exe = exe.canonicalize().unwrap_or(exe);
     // The plugin writes "<exe> <args>" under the product name.
     let want = format!("{} --autostart", exe.display());
     let (entry, disabled) = crate::platform::autostart_entry(&app.package_info().name);
@@ -1347,7 +1350,7 @@ pub fn setup<R: Runtime>(
     Ok(())
 }
 
-/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`); run on a
+/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-close-dialog`); run on a
 /// worker thread while the main run loop is live, like the real paste, then quit.
 #[cfg(all(target_os = "macos", debug_assertions))]
 fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
@@ -1355,7 +1358,8 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     let paste = probe::flag_value(argv, "--probe-paste");
     let front = probe::flag_value(argv, "--probe-front");
     let copy = probe::flag_value(argv, "--probe-copy");
-    if paste.is_none() && front.is_none() && copy.is_none() {
+    let close_dialog = argv.iter().any(|a| a == "--probe-close-dialog");
+    if paste.is_none() && front.is_none() && copy.is_none() && !close_dialog {
         return;
     }
     let h = handle.clone();
@@ -1372,6 +1376,19 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
         if let Some(pid) = copy {
             let (chars, restored) = probe::copy(pid);
             crate::logging::info(&format!("probe-copy: chars={chars} restored={restored}"));
+        }
+        if close_dialog {
+            if let Some(win) = h.get_webview_window(overlay::SETTINGS_LABEL) {
+                // Logged before the modal so a live check can see the alert is up.
+                crate::logging::info("probe-close-dialog: showing");
+                let (choice, remember) = match crate::platform::ask_close(&win, Lang::En) {
+                    Some((c, r)) => (format!("{c:?}"), r),
+                    None => ("cancel".to_string(), false),
+                };
+                crate::logging::info(&format!("probe-close-dialog: {choice} remember={remember}"));
+            } else {
+                crate::logging::warn("probe-close-dialog: no settings window");
+            }
         }
         quit_with_reason(&h, "quit: probe");
     });

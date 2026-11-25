@@ -251,8 +251,7 @@ pub fn ask_close<R: tauri::Runtime>(
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = win;
-        macos::dialog::ask_close(lang)
+        macos::dialog::ask_close(win, lang)
     }
 }
 

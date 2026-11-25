@@ -71,6 +71,6 @@ mod tests {
         assert!(p.chat.read_chat(WindowHandle(42)).is_none());
         // Credentials are real since Task 10 (see credentials.rs live test); never
         // touched here so the user's real Keychain item stays untouched.
-        assert_eq!(autostart::entry("vPrompt"), (None, false));
+        assert_eq!(autostart::entry("vPrompt-no-such-entry"), (None, false));
     }
 }

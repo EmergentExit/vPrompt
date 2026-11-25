@@ -5145,6 +5145,7 @@ dependencies = [
  "objc2-av-foundation",
  "objc2-core-foundation",
  "objc2-foundation",
+ "plist",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
