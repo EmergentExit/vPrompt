@@ -373,7 +373,7 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
 /// Tail length checked for repetition, and the longest repeating unit looked for. The unit limit
 /// must cover multi-line list blocks: Qwen3.5-2B repeated a 154-char block and the old 80-char
 /// limit missed it (the reply ran to the token cap).
-const LOOP_TAIL: usize = 900;
+pub const LOOP_TAIL: usize = 900;
 const LOOP_UNIT: usize = 200;
 
 /// True when the last `LOOP_TAIL` chars are one unit of at most `LOOP_UNIT` chars repeated

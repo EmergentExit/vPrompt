@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use vprompt_core::client::chat_stream::ChatStream;
 use vprompt_core::client::openai_asr::Asr;
 use vprompt_core::client::{ClientError, Result};
 use vprompt_core::context::claude::SessionContext;
-use vprompt_core::pipeline::{CapturedContext, PipelineEvent, TemplateJob, Utterance, generate_output, run};
+use vprompt_core::pipeline::{CapturedContext, LOOP_TAIL, PipelineEvent, TemplateJob, Utterance, generate_output, run};
 use vprompt_core::prompt::lang::Lang;
 use vprompt_core::prompt::struct_prompt::ChatMessage;
 
@@ -35,11 +36,16 @@ enum Mode {
 struct FakeLlm {
     mode: Mode,
     seen: Arc<Mutex<Vec<ChatMessage>>>,
+    /// Repeated units pulled from a `Repeat` stream (how quickly a loop was cut).
+    pulled: Arc<AtomicUsize>,
 }
 
 impl FakeLlm {
     fn new(mode: Mode) -> Self {
-        Self { mode, seen: Arc::default() }
+        Self { mode, seen: Arc::default(), pulled: Arc::default() }
+    }
+    fn pulled(&self) -> usize {
+        self.pulled.load(Ordering::SeqCst)
     }
     fn chunks(c: &[&str]) -> Self {
         Self::new(Mode::Chunks(c.iter().map(|s| s.to_string()).collect()))
@@ -55,7 +61,12 @@ impl ChatStream for FakeLlm {
             Mode::Pending => stream::pending().boxed(),
             Mode::Repeat(prefix, unit) => {
                 // Yield per chunk like a real network stream, so timeouts can fire.
-                let units = stream::repeat(unit.clone()).then(|u| async move {
+                let pulled = self.pulled.clone();
+                let units = stream::repeat(unit.clone()).map(move |u| {
+                    pulled.fetch_add(1, Ordering::SeqCst);
+                    u
+                });
+                let units = units.then(|u| async move {
                     tokio::task::yield_now().await;
                     Ok(u)
                 });
@@ -81,12 +92,23 @@ fn utt(ctx: Option<CapturedContext>, cloud: bool) -> Utterance {
 
 async fn collect(u: Utterance, asr: &FakeAsr, llm: &FakeLlm) -> Vec<PipelineEvent> {
     let (tx, mut rx) = mpsc::channel(256);
-    timeout(Duration::from_secs(2), run(u, asr, llm, tx)).await.expect("pipeline hung");
+    // Only a hang guard: how quickly a loop is cut is checked by counting chunks
+    // (`assert_cut_quickly`), which does not depend on the machine's speed.
+    timeout(Duration::from_secs(20), run(u, asr, llm, tx)).await.expect("pipeline hung");
     let mut v = vec![];
     while let Ok(e) = rx.try_recv() {
         v.push(e);
     }
     v
+}
+
+/// The loop check runs on every chunk, so a loop of `unit` is cut once the
+/// last `LOOP_TAIL` chars are all repeats: at most that many units plus slack
+/// for the unit boundary and the prefix.
+fn assert_cut_quickly(llm: &FakeLlm, unit: &str) {
+    let max = LOOP_TAIL / unit.chars().count() + 3;
+    let n = llm.pulled();
+    assert!(n > 0 && n <= max, "loop cut after {n} chunks (max {max})");
 }
 
 const TRANSCRIPT: &str = "把登录接口的超时时间改成三十秒然后补一个单元测试";
@@ -479,6 +501,7 @@ async fn repetition_loop_in_refs_is_cut_and_the_result_kept() {
     );
     let llm = FakeLlm::new(Mode::Repeat(prefix, r"\t".into()));
     let ev = collect(utt(None, false), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+    assert_cut_quickly(&llm, r"\t");
     match ev.last().unwrap() {
         PipelineEvent::Done(o) => {
             assert_eq!(o.fallback, None, "{o:?}");
@@ -496,6 +519,7 @@ async fn repetition_loop_in_structured_falls_back_quickly() {
     let prefix = format!(r###"{{"clean":"{TRANSCRIPT}","structured":"## 待确认\n"###);
     let llm = FakeLlm::new(Mode::Repeat(prefix, r"- 是否需要保留 `raw` 字段？\n".into()));
     let ev = collect(utt(None, false), &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+    assert_cut_quickly(&llm, r"- 是否需要保留 `raw` 字段？\n");
     match ev.last().unwrap() {
         PipelineEvent::Done(o) => {
             assert_eq!(o.fallback, Some(Fallback::BadJson));
