@@ -57,23 +57,38 @@ fn find_first<T>(
     None
 }
 
+/// First item of `items` for which `matches` holds, stopping once `expired()`
+/// (checked before each item).
+fn find_window<T>(items: Vec<T>, expired: impl Fn() -> bool, matches: impl Fn(&T) -> bool) -> Option<T> {
+    items.into_iter().take_while(|_| !expired()).find(|w| matches(w))
+}
+
 /// `AXValue` of the first `AXTextArea` under the window `window_id` of `pid`
 /// (0 = the app's focused window).
+///
+/// One `AX_DEADLINE` clock covers the whole read and is checked before each
+/// window, each node and the final value read. A call already in flight is not
+/// interrupted, so the true worst case is the deadline plus about one 0.5 s AX
+/// messaging timeout per pending call (roughly 2 s).
 fn ax_text(pid: u32, window_id: u32) -> Option<String> {
+    let start = Instant::now();
+    let expired = || start.elapsed() >= AX_DEADLINE;
     let app = ax::app_element(pid as i32);
     let win = if window_id == 0 {
         ax::focused_window(&app)?
     } else {
-        ax::windows(&app).into_iter().find(|w| ax::window_id(w) == Some(window_id))?
+        find_window(ax::windows(&app), expired, |w| ax::window_id(w) == Some(window_id))?
     };
-    let start = Instant::now();
     let area = find_first(
         win,
         MAX_NODES,
-        || start.elapsed() >= AX_DEADLINE,
+        expired,
         |n| ax::string_attr(n, "AXRole").as_deref() == Some("AXTextArea"),
         ax::children,
     )?;
+    if expired() {
+        return None;
+    }
     ax::string_attr(&area, "AXValue")
 }
 
@@ -210,6 +225,18 @@ mod tests {
         assert_eq!(found, Some(4));
         assert_eq!(*visited.borrow(), vec![1, 2, 4]);
         assert_eq!(find_first(1u32, 2, || false, |n| *n == 4, kids), None);
+    }
+
+    #[test]
+    fn window_search_stops_at_deadline() {
+        let calls = std::cell::Cell::new(0);
+        let got = find_window(vec![1, 2, 3, 4], || calls.get() >= 2, |_| {
+            calls.set(calls.get() + 1);
+            false
+        });
+        assert_eq!(got, None);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(find_window(vec![1, 2, 3], || false, |w| *w == 2), Some(2));
     }
 
     #[test]
