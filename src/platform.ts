@@ -14,3 +14,6 @@ export function keyLabel(hotkey: string): string {
 }
 
 export const pasteKey = () => (isMac() ? "⌘V" : "Ctrl+V");
+
+/** Tooltip for a "restore default" button: the default's label on Mac, none elsewhere (unchanged UI). */
+export const resetTitle = (hotkey: string): string | undefined => (isMac() ? keyLabel(hotkey) : undefined);

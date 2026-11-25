@@ -50,12 +50,15 @@ const AGENT_PROCESSES: &[&str] = &[
     "devenv", "zed", "sublime_text",
     // Claude desktop, Codex desktop.
     "claude", "codex",
+    // macOS: executable names (Terminal.app, iTerm2, Electron-based VS Code, Ghostty, kitty, Xcode).
+    "terminal", "iterm2", "electron", "ghostty", "kitty", "xcode",
 ];
 /// User title keywords shorter than this would match almost any window.
 pub const MIN_KEYWORD_CHARS: usize = 3;
-const EMAIL_PROCESSES: &[&str] = &["outlook", "olk"];
-const TEAMS_PROCESSES: &[&str] = &["ms-teams", "teams"];
-const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "arc", "opera"];
+const EMAIL_PROCESSES: &[&str] = &["outlook", "olk", "microsoft outlook"];
+const TEAMS_PROCESSES: &[&str] = &["ms-teams", "teams", "msteams", "microsoft teams"];
+const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "arc", "opera",
+    "google chrome", "microsoft edge", "brave browser", "safari"];
 
 /// Lowercase file name without directory and `.exe`.
 fn norm_process(p: &str) -> String {
@@ -300,6 +303,31 @@ mod tests {
         // Title rules only apply to browsers.
         assert_eq!(d("notepad.exe", "LinkedIn notes.txt - Notepad"), ("plain".into(), DetectedBy::Fallback));
         assert_eq!(d("", ""), ("plain".into(), DetectedBy::Fallback));
+    }
+
+    #[test]
+    fn mac_process_names_detect() {
+        for p in ["Terminal", "iTerm2", "Code", "Cursor"] {
+            assert_eq!(d(p, "x"), ("agent".into(), DetectedBy::Process), "{p}");
+        }
+        assert_eq!(d("Microsoft Outlook", "x").0, "email");
+        assert_eq!(d("MSTeams", "x").0, "teams");
+        assert_eq!(d("Microsoft Teams", "x").0, "teams");
+        assert_eq!(d("TextEdit", "x").0, "plain");
+    }
+
+    #[test]
+    fn mac_browser_titles_without_suffix() {
+        let cases = [
+            ("Google Chrome", "Inbox (3) - me@gmail.com - Gmail", "email"),
+            ("Safari", "CS 101 Q&A | Piazza", "piazza"),
+            ("Arc", "(2) Feed | LinkedIn", "linkedin"),
+            ("Microsoft Edge", "Chat | General | Microsoft Teams", "teams"),
+            ("Safari", "Mail merge tutorial", "plain"),
+        ];
+        for (p, t, id) in cases {
+            assert_eq!(d(p, t).0, id, "{p} {t}");
+        }
     }
 
     #[test]

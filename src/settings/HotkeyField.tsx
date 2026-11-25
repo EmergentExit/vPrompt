@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Strings } from "../i18n";
+import { keyLabel } from "../platform";
 
 const NAMED: Record<string, string> = {
   Space: "Space",
@@ -67,7 +68,7 @@ export default function HotkeyField({
       <input
         className={"hotkey-input" + (capturing ? " capturing" : "")}
         readOnly
-        value={capturing ? t.hotkeyCapturing : value}
+        value={capturing ? t.hotkeyCapturing : keyLabel(value)}
         title={t.hotkeyCapture}
         onFocus={() => {
           setCapturing(true);

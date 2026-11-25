@@ -8,6 +8,7 @@ import ApiKeyForm from "./ApiKeyForm";
 import FolderField from "./FolderField";
 import HotkeyBanner from "./HotkeyBanner";
 import HotkeyField from "./HotkeyField";
+import { resetTitle } from "../platform";
 import LocalPanel from "./LocalPanel";
 import PermissionBanner from "./PermissionBanner";
 import TemplatesSection from "./TemplatesSection";
@@ -175,7 +176,7 @@ export default function Settings() {
         <label>{t.hotkey}</label>
         <div className="row">
           <HotkeyField value={draft.hotkey} onChange={(v) => set("hotkey", v)} t={t} />
-          <button type="button" onClick={() => set("hotkey", "Ctrl+Shift+Space")}>
+          <button type="button" title={resetTitle("Ctrl+Shift+Space")} onClick={() => set("hotkey", "Ctrl+Shift+Space")}>
             {t.restoreDefault}
           </button>
         </div>
@@ -186,7 +187,7 @@ export default function Settings() {
         <label>{t.replyHotkey}</label>
         <div className="row">
           <HotkeyField value={draft.reply_hotkey} onChange={(v) => set("reply_hotkey", v)} t={t} />
-          <button type="button" onClick={() => set("reply_hotkey", "Ctrl+Alt+R")}>
+          <button type="button" title={resetTitle("Ctrl+Alt+R")} onClick={() => set("reply_hotkey", "Ctrl+Alt+R")}>
             {t.restoreDefault}
           </button>
         </div>

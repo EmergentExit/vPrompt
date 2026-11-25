@@ -148,3 +148,25 @@ fn paste_into_textedit() {
     assert_eq!(out, Some(PasteOutcome::Pasted));
     assert_eq!(text, PASTE_PROBE_TEXT);
 }
+
+/// Lists regular running apps with executable name, bundle id and the template
+/// detected from the process name alone (no window titles are read or printed).
+#[test]
+#[ignore]
+fn template_probe_running_apps() {
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
+    let apps = NSWorkspace::sharedWorkspace().runningApplications();
+    for app in apps.iter() {
+        if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+            continue;
+        }
+        let exe = app
+            .executableURL()
+            .and_then(|u| u.lastPathComponent())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let bundle = app.bundleIdentifier().map(|s| s.to_string()).unwrap_or_default();
+        let d = vprompt_core::template::detect(&exe, "", &[]);
+        println!("exe={exe:?} bundle={bundle:?} template={} by={}", d.id, d.by.as_str());
+    }
+}

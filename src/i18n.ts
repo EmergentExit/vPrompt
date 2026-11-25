@@ -187,7 +187,7 @@ const zh = {
   axSkip: "先跳过（不会自动粘贴）",
   micDenied: "麦克风权限被关闭了，请在系统设置里打开。",
   obHotkeyTitle: "设置热键",
-  obHotkeyHelp: "按这个键打开浮窗、选好模板，再按住空格说话。默认 Ctrl+Shift+Space，可以跳过。",
+  obHotkeyHelp: "按这个键打开浮窗、选好模板，再按住空格说话。默认 {hotkey}，可以跳过。",
   obDirsTitle: "选择模型存放位置",
   obDirsHelp: "模型默认放在 C 盘用户目录，下载前可以改。",
   obAutostart: "vPrompt 会随 Windows 启动并常驻托盘。",
@@ -431,7 +431,7 @@ const en: typeof zh = {
   micDenied: "Microphone access is off. Turn it on in System Settings.",
   obHotkeyTitle: "Set your hotkey",
   obHotkeyHelp:
-    "Press this key to open the window and pick a template, then hold Space to speak. The default is Ctrl+Shift+Space; you can skip this step.",
+    "Press this key to open the window and pick a template, then hold Space to speak. The default is {hotkey}; you can skip this step.",
   obDirsTitle: "Choose the models folder",
   obDirsHelp:
     "Models default to your C: profile folder; change it before downloading.",

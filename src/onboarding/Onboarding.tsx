@@ -8,6 +8,7 @@ import ApiKeyForm from "../settings/ApiKeyForm";
 import FolderField from "../settings/FolderField";
 import HotkeyBanner from "../settings/HotkeyBanner";
 import HotkeyField from "../settings/HotkeyField";
+import { keyLabel, resetTitle } from "../platform";
 import LocalPanel from "../settings/LocalPanel";
 import TierPicker from "../settings/TierPicker";
 
@@ -133,11 +134,11 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
       {step === 1 && (
         <section>
           <h2>{t.obHotkeyTitle}</h2>
-          <p className="muted">{t.obHotkeyHelp}</p>
+          <p className="muted">{t.obHotkeyHelp.replace("{hotkey}", keyLabel("Ctrl+Shift+Space"))}</p>
           <div className="row">
             <span className="hotkey-label">{t.hotkey}</span>
             <HotkeyField value={hotkey} onChange={setHotkey} t={t} />
-            <button type="button" onClick={() => setHotkey("Ctrl+Shift+Space")}>
+            <button type="button" title={resetTitle("Ctrl+Shift+Space")} onClick={() => setHotkey("Ctrl+Shift+Space")}>
               {t.restoreDefault}
             </button>
           </div>
