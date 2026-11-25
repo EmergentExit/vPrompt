@@ -30,7 +30,7 @@ fn ns_window<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<&NSWindow
 pub fn show_overlay<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
-    // `hide_app` may have hidden us; a hidden app's windows stay invisible.
+    // `hide_app_if_idle` may have hidden us; a hidden app's windows stay invisible.
     if app.isHidden() {
         app.unhideWithoutActivation();
     }
@@ -55,14 +55,16 @@ fn activate(app: &NSApplication) {
     }
 }
 
-/// Unhides the app without activating it (main thread); before showing any
-/// window after `hide_app`.
-pub fn unhide_app() {
+/// Unhides the app after `hide_app_if_idle` and activates it (main thread),
+/// before showing Settings. Settings is always opened by the user (menu bar,
+/// second launch), so taking activation is expected.
+pub fn unhide_and_activate_app() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
     if app.isHidden() {
         app.unhideWithoutActivation();
     }
+    activate(&app);
 }
 
 /// After the overlay was hidden (main thread): when no vPrompt window is
@@ -82,12 +84,22 @@ pub fn hide_app_if_idle<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// (overlay visible, overlay is the key window, app active), for the live probe.
+/// State of a window and the app, for the live probe (main thread).
 #[cfg(debug_assertions)]
-pub fn overlay_state<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<(bool, bool, bool)> {
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProbeState {
+    pub visible: bool,
+    pub key: bool,
+    pub app_active: bool,
+    pub app_hidden: bool,
+}
+
+#[cfg(debug_assertions)]
+pub fn probe_state<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<ProbeState> {
     let mtm = MainThreadMarker::new()?;
     let ns = ns_window(w)?;
-    Some((ns.isVisible(), ns.isKeyWindow(), NSApplication::sharedApplication(mtm).isActive()))
+    let app = NSApplication::sharedApplication(mtm);
+    Some(ProbeState { visible: ns.isVisible(), key: ns.isKeyWindow(), app_active: app.isActive(), app_hidden: app.isHidden() })
 }
 
 #[cfg(test)]

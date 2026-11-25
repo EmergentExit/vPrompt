@@ -14,7 +14,9 @@
 //! check that NSWorkspace is not stale in the running app. Posts no events.
 //! `--probe-overlay`: sends the dictation hotkey's Press message to the hotkey
 //! worker (no key event), logs whether the overlay is visible / key and vPrompt
-//! active, then cancels through the controller and logs who is in front.
+//! active, then cancels through the controller and logs who is in front and
+//! whether vPrompt is hidden; repeats the press/cancel once (recovery from the
+//! hidden state), then opens Settings and logs its state.
 
 use std::time::Duration;
 
@@ -82,14 +84,14 @@ pub fn front(secs: u32) {
     }
 }
 
-/// (overlay visible, overlay is key window, app active), read on the main thread.
-pub fn overlay_state<R: tauri::Runtime>(h: &tauri::AppHandle<R>) -> Option<(bool, bool, bool)> {
+/// State of the window `label` and of the app, read on the main thread.
+pub fn window_state<R: tauri::Runtime>(h: &tauri::AppHandle<R>, label: &str) -> Option<super::window::ProbeState> {
     use tauri::Manager;
-    let w = h.get_webview_window(crate::overlay::OVERLAY_LABEL)?;
+    let w = h.get_webview_window(label)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let win = w.clone();
     w.run_on_main_thread(move || {
-        let _ = tx.send(super::window::overlay_state(&win));
+        let _ = tx.send(super::window::probe_state(&win));
     })
     .ok()?;
     rx.recv_timeout(Duration::from_secs(3)).ok().flatten()

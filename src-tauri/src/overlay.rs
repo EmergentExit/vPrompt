@@ -410,10 +410,10 @@ pub fn should_hide_app(visible_labels: &[&str]) -> bool {
 pub fn show_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
-        // macOS: the app may be hidden after the overlay closed; unhide first
-        // (same queue as the window calls below, so it runs before them).
+        // macOS: the app may be hidden after the overlay closed; unhide and
+        // activate first (same queue as the window calls below, so it runs before them).
         #[cfg(target_os = "macos")]
-        let _ = app.run_on_main_thread(crate::platform::macos::window::unhide_app);
+        let _ = app.run_on_main_thread(crate::platform::macos::window::unhide_and_activate_app);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();

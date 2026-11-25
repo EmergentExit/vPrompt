@@ -1418,23 +1418,37 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
             }
         }
         if overlay_probe {
+            use std::time::Duration;
             let st = h.state::<AppState>();
-            // The global-shortcut handler's own message: same path as a real press.
-            let _ = st.hotkey_tx.send(HotkeyMsg::Press);
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let (shown, key, active) = probe::overlay_state(&h).unwrap_or_default();
+            let pid = |p: Option<u32>| p.map_or("none".to_string(), |p| p.to_string());
+            for round in 1..=2 {
+                // The global-shortcut handler's own message: same path as a real press.
+                let _ = st.hotkey_tx.send(HotkeyMsg::Press);
+                std::thread::sleep(Duration::from_secs(1));
+                let s = probe::window_state(&h, overlay::OVERLAY_LABEL).unwrap_or_default();
+                let (front, _) = probe::front_textedit();
+                crate::logging::info(&format!(
+                    "probe-overlay[{round}]: shown={} key={} app_active={} front_pid={}",
+                    s.visible, s.key, s.app_active, pid(front)
+                ));
+                // Esc calls the `cancel` command, which runs `cancel` on a worker thread.
+                st.controller.cancel();
+                std::thread::sleep(Duration::from_secs(1));
+                let (front, textedit) = probe::front_textedit();
+                let hidden = probe::window_state(&h, overlay::OVERLAY_LABEL).unwrap_or_default().app_hidden;
+                crate::logging::info(&format!(
+                    "probe-overlay[{round}]: restored front_pid={} textedit={textedit} app_hidden={hidden}",
+                    pid(front)
+                ));
+            }
+            // Settings after the overlay closed (menu bar / second launch path).
+            overlay::show_settings(&h);
+            std::thread::sleep(Duration::from_secs(1));
+            let s = probe::window_state(&h, overlay::SETTINGS_LABEL).unwrap_or_default();
             let (front, _) = probe::front_textedit();
             crate::logging::info(&format!(
-                "probe-overlay: shown={shown} key={key} app_active={active} front_pid={}",
-                front.map_or("none".into(), |p| p.to_string())
-            ));
-            // Esc calls the `cancel` command, which runs `cancel` on a worker thread.
-            st.controller.cancel();
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let (front, textedit) = probe::front_textedit();
-            crate::logging::info(&format!(
-                "probe-overlay: restored front_pid={} textedit={textedit}",
-                front.map_or("none".into(), |p| p.to_string())
+                "probe-overlay: settings visible={} key={} app_active={} app_hidden={} front_pid={}",
+                s.visible, s.key, s.app_active, s.app_hidden, pid(front)
             ));
         }
         quit_with_reason(&h, "quit: probe");
