@@ -146,18 +146,78 @@ fn run_smi(program: &std::path::Path, timeout: Duration) -> Option<String> {
     }
 }
 
+/// What the default Metal device reports (macOS reads it in `platform::macos::metal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetalInfo {
+    pub unified_memory: bool,
+    /// `recommendedMaxWorkingSetSize`, bytes.
+    pub recommended_max_working_set: u64,
+}
+
+/// "VRAM" in MiB from Metal: the recommended working set on unified-memory
+/// Macs (Apple Silicon); 0 without Metal or on a discrete GPU (CPU tier).
+pub fn vram_from_metal(info: Option<MetalInfo>) -> u64 {
+    match info {
+        Some(m) if m.unified_memory => m.recommended_max_working_set / (1024 * 1024),
+        _ => 0,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn current_tier() -> Tier {
     detect_tier(query_nvidia_smi().as_deref())
 }
 
 /// Detected VRAM in MiB (0 when nvidia-smi is unavailable).
+#[cfg(not(target_os = "macos"))]
 pub fn vram_mib_now() -> u64 {
     vram_from_csv(query_nvidia_smi().as_deref())
+}
+
+#[cfg(target_os = "macos")]
+pub fn current_tier() -> Tier {
+    best_tier(vram_mib_now())
+}
+
+/// Detected "VRAM" in MiB from Metal (0 without Metal).
+#[cfg(target_os = "macos")]
+pub fn vram_mib_now() -> u64 {
+    vram_from_metal(crate::platform::macos::metal::metal_info())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    fn unified(bytes: u64) -> Option<MetalInfo> {
+        Some(MetalInfo { unified_memory: true, recommended_max_working_set: bytes })
+    }
+
+    #[test]
+    fn metal_unified_16g_is_gpu() {
+        // 16 GiB Mac: working set ~10.7 GiB.
+        let mib = vram_from_metal(unified(GIB * 107 / 10));
+        assert_eq!(best_tier(mib), Tier::Gpu);
+    }
+
+    #[test]
+    fn metal_unified_8g_is_gpu_small() {
+        let mib = vram_from_metal(unified(GIB * 53 / 10));
+        assert_eq!(best_tier(mib), Tier::GpuSmall);
+    }
+
+    #[test]
+    fn metal_discrete_is_cpu() {
+        let info = MetalInfo { unified_memory: false, recommended_max_working_set: 16 * GIB };
+        assert_eq!(vram_from_metal(Some(info)), 0);
+        assert_eq!(best_tier(vram_from_metal(Some(info))), Tier::Cpu);
+    }
+
+    #[test]
+    fn no_metal_is_cpu() {
+        assert_eq!(best_tier(vram_from_metal(None)), Tier::Cpu);
+    }
+
     #[test]
     fn tier_from_csv() {
         // "About 8 GB or more": 8 GB cards report a little under 8192 MiB.

@@ -93,6 +93,8 @@ export interface LocalStatus {
   missing: number | null;
   /** llama-server path looked for, when missing (not downloadable: set server_dir). */
   server_missing: string | null;
+  server_path: string | null;
+  server_install_hint: boolean;
   license_accepted: boolean;
   running: boolean;
   starting: boolean;

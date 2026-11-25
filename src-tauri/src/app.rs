@@ -903,6 +903,10 @@ pub struct LocalStatus {
     /// llama-server(.exe) path looked for, when it is not there (not downloadable:
     /// the user sets `server_dir`).
     pub server_missing: Option<String>,
+    /// The llama-server in use, when it exists.
+    pub server_path: Option<String>,
+    /// macOS, no folder set and llama-server not found: show the Homebrew hint.
+    pub server_install_hint: bool,
     pub license_accepted: bool,
     pub running: bool,
     pub starting: bool,
@@ -919,6 +923,8 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
         let (models_dir, source) = resolved_models(&s);
         let resolved = resolve_model_set(tier, &s.model_urls, &models_dir);
         let missing = resolved.as_ref().err();
+        let server_exe = crate::backend::server_exe_path(&s.model_urls);
+        let server_found = server_exe.is_file();
         LocalStatus {
             tier: match tier {
                 Tier::Gpu => "gpu",
@@ -931,6 +937,10 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
             ready: resolved.is_ok(),
             missing: missing.map(|m| m.models.len()).filter(|n| *n > 0),
             server_missing: missing.and_then(|m| m.server.as_ref()).map(|p| p.display().to_string()),
+            server_path: server_found.then(|| server_exe.display().to_string()),
+            server_install_hint: cfg!(target_os = "macos")
+                && !server_found
+                && crate::local::models::configured_server_dir(&s.model_urls).is_none(),
             license_accepted: crate::local::models::license_accepted(&s.license, R2T2_LICENSE_TEXT),
             running: local.running(),
             starting: local.starting(),
@@ -1240,12 +1250,19 @@ pub fn setup<R: Runtime>(
         let vram = app.state::<AppState>().vram_mib.clone();
         let local2 = app.state::<AppState>().local.clone();
         let pref = app.state::<AppState>().snapshot().local_tier_pref;
+        #[cfg(target_os = "macos")]
+        let urls = app.state::<AppState>().snapshot().model_urls;
         std::thread::spawn(move || {
             // llama-servers a crashed run left behind (pid file, path-checked).
             #[cfg(target_os = "macos")]
             crate::local::server::reap_stale_servers();
             let mib = vram_mib_now();
             let _ = vram.set(mib);
+            #[cfg(target_os = "macos")]
+            {
+                let exe = crate::backend::server_exe_path(&urls);
+                crate::logging::info(&format!("local setup: llama-server found={} path={}", exe.is_file(), exe.display()));
+            }
             let (tier, fell_back) = choose_tier(pref, mib);
             crate::logging::info(&format!(
                 "local setup: detected vram={mib} MiB pref={pref:?} tier={tier:?} fell_back={fell_back}"

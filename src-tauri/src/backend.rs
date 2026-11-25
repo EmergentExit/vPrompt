@@ -15,7 +15,7 @@ use vprompt_core::prompt::lang::{Lang, resolve_output_lang};
 
 use crate::flow::{Backend, Clients, Ui};
 use crate::local::download::download;
-use crate::local::hardware::{Tier, detect_tier, query_nvidia_smi};
+use crate::local::hardware::{Tier, current_tier};
 use crate::local::models::{LicenseAcceptance, ModelSet, ModelUrls, license_accepted, models_for};
 use crate::local::server::{LlamaServer, asr_args, llm_args, pick_free_port};
 use crate::overlay::{self, DownloadProgress, UiEvent};
@@ -142,10 +142,27 @@ impl MissingFiles {
     }
 }
 
+/// Path of llama-server. Windows: `server_dir` as set. macOS: the folder set in
+/// Settings if any, else Homebrew / `~/.local/bin` / PATH; when nothing is found
+/// the Homebrew path (what the hint is about).
+pub fn server_exe_path(urls: &ModelUrls) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::local::models::{configured_server_dir, find_llama_server, server_candidates};
+        find_llama_server(configured_server_dir(urls), &server_candidates(), std::env::var_os("PATH"))
+            .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/llama-server"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Path::new(&urls.server_dir).join(if cfg!(windows) { "llama-server.exe" } else { "llama-server" })
+    }
+}
+
 /// Files to run with: the downloaded copy under `models_dir`, else the source
 /// itself when it is a local file (dev setup). Err lists what is missing.
 pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<ModelSet, MissingFiles> {
-    let dl = models_for(tier, Some(models_dir), Some(Path::new(&urls.server_dir)));
+    let server_dir = server_exe_path(urls).parent().map(Path::to_path_buf).unwrap_or_default();
+    let dl = models_for(tier, Some(models_dir), Some(&server_dir));
     let mut missing = Vec::new();
     let mut pick = |key: &str, downloaded: PathBuf, url: &str| -> PathBuf {
         if downloaded.is_file() {
@@ -435,7 +452,7 @@ impl LocalRuntime {
         if let Some(t) = *lock(&self.preferred_tier) {
             return t;
         }
-        *self.tier.get_or_init(|| detect_tier(query_nvidia_smi().as_deref()))
+        *self.tier.get_or_init(current_tier)
     }
 
     /// Uses a setup chosen in Settings/machine detection; running servers are
@@ -525,7 +542,7 @@ impl LocalRuntime {
             .spawn(move || {
                 let tier = preferred
                     .or(cached)
-                    .unwrap_or_else(|| detect_tier(query_nvidia_smi().as_deref()));
+                    .unwrap_or_else(current_tier);
                 let t = Instant::now();
                 let started = starter(tier, &urls, &models_dir, lang);
                 let mut g = lock(&inner);

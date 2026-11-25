@@ -125,10 +125,16 @@ export default function LocalPanel({
         <div className="kv">
           <span />
           <span className="bad">
-            {t.serverMissing}
+            {st.server_install_hint ? t.serverBrewHint : t.serverMissing}
             <br />
             <span className="muted small">{st.server_missing}</span>
           </span>
+        </div>
+      )}
+      {st.server_path && (
+        <div className="kv">
+          <span>{t.serverPathLabel}</span>
+          <span className="muted small">{st.server_path}</span>
         </div>
       )}
       {offerDownload && needDownload && (

@@ -17,6 +17,64 @@ impl ModelSet {
     }
 }
 
+const SERVER_EXE: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+/// True for a regular file that can be executed (an exec bit on Unix).
+fn is_executable_file(p: &Path) -> bool {
+    let Ok(m) = std::fs::metadata(p) else { return false };
+    if !m.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Where llama-server is: the configured folder wins (returned as is, even when
+/// the file is missing, so the user sees what was looked for); else the first
+/// executable among `candidates`, else the first `llama-server` in `path_env`.
+pub fn find_llama_server(
+    configured: Option<&str>,
+    candidates: &[PathBuf],
+    path_env: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = configured.filter(|d| !d.trim().is_empty()) {
+        return Some(Path::new(dir).join(SERVER_EXE));
+    }
+    if let Some(c) = candidates.iter().find(|c| is_executable_file(c)) {
+        return Some(c.clone());
+    }
+    std::env::split_paths(&path_env?)
+        .map(|d| d.join(SERVER_EXE))
+        .find(|p| is_executable_file(p))
+}
+
+/// Well-known llama-server locations on macOS (Homebrew on Apple Silicon and
+/// Intel, a user-local bin); empty elsewhere.
+pub fn server_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut v = vec![PathBuf::from("/opt/homebrew/bin/llama-server"), PathBuf::from("/usr/local/bin/llama-server")];
+        if let Some(home) = std::env::var_os("HOME") {
+            v.push(PathBuf::from(home).join(".local/bin/llama-server"));
+        }
+        v
+    }
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+/// The user-set server folder: non-empty and not the built-in dev default.
+pub fn configured_server_dir(urls: &ModelUrls) -> Option<&str> {
+    Some(urls.server_dir.as_str()).filter(|d| !d.trim().is_empty() && *d != DEV_SERVER_DIR)
+}
+
 /// Sources (URL, `file://` URL or plain path) for each model file. The cleanup
 /// LLM is tier-specific: Gemma 4 E4B on the GPU tier, Gemma 4 E2B on the small-GPU
 /// tier, Qwen3.5-2B on the CPU tier.
@@ -156,5 +214,70 @@ mod tests {
         record_acceptance(&mut acc, "text v1", 123);
         assert!(license_accepted(&acc, "text v1"));
         assert!(!license_accepted(&acc, "text v2"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod find_server_tests {
+    use super::*;
+
+    fn exe(dir: &Path, name: &str, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p
+    }
+
+    #[test]
+    fn configured_server_dir_wins() {
+        let d = tempfile::tempdir().unwrap();
+        let cand = exe(d.path(), "llama-server", 0o755);
+        let got = find_llama_server(Some("/my/dir"), &[cand], None);
+        assert_eq!(got, Some(PathBuf::from("/my/dir").join(SERVER_EXE)));
+        // An empty setting is not a configuration.
+        let cand = d.path().join("llama-server");
+        assert_eq!(find_llama_server(Some(" "), std::slice::from_ref(&cand), None), Some(cand));
+    }
+
+    #[test]
+    fn homebrew_candidate_found() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = d.path().join("nope");
+        let plain = exe(d.path(), "no-exec-bit", 0o644);
+        let good = exe(d.path(), "llama-server", 0o755);
+        let got = find_llama_server(None, &[missing, plain, good.clone()], None);
+        assert_eq!(got, Some(good));
+    }
+
+    #[test]
+    fn path_lookup_used_last() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let on_path = exe(&bin, "llama-server", 0o755);
+        let path_env = std::env::join_paths([d.path().join("empty"), bin]).unwrap();
+        assert_eq!(find_llama_server(None, &[], Some(path_env.clone())), Some(on_path));
+        // A candidate beats PATH.
+        let cand = exe(d.path(), "llama-server", 0o755);
+        assert_eq!(find_llama_server(None, std::slice::from_ref(&cand), Some(path_env)), Some(cand));
+    }
+
+    #[test]
+    fn nothing_found_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        let path_env = std::env::join_paths([d.path()]).unwrap();
+        assert_eq!(find_llama_server(None, &[d.path().join("x")], Some(path_env)), None);
+        assert_eq!(find_llama_server(None, &[], None), None);
+    }
+
+    #[test]
+    fn default_dev_dir_is_not_configured() {
+        let mut u = ModelUrls::default();
+        assert_eq!(configured_server_dir(&u), None);
+        u.server_dir = "/opt/x".into();
+        assert_eq!(configured_server_dir(&u), Some("/opt/x"));
+        u.server_dir = String::new();
+        assert_eq!(configured_server_dir(&u), None);
     }
 }

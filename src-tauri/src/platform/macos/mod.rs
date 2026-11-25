@@ -11,6 +11,7 @@ pub mod credentials;
 pub mod dialog;
 pub mod focus;
 pub mod keys;
+pub mod metal;
 pub mod permissions;
 #[cfg(debug_assertions)]
 pub mod probe;
