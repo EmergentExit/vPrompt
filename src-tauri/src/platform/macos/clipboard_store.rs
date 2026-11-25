@@ -12,20 +12,52 @@ use crate::platform::{ClipFormat, ClipboardSnapshot, ClipboardStore, MAX_SNAPSHO
 
 pub struct MacClipboardStore;
 
+/// Builds a snapshot with a running byte total: an entry that would pass `max`
+/// is refused before its bytes are copied.
+pub(crate) struct SnapshotBuilder {
+    max: usize,
+    total: usize,
+    formats: Vec<(ClipFormat, Vec<u8>)>,
+    nil_types: usize,
+}
+
+impl SnapshotBuilder {
+    pub(crate) fn new(max: usize) -> Self {
+        Self { max, total: 0, formats: Vec::new(), nil_types: 0 }
+    }
+
+    /// Adds `len` bytes of `uti` in item `item`; `copy` runs only within the cap.
+    pub(crate) fn push(&mut self, item: u32, uti: String, len: usize, copy: impl FnOnce() -> Vec<u8>) -> Result<()> {
+        let total = self.total.saturating_add(len);
+        if total > self.max {
+            return Err(PlatformError("clipboard too large".into()));
+        }
+        self.total = total;
+        self.formats.push((ClipFormat { item, uti }, copy()));
+        Ok(())
+    }
+
+    /// A type whose data is nil (promised, unavailable): skipped, only counted.
+    pub(crate) fn skip_nil(&mut self) {
+        self.nil_types += 1;
+    }
+
+    /// The snapshot and how many nil-data types were skipped.
+    pub(crate) fn finish(self) -> (ClipboardSnapshot, usize) {
+        (ClipboardSnapshot { formats: self.formats }, self.nil_types)
+    }
+}
+
 /// Items (each a list of type/data pairs) into a snapshot; Err above `max` bytes.
+#[cfg(test)]
 pub(crate) fn snapshot_from(items: Vec<Vec<(String, Vec<u8>)>>, max: usize) -> Result<ClipboardSnapshot> {
-    let mut total = 0usize;
-    let mut formats = Vec::new();
+    let mut b = SnapshotBuilder::new(max);
     for (i, item) in items.into_iter().enumerate() {
         for (uti, bytes) in item {
-            total = total.saturating_add(bytes.len());
-            if total > max {
-                return Err(PlatformError("clipboard too large".into()));
-            }
-            formats.push((ClipFormat { item: i as u32, uti }, bytes));
+            b.push(i as u32, uti, bytes.len(), || bytes)?;
         }
     }
-    Ok(ClipboardSnapshot { formats })
+    Ok(b.finish().0)
 }
 
 /// The snapshot back as items, in the original order.
@@ -51,25 +83,27 @@ impl ClipboardStore for MacClipboardStore {
 
     fn snapshot(&self) -> Result<ClipboardSnapshot> {
         let pb = NSPasteboard::generalPasteboard();
-        let mut items = Vec::new();
+        let mut b = SnapshotBuilder::new(MAX_SNAPSHOT_BYTES);
         if let Some(list) = pb.pasteboardItems() {
-            for item in list.iter() {
-                let mut types = Vec::new();
+            for (i, item) in list.iter().enumerate() {
                 for t in item.types().iter() {
-                    // Types whose data is nil (promised, unavailable) are skipped.
-                    if let Some(d) = item.dataForType(&t) {
-                        types.push((t.to_string(), d.to_vec()));
+                    match item.dataForType(&t) {
+                        Some(d) => b.push(i as u32, t.to_string(), d.len(), || d.to_vec())?,
+                        None => b.skip_nil(),
                     }
                 }
-                items.push(types);
             }
         }
-        snapshot_from(items, MAX_SNAPSHOT_BYTES)
+        let (snap, nil) = b.finish();
+        if nil > 0 {
+            // Count only: never type names or content.
+            crate::logging::info(&format!("clipboard snapshot: {nil} type(s) without data skipped"));
+        }
+        Ok(snap)
     }
 
     fn restore(&self, s: &ClipboardSnapshot) -> Result<()> {
-        let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
+        // Build every item first: a failure leaves the current clipboard as it is.
         let mut objects = Vec::new();
         for item in items_of(s) {
             let it = NSPasteboardItem::new();
@@ -80,6 +114,8 @@ impl ClipboardStore for MacClipboardStore {
             }
             objects.push(ProtocolObject::from_retained(it));
         }
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
         if objects.is_empty() {
             return Ok(());
         }
@@ -120,6 +156,29 @@ mod tests {
         let items = vec![vec![("public.png".to_string(), vec![7u8; 11])]];
         assert!(snapshot_from(items.clone(), 10).is_err());
         assert!(snapshot_from(items, 11).is_ok());
+    }
+
+    #[test]
+    fn over_cap_entry_is_refused_before_it_is_copied() {
+        let mut b = SnapshotBuilder::new(10);
+        b.push(0, "public.utf8-plain-text".into(), 6, || vec![1; 6]).unwrap();
+        let r = b.push(0, "public.png".into(), 5, || panic!("copied past the cap"));
+        assert!(r.is_err());
+        // A huge length never overflows the running total.
+        let mut b = SnapshotBuilder::new(10);
+        b.push(0, "a".into(), 4, || vec![0; 4]).unwrap();
+        assert!(b.push(0, "b".into(), usize::MAX, || panic!("copied")).is_err());
+    }
+
+    #[test]
+    fn nil_types_are_counted_not_stored() {
+        let mut b = SnapshotBuilder::new(100);
+        b.skip_nil();
+        b.push(0, "public.html".into(), 2, || b"<b".to_vec()).unwrap();
+        b.skip_nil();
+        let (snap, nil) = b.finish();
+        assert_eq!(nil, 2);
+        assert_eq!(snap.formats.len(), 1);
     }
 
     #[test]
