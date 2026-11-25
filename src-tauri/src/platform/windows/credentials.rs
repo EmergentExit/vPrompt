@@ -1,6 +1,6 @@
 //! API key storage in Windows Credential Manager. The key is never logged.
 
-use crate::platform::{Credentials, Result, err};
+use crate::platform::{CREDENTIAL_ACCOUNT, Credentials, Result, err};
 
 pub struct WinCredentials {
     service: String,
@@ -17,7 +17,7 @@ impl WinCredentials {
         Self { service: service.to_string() }
     }
     fn entry(&self) -> Result<keyring::Entry> {
-        keyring::Entry::new(&self.service, "openai").map_err(|e| err("credential entry", e))
+        keyring::Entry::new(&self.service, CREDENTIAL_ACCOUNT).map_err(|e| err("credential entry", e))
     }
 }
 

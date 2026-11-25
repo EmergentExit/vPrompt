@@ -17,6 +17,7 @@ pub mod probe;
 #[cfg(test)]
 mod smoke;
 pub mod terminal_ax;
+pub mod ui_lang;
 
 use super::{Platform, WindowHandle};
 
@@ -37,7 +38,7 @@ pub fn default_platform() -> Platform {
         clipboard: Box::new(clipboard::MacClipboard),
         focus: Box::new(focus::MacFocus),
         focus_for_selection: Box::new(focus::MacFocus),
-        credentials: Box::new(credentials::MacCredentials),
+        credentials: Box::new(credentials::MacCredentials::default()),
         terminal: Box::new(terminal_ax::MacTerminalReader),
         chat: Box::new(chat_ax::MacChatReader),
         clipboard_store: Box::new(clipboard_store::MacClipboardStore),
@@ -68,9 +69,8 @@ mod tests {
         assert_eq!(p.terminal.foreground_terminal_text(20), None);
         assert_eq!(p.terminal.terminal_text_of(WindowHandle(42), 20), None);
         assert!(p.chat.read_chat(WindowHandle(42)).is_none());
-        assert_eq!(p.credentials.get(), Ok(None));
-        assert!(p.credentials.set("dummy").is_err());
-        assert!(p.credentials.delete().is_err());
+        // Credentials are real since Task 10 (see credentials.rs live test); never
+        // touched here so the user's real Keychain item stays untouched.
         assert_eq!(autostart::entry("vPrompt"), (None, false));
     }
 }

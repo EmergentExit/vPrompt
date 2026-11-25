@@ -33,6 +33,9 @@ impl std::error::Error for PlatformError {}
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
 
+/// Credential account name shared by the Windows and macOS key stores.
+pub(crate) const CREDENTIAL_ACCOUNT: &str = "openai";
+
 pub(crate) fn err<E: std::fmt::Display>(ctx: &str, e: E) -> PlatformError {
     PlatformError(format!("{ctx}: {e}"))
 }
@@ -173,7 +176,11 @@ pub fn ui_langid() -> Option<u16> {
     {
         windows::ui_lang::ui_langid()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::ui_lang::ui_langid()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
