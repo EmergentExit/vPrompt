@@ -18,7 +18,7 @@ for a in "$@"; do
   esac
 done
 
-npm run tauri build -- "${DEBUG[@]}" "${ARGS[@]}"
+npm run tauri build -- ${DEBUG[@]+"${DEBUG[@]}"} "${ARGS[@]}"
 
 TD="${CARGO_TARGET_DIR:-target}"
 APP="$TD/${TARGET:+$TARGET/}$SUB/bundle/macos/vPrompt.app"
