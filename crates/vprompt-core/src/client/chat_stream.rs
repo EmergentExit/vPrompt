@@ -14,6 +14,15 @@ use crate::prompt::struct_prompt::ChatMessage;
 
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Before the first body chunk: a local server on a slow CPU sends nothing while it
+/// reads the prompt (~12 s for the cleanup prompt on a CPU-only Mac VM). The
+/// pipeline's overall LLM deadline still bounds the wait.
+const FIRST_CHUNK_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long to wait for the next body chunk: longer until the first one arrives.
+fn chunk_timeout(seen_data: bool) -> Duration {
+    if seen_data { IDLE_TIMEOUT } else { FIRST_CHUNK_TIMEOUT }
+}
 
 #[async_trait]
 pub trait ChatStream: Send + Sync {
@@ -129,6 +138,8 @@ struct State {
     parser: SseParser,
     pending: VecDeque<String>,
     done: bool,
+    /// True once any body chunk arrived (see `chunk_timeout`).
+    seen_data: bool,
     key: String,
 }
 
@@ -150,6 +161,7 @@ async fn post_stream(base_url: &str, key: &str, body: &Value) -> Result<BoxStrea
         parser: SseParser::new(),
         pending: VecDeque::new(),
         done: false,
+        seen_data: false,
         key: key.to_string(),
     };
     let s = stream::unfold(st, |mut st| async move {
@@ -173,7 +185,7 @@ async fn post_stream(base_url: &str, key: &str, body: &Value) -> Result<BoxStrea
                     }
                 }
             }
-            match tokio::time::timeout(IDLE_TIMEOUT, st.bytes.next()).await {
+            match tokio::time::timeout(chunk_timeout(st.seen_data), st.bytes.next()).await {
                 Err(_) => {
                     st.done = true;
                     return Some((Err(ClientError("stream idle timeout".into())), st));
@@ -184,9 +196,26 @@ async fn post_stream(base_url: &str, key: &str, body: &Value) -> Result<BoxStrea
                     let err = net_err(e, &st.key);
                     return Some((Err(err), st));
                 }
-                Ok(Some(Ok(chunk))) => st.pending.extend(st.parser.push(&chunk)),
+                Ok(Some(Ok(chunk))) => {
+                    st.seen_data = true;
+                    st.pending.extend(st.parser.push(&chunk));
+                }
             }
         }
     });
     Ok(s.boxed())
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn waits_longer_for_the_first_chunk_than_between_chunks() {
+        // A CPU-only machine reads a ~1400-token prompt for ~12 s before the first
+        // byte of the SSE body; that must not count as a stalled stream.
+        assert!(chunk_timeout(false) >= Duration::from_secs(30));
+        assert_eq!(chunk_timeout(true), IDLE_TIMEOUT);
+        assert!(chunk_timeout(false) > chunk_timeout(true));
+    }
 }
