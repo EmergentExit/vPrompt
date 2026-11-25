@@ -194,6 +194,14 @@ pub(crate) fn bundle_id(pid: u32) -> Option<String> {
     Some(running_app(pid)?.bundleIdentifier()?.to_string())
 }
 
+/// The pid of the first running app with this bundle identifier.
+#[cfg(debug_assertions)]
+pub(crate) fn pid_of_bundle(bundle: &str) -> Option<u32> {
+    let id = objc2_foundation::NSString::from_str(bundle);
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+    apps.iter().next().and_then(|a| u32::try_from(a.processIdentifier()).ok())
+}
+
 /// The frontmost app's pid.
 pub(crate) fn frontmost_pid() -> Option<u32> {
     RealSys.frontmost_pid()

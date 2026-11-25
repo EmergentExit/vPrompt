@@ -125,3 +125,21 @@ pub fn perform_action(el: &AxElement, action: &str) -> bool {
     let name = CFString::from_str(action);
     unsafe { el.0.perform_action(&name) == AXError::Success }
 }
+
+/// An array-of-strings attribute such as `AXDOMClassList` (empty on any error;
+/// non-string entries are skipped).
+pub fn string_list_attr(el: &AxElement, attr: &str) -> Vec<String> {
+    let Some(v) = attr_value(el, attr) else {
+        return Vec::new();
+    };
+    let Ok(arr) = v.downcast::<CFArray>() else {
+        return Vec::new();
+    };
+    // SAFETY: the array is only read through `downcast` per element below.
+    let arr = unsafe { arr.cast_unchecked::<CFType>() };
+    (0..arr.len())
+        .filter_map(|i| arr.get(i))
+        .filter_map(|item| item.downcast::<CFString>().ok())
+        .map(|s| s.to_string())
+        .collect()
+}
