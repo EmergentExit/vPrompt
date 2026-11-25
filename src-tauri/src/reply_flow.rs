@@ -917,9 +917,14 @@ mod tests {
     async fn nothing_to_answer_shows_the_hint_and_stops() {
         let r = reply_rig(ReplyChat::new(), "notepad.exe");
         press(&r).await;
-        wait_until("notice", 5, || r.c.reply_stage() == Stage::Notice).await;
+        // The notice emit is the last write (stage and log line come first).
+        wait_until("notice", 5, || last_reply(&r, "notice").is_some()).await;
+        assert_eq!(r.c.reply_stage(), Stage::Notice);
         let n = last_reply(&r, "notice").unwrap();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(n["message"], "先选中对方的消息再按 Ctrl+Alt+R");
+        #[cfg(target_os = "macos")]
+        assert_eq!(n["message"], "先选中对方的消息再按 ⌃⌥R");
         assert_eq!(r.backend.calls.load(Ordering::SeqCst), 0, "no model call");
         assert_eq!(r.c.last_reply_line(), "reply_assist: source=none msgs=0 risk=na choices=0 ms=0");
         // Esc closes it and gives focus back.

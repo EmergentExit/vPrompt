@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, BUILTIN_TEMPLATES, errText, useEvent } from "../ipc";
 import type { CustomTemplate, Lang, PasteOutcome, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
 import { pasteKey } from "../platform";
+import { MicDeniedHint, usePermissions } from "../permissions";
 import { tr } from "../i18n";
 import ReplyOverlay, { useReplyState } from "./ReplyOverlay";
 
@@ -63,6 +64,8 @@ export default function Overlay() {
   const [hotkey, setHotkey] = useState("");
   const replyActive = reply.stage !== "idle";
   const t = tr(lang);
+  // macOS: microphone access while picking / listening (no call elsewhere).
+  const perms = usePermissions(2000, !replyActive && (phase === "picking" || phase === "listening"));
 
   const loadSettings = () =>
     api
@@ -580,6 +583,7 @@ export default function Overlay() {
         </div>
       )}
 
+      {(picking || listening) && <MicDeniedHint t={t} st={perms} className="ov-error" noFocus />}
       {error && <div className="ov-error">{error}</div>}
       <div className="ov-foot">{hints}</div>
     </div>

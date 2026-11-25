@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, errText } from "../ipc";
 import type { Lang, ReplyChoice, ReplyEvent, ReplyQuote, RiskLevel } from "../ipc";
 import { tr } from "../i18n";
+import { keyLabel } from "../platform";
 
 /** Reply assistant screen state (galgame overlay). */
 export interface ReplyUi {
@@ -206,7 +207,7 @@ export default function ReplyOverlay({
     s.stage === "choices"
       ? t.replyHintsChoices
       : s.stage === "editing"
-        ? t.replyHintsEdit(hotkey)
+        ? t.replyHintsEdit(keyLabel(hotkey))
         : busy
           ? t.replyHintsRewriting
           : t.replyHintsNotice;

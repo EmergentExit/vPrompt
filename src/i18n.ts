@@ -1,4 +1,5 @@
 import type { Lang } from "./ipc";
+import { isMac } from "./platform";
 
 const zh = {
   // overlay
@@ -490,4 +491,45 @@ const en: typeof zh = {
 
 export type Strings = typeof zh;
 export const strings: Record<Lang, Strings> = { zh, en };
-export const tr = (lang: Lang): Strings => strings[lang] ?? zh;
+
+/** macOS wording for the strings that name Windows places, keys or the tray. */
+const zhMac: Partial<Strings> = {
+  tplWhere_agent:
+    "终端（Terminal、iTerm2、Ghostty、kitty、WezTerm、Alacritty、Warp）、VS Code、Xcode、Cursor、Windsurf、Zed、Sublime Text、JetBrains IDE、编程 Agent 桌面应用",
+  autostart: "登录时启动",
+  autostartHelp: "登录 Mac 后在菜单栏启动 vPrompt。",
+  autostartFailed: "无法设置登录时启动：",
+  closeHide: "隐藏到菜单栏",
+  closeActionHelp:
+    "关闭窗口只会隐藏到菜单栏；第一次会询问。要退出请用菜单栏图标的菜单，或在询问里点“退出”。",
+  hotkeyInvalid: "热键无效：请用 ⌃/⌥/⇧/⌘ 加一个键，或单独使用 F 键。",
+  obKeyHelp: "输入 OpenAI API Key，会安全保存在钥匙串中。",
+  obDirsHelp: "模型默认放在 ~/Library/Application Support/vPrompt，下载前可以改。",
+  obAutostart: "vPrompt 会在登录时启动并常驻菜单栏。",
+  replyHotkeyInvalid: "回复助手热键无效：请用 ⌃/⌥/⇧/⌘ 加一个键，或单独使用 F 键。",
+};
+const enMac: Partial<Strings> = {
+  tplWhere_agent:
+    "Terminals (Terminal, iTerm2, Ghostty, kitty, WezTerm, Alacritty, Warp), VS Code, Xcode, Cursor, Windsurf, Zed, Sublime Text, JetBrains IDEs, coding-agent desktop apps",
+  autostart: "Open at login",
+  autostartHelp: "Starts vPrompt in the menu bar when you log in to your Mac.",
+  autostartFailed: "Could not set Open at login: ",
+  closeHide: "Hide to menu bar",
+  closeActionHelp:
+    "Closing a window only hides it to the menu bar; the first time asks. To quit, use the menu bar icon's menu or Quit in that prompt.",
+  hotkeyInvalid: "Invalid hotkey: use ⌃/⌥/⇧/⌘ plus a key, or an F-key on its own.",
+  obKeyHelp: "Enter your OpenAI API key. It is stored in your Keychain.",
+  obDirsHelp: "Models default to ~/Library/Application Support/vPrompt; change it before downloading.",
+  obAutostart: "vPrompt opens at login and lives in the menu bar.",
+  replyHotkeyInvalid: "Invalid reply assistant hotkey: use ⌃/⌥/⇧/⌘ plus a key, or an F-key on its own.",
+};
+
+/** Built once: the same object on every call, like the plain tables. */
+let macStrings: Record<Lang, Strings> | null = null;
+
+/** Strings for `lang`; on macOS with the Mac overrides, elsewhere exactly the tables above. */
+export const tr = (lang: Lang): Strings => {
+  if (!isMac()) return strings[lang] ?? zh;
+  macStrings ??= { zh: { ...zh, ...zhMac }, en: { ...en, ...enMac } };
+  return macStrings[lang] ?? macStrings.zh;
+};

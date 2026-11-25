@@ -8,7 +8,8 @@ import ApiKeyForm from "../settings/ApiKeyForm";
 import FolderField from "../settings/FolderField";
 import HotkeyBanner from "../settings/HotkeyBanner";
 import HotkeyField from "../settings/HotkeyField";
-import { keyLabel, resetTitle } from "../platform";
+import { isMac, keyLabel, resetTitle } from "../platform";
+import { MicDeniedHint, usePermissions } from "../permissions";
 import LocalPanel from "../settings/LocalPanel";
 import TierPicker from "../settings/TierPicker";
 
@@ -30,8 +31,12 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   // macOS only: an extra "Accessibility" step 0 before the hotkey step.
   const [mac, setMac] = useState(false);
   const t = tr(cur.resolved_lang);
+  // macOS: microphone access while the mic test is shown (no call elsewhere).
+  const perms = usePermissions(1000, step === 2);
 
   useEffect(() => {
+    // Other platforms never ask (no new IPC call or log line there).
+    if (!isMac()) return;
     let cancelled = false;
     api
       .permissionsStatus()
@@ -161,6 +166,7 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
             <div className="level-fill" style={{ width: `${Math.round(Math.sqrt(level) * 100)}%` }} />
           </div>
           {heard && <p className="good">{t.obMicHeard}</p>}
+          <MicDeniedHint t={t} st={perms} />
         </section>
       )}
 

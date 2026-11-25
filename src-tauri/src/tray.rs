@@ -12,6 +12,8 @@ pub const TRAY_ID: &str = "vprompt";
 
 /// Tooltip with the active hotkey and mode, visible without opening Settings.
 pub fn tooltip_text(hotkey: &str, mode: Mode, lang: Lang) -> String {
+    #[cfg(target_os = "macos")]
+    let hotkey = &crate::platform::macos::keylabel::key_label(hotkey);
     match (lang, mode) {
         (Lang::Zh, Mode::Local) => format!("vPrompt · 按住 {hotkey} 说话 · 本地模式"),
         (Lang::Zh, Mode::Cloud) => format!("vPrompt · 按住 {hotkey} 说话 · 云端模式"),
@@ -108,6 +110,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn tooltip_shows_hotkey_and_mode() {
         assert_eq!(
             tooltip_text("Ctrl+Shift+Space", Mode::Cloud, Lang::Zh),
@@ -119,5 +122,18 @@ mod tests {
         );
         assert!(tooltip_text("F5", Mode::Local, Lang::Zh).contains("本地模式"));
         assert!(tooltip_text("F5", Mode::Cloud, Lang::En).contains("Cloud mode"));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn tooltip_shows_mac_hotkey_label_and_mode() {
+        assert_eq!(
+            tooltip_text("Ctrl+Shift+Space", Mode::Cloud, Lang::Zh),
+            "vPrompt · 按住 ⌃⇧Space 说话 · 云端模式"
+        );
+        assert_eq!(
+            tooltip_text("Ctrl+Shift+Space", Mode::Local, Lang::En),
+            "vPrompt · Hold ⌃⇧Space to talk · Local mode"
+        );
     }
 }

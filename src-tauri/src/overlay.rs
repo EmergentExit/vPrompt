@@ -255,6 +255,8 @@ pub fn copy_failed(lang: Lang) -> &'static str {
 
 /// Reply assistant: neither a Teams conversation nor a selection was found.
 pub fn reply_no_message(lang: Lang, hotkey: &str) -> String {
+    #[cfg(target_os = "macos")]
+    let hotkey = &crate::platform::macos::keylabel::key_label(hotkey);
     match lang {
         Lang::Zh => format!("先选中对方的消息再按 {hotkey}"),
         Lang::En => format!("Select the message first, then press {hotkey}"),
@@ -311,6 +313,12 @@ pub fn models_missing(lang: Lang) -> &'static str {
 }
 
 pub fn llama_server_missing(lang: Lang) -> &'static str {
+    #[cfg(target_os = "macos")]
+    return match lang {
+        Lang::Zh => "本地模式需要 llama.cpp：在终端运行 brew install llama.cpp",
+        Lang::En => "Local mode needs llama.cpp: run brew install llama.cpp in Terminal",
+    };
+    #[cfg(not(target_os = "macos"))]
     match lang {
         Lang::Zh => "找不到 llama-server：请在设置的“高级”里选择它所在的文件夹",
         Lang::En => "llama-server not found: choose its folder in Settings (Advanced)",

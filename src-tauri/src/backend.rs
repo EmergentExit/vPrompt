@@ -799,11 +799,21 @@ mod tests {
         // Nothing to download, so no license / download offer.
         assert_eq!(e.models_list(), None);
         let en = e.message(Lang::En);
-        assert!(en.starts_with("llama-server not found"), "{en}");
-        assert!(en.contains("Settings") && en.contains("Advanced"), "{en}");
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(en.starts_with("llama-server not found"), "{en}");
+            assert!(en.contains("Settings") && en.contains("Advanced"), "{en}");
+            let zh = e.message(Lang::Zh);
+            assert!(zh.contains("llama-server") && zh.contains("设置"), "{zh}");
+        }
+        // macOS: the Homebrew hint instead.
+        #[cfg(target_os = "macos")]
+        {
+            assert!(en.starts_with("Local mode needs llama.cpp: run brew install llama.cpp"), "{en}");
+            let zh = e.message(Lang::Zh);
+            assert!(zh.contains("brew install llama.cpp") && zh.contains("终端"), "{zh}");
+        }
         assert!(!en.contains("model files"), "{en}");
-        let zh = e.message(Lang::Zh);
-        assert!(zh.contains("llama-server") && zh.contains("设置"), "{zh}");
         // Starting reports the same message.
         let err = start_servers(Tier::Gpu, &u, &models, Lang::En).err().unwrap();
         assert_eq!(err, en);
@@ -813,7 +823,7 @@ mod tests {
         let e = resolve_model_set(Tier::Gpu, &u, &models).unwrap_err();
         assert_eq!(e.models_list().as_deref(), Some("llm_gguf"));
         let en = e.message(Lang::En);
-        assert!(en.contains("(1)") && en.contains("llama-server not found"), "{en}");
+        assert!(en.contains("(1)") && en.contains(overlay::llama_server_missing(Lang::En)), "{en}");
         assert!(!en.contains("llm_gguf") && !en.contains("gguf"), "{en}");
     }
 

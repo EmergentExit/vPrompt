@@ -10,6 +10,7 @@ pub mod clipboard_store;
 pub mod credentials;
 pub mod dialog;
 pub mod focus;
+pub mod keylabel;
 pub mod keys;
 pub mod metal;
 pub mod permissions;
