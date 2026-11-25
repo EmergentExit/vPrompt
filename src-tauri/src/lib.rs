@@ -21,6 +21,25 @@ mod settings;
 mod soak;
 mod tray;
 
+/// `Some(exit code)` when the process was started as a llama-server watchdog
+/// (`--watchdog <app_pid> <child_pid>`, macOS only); `main` must call it
+/// before anything else. Always `None` on other platforms.
+pub fn watchdog_main<I, S>(args: I) -> Option<i32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    #[cfg(target_os = "macos")]
+    {
+        platform::macos::watchdog::watchdog_main(args)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = args;
+        None
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logging::init_default();

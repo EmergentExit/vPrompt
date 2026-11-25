@@ -187,13 +187,17 @@ pub fn ui_langid() -> Option<u16> {
 }
 
 /// Makes a child process die with the app, also when the app crashes or is killed
-/// (Windows: a kill-on-close Job Object).
+/// (Windows: a kill-on-close Job Object; macOS: a kqueue watchdog process).
 pub fn tie_child_to_app(child: &std::process::Child) -> Result<()> {
     #[cfg(windows)]
     {
         windows::job::tie_to_app(child)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::watchdog::tie_to_app(child)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = child;
         Ok(())
@@ -206,7 +210,11 @@ pub fn child_tied_to_app(child: &std::process::Child) -> bool {
     {
         windows::job::app_job().is_some_and(|j| j.contains(child))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::watchdog::is_tied(child)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = child;
         false

@@ -188,6 +188,9 @@ impl LlamaServer {
         }
         // From here on, Drop kills the child on any early return.
         let pid = child.id();
+        // Listed so the next start can reap it if the app and the watchdog both die.
+        #[cfg(target_os = "macos")]
+        record_pid(pid);
         crate::logging::info(&format!(
             "llama-server start exe={} pid={pid} port={port} log={}",
             exe.display(),
@@ -280,7 +283,223 @@ impl Drop for LlamaServer {
         ));
         let _ = self.child.kill();
         let _ = self.child.wait();
+        #[cfg(target_os = "macos")]
+        {
+            // The watchdog exits by itself once the child is gone; reap it.
+            crate::platform::macos::watchdog::untie(self.pid);
+            forget_pid(self.pid);
+        }
         // The log is kept (pruned to the newest KEEP_LOGS at the next start) for crash diagnosis.
+    }
+}
+
+/// Pid file of running llama-servers (macOS): one pid per line in the data
+/// folder. A server left behind by a crash is reaped at the next start.
+#[cfg(target_os = "macos")]
+mod pid_file {
+    use std::path::{Path, PathBuf};
+
+    /// `<data folder>/llama-server.pids`; test builds use a per-process temp folder.
+    pub fn path() -> PathBuf {
+        #[cfg(test)]
+        let dir = std::env::temp_dir().join(format!("vprompt-test-pids-{}", std::process::id()));
+        #[cfg(not(test))]
+        let dir = vprompt_core::paths::local_data_base().unwrap_or_else(std::env::temp_dir).join("vPrompt");
+        dir.join("llama-server.pids")
+    }
+
+    /// Listed pids, in order, without junk (0 and 1 are never valid).
+    pub(crate) fn read(p: &Path) -> Vec<u32> {
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        let mut out = Vec::new();
+        for pid in text.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+            if pid > 1 && !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+        out
+    }
+
+    fn write(p: &Path, pids: &[u32]) {
+        if pids.is_empty() {
+            let _ = std::fs::remove_file(p);
+            return;
+        }
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let text: String = pids.iter().map(|pid| format!("{pid}\n")).collect();
+        if let Err(e) = std::fs::write(p, text) {
+            crate::logging::warn(&format!("llama-server pid file {}: {e}", p.display()));
+        }
+    }
+
+    pub(crate) fn record_at(p: &Path, pid: u32) {
+        let mut pids = read(p);
+        if !pids.contains(&pid) {
+            pids.push(pid);
+        }
+        write(p, &pids);
+    }
+
+    pub(crate) fn forget_at(p: &Path, pid: u32) {
+        let mut pids = read(p);
+        pids.retain(|&x| x != pid);
+        write(p, &pids);
+    }
+
+    /// Kills the listed pids that are llama-server, except `keep` (servers of
+    /// this run, which stay listed); everything else leaves the file. Returns
+    /// how many were killed.
+    pub(crate) fn reap_at(p: &Path, keep: &[u32], is_llama: &dyn Fn(u32) -> bool, kill: &dyn Fn(u32)) -> usize {
+        let pids = read(p);
+        let mut killed = 0;
+        for &pid in pids.iter().filter(|pid| !keep.contains(pid)) {
+            // The path check guards against a reused pid: anything else is left alone.
+            if is_llama(pid) {
+                kill(pid);
+                killed += 1;
+            }
+        }
+        let kept: Vec<u32> = pids.into_iter().filter(|pid| keep.contains(pid)).collect();
+        write(p, &kept);
+        killed
+    }
+}
+
+/// Servers started by this run; the lock also serialises pid file access.
+#[cfg(target_os = "macos")]
+fn own_pids() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    static OWN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lists a started server in the pid file.
+#[cfg(target_os = "macos")]
+pub fn record_pid(pid: u32) {
+    let mut own = own_pids();
+    own.push(pid);
+    pid_file::record_at(&pid_file::path(), pid);
+}
+
+/// Removes a stopped server from the pid file.
+#[cfg(target_os = "macos")]
+pub fn forget_pid(pid: u32) {
+    let mut own = own_pids();
+    own.retain(|&x| x != pid);
+    pid_file::forget_at(&pid_file::path(), pid);
+}
+
+/// Kills llama-servers a previous run left behind (called once at startup).
+/// Servers this run started meanwhile are never touched.
+#[cfg(target_os = "macos")]
+pub fn reap_stale(is_llama: &dyn Fn(u32) -> bool, kill: &dyn Fn(u32)) {
+    let own = own_pids();
+    let n = pid_file::reap_at(&pid_file::path(), &own, is_llama, kill);
+    if n > 0 {
+        crate::logging::info(&format!("llama-server: stopped {n} server(s) left by a previous run"));
+    }
+}
+
+/// `reap_stale` with the real checks: only processes whose executable is
+/// named llama-server are stopped (SIGTERM, then SIGKILL after 2 s).
+#[cfg(target_os = "macos")]
+pub fn reap_stale_servers() {
+    use crate::platform::macos::watchdog;
+    reap_stale(&watchdog::is_llama, &|pid| watchdog::terminate(pid as i32, watchdog::GRACE));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod pid_file_tests {
+    use super::pid_file::*;
+    use std::cell::RefCell;
+
+    fn file_with(pids: &[u32]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("llama-server.pids");
+        for &pid in pids {
+            record_at(&p, pid);
+        }
+        (d, p)
+    }
+
+    #[test]
+    fn record_and_forget_keep_one_pid_per_line() {
+        let (_d, p) = file_with(&[41, 42, 41]);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "41\n42\n");
+        forget_at(&p, 41);
+        assert_eq!(read(&p), vec![42]);
+        forget_at(&p, 42);
+        assert!(read(&p).is_empty());
+    }
+
+    #[test]
+    fn stale_pid_with_other_exe_is_left_alone() {
+        let (_d, p) = file_with(&[4242]);
+        let killed = RefCell::new(vec![]);
+        let n = reap_at(&p, &[], &|_| false, &|pid| killed.borrow_mut().push(pid));
+        assert_eq!(n, 0);
+        assert!(killed.borrow().is_empty(), "kill must not be called");
+        assert!(read(&p).is_empty(), "pid removed from the file");
+    }
+
+    #[test]
+    fn stale_llama_pid_is_killed() {
+        let (_d, p) = file_with(&[4242, 4343]);
+        let killed = RefCell::new(vec![]);
+        let n = reap_at(&p, &[], &|pid| pid == 4242, &|pid| killed.borrow_mut().push(pid));
+        assert_eq!(n, 1);
+        assert_eq!(*killed.borrow(), vec![4242]);
+        assert!(read(&p).is_empty());
+    }
+
+    #[test]
+    fn servers_of_this_run_are_kept() {
+        let (_d, p) = file_with(&[4242, 4343]);
+        let killed = RefCell::new(vec![]);
+        reap_at(&p, &[4343, 7], &|_| true, &|pid| killed.borrow_mut().push(pid));
+        assert_eq!(*killed.borrow(), vec![4242]);
+        assert_eq!(read(&p), vec![4343]);
+    }
+
+    #[test]
+    fn missing_or_garbled_file_is_harmless() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("none").join("llama-server.pids");
+        assert_eq!(reap_at(&p, &[], &|_| true, &|_| panic!("nothing to kill")), 0);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x\n0\n1\n-5\n\n12\n").unwrap();
+        let killed = RefCell::new(vec![]);
+        reap_at(&p, &[], &|_| true, &|pid| killed.borrow_mut().push(pid));
+        assert_eq!(*killed.borrow(), vec![12], "0, 1 and junk are never killed");
+    }
+
+    #[test]
+    fn startup_reap_stops_only_llama_server() {
+        use crate::platform::macos::watchdog::tests::{spawn_fake_llama, Procs};
+        use std::time::Duration;
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Procs::default();
+        let (fake, _) = spawn_fake_llama(&mut p, d.path());
+        let other = p.sleep();
+        {
+            // As if a crashed run had listed them (same lock as record_pid).
+            let _g = super::own_pids();
+            record_at(&path(), fake as u32);
+            record_at(&path(), other as u32);
+        }
+        super::reap_stale_servers();
+        assert!(p.exited_within(fake, Duration::from_secs(3)).is_some(), "stale llama-server still running");
+        assert!(p.running(other), "a process that is not llama-server was touched");
+        let left = read(&path());
+        assert!(!left.contains(&(fake as u32)) && !left.contains(&(other as u32)), "{left:?}");
+    }
+
+    #[test]
+    fn test_builds_never_use_the_real_data_folder() {
+        let p = path();
+        assert!(p.starts_with(std::env::temp_dir()), "{}", p.display());
+        assert_eq!(p.file_name().unwrap(), "llama-server.pids");
     }
 }
 
@@ -408,6 +627,20 @@ pub(crate) mod tests {
     fn started_server_dies_with_the_app() {
         let srv = start_fake().unwrap();
         assert!(crate::platform::child_tied_to_app(&srv.child));
+    }
+
+    // macOS: the tie is a watchdog process; the pid is listed while the server runs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn started_server_dies_with_the_app() {
+        let srv = start_fake().unwrap();
+        let pid = srv.pid;
+        assert!(crate::platform::child_tied_to_app(&srv.child));
+        assert!(pid_file::read(&pid_file::path()).contains(&pid));
+        drop(srv);
+        assert!(!pid_file::read(&pid_file::path()).contains(&pid), "pid left in the file");
+        // Drop reaped the watchdog: nothing is left to untie.
+        assert!(crate::platform::macos::watchdog::untie(pid).is_none(), "watchdog left behind");
     }
 
     #[test]

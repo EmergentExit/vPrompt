@@ -1241,6 +1241,9 @@ pub fn setup<R: Runtime>(
         let local2 = app.state::<AppState>().local.clone();
         let pref = app.state::<AppState>().snapshot().local_tier_pref;
         std::thread::spawn(move || {
+            // llama-servers a crashed run left behind (pid file, path-checked).
+            #[cfg(target_os = "macos")]
+            crate::local::server::reap_stale_servers();
             let mib = vram_mib_now();
             let _ = vram.set(mib);
             let (tier, fell_back) = choose_tier(pref, mib);

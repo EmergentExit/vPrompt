@@ -5138,6 +5138,7 @@ dependencies = [
  "hex",
  "hound",
  "keyring",
+ "libc",
  "mockito",
  "objc2",
  "objc2-app-kit",

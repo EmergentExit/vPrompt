@@ -18,6 +18,7 @@ pub mod probe;
 mod smoke;
 pub mod terminal_ax;
 pub mod ui_lang;
+pub mod watchdog;
 
 use super::{Platform, WindowHandle};
 
