@@ -12,6 +12,9 @@
 //! `--probe-front <secs>`: logs, every 250 ms from a worker thread, the frontmost
 //! pid as `RealSys` (NSWorkspace) sees it next to LaunchServices' answer, to
 //! check that NSWorkspace is not stale in the running app. Posts no events.
+//! `--probe-overlay`: sends the dictation hotkey's Press message to the hotkey
+//! worker (no key event), logs whether the overlay is visible / key and vPrompt
+//! active, then cancels through the controller and logs who is in front.
 
 use std::time::Duration;
 
@@ -77,6 +80,26 @@ pub fn front(secs: u32) {
         crate::logging::info(&format!("probe-front: ns={:?} ls={:?}", RealSys.frontmost_pid(), ls_front_pid()));
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// (overlay visible, overlay is key window, app active), read on the main thread.
+pub fn overlay_state<R: tauri::Runtime>(h: &tauri::AppHandle<R>) -> Option<(bool, bool, bool)> {
+    use tauri::Manager;
+    let w = h.get_webview_window(crate::overlay::OVERLAY_LABEL)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let win = w.clone();
+    w.run_on_main_thread(move || {
+        let _ = tx.send(super::window::overlay_state(&win));
+    })
+    .ok()?;
+    rx.recv_timeout(Duration::from_secs(3)).ok().flatten()
+}
+
+/// The frontmost pid and whether it is TextEdit.
+pub fn front_textedit() -> (Option<u32>, bool) {
+    let pid = super::focus::frontmost_pid();
+    let te = pid.and_then(super::focus::bundle_id).as_deref() == Some("com.apple.TextEdit");
+    (pid, te)
 }
 
 #[cfg(test)]

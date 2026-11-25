@@ -20,6 +20,7 @@ mod smoke;
 pub mod terminal_ax;
 pub mod ui_lang;
 pub mod watchdog;
+pub mod window;
 
 use super::{Platform, WindowHandle};
 

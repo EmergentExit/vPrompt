@@ -368,9 +368,20 @@ pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: b
     }
     let _ = w.set_focusable(focus);
     let _ = w.set_always_on_top(true);
-    let _ = w.show();
-    if focus {
-        let _ = w.set_focus();
+    // macOS: NSWindow/NSApp calls must run on the main thread (the controller
+    // calls this from worker threads). Posted after the window messages above,
+    // which travel the same queue, so they keep their order.
+    #[cfg(target_os = "macos")]
+    {
+        let win = w.clone();
+        let _ = w.run_on_main_thread(move || crate::platform::macos::window::show_overlay(&win, focus));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = w.show();
+        if focus {
+            let _ = w.set_focus();
+        }
     }
 }
 
@@ -379,12 +390,30 @@ pub fn hide_overlay<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(w) = app.get_webview_window(OVERLAY_LABEL) {
         let _ = w.hide();
     }
+    // macOS: an accessory app left active with no window would keep the
+    // previous app from getting focus back. Runs after the hide above.
+    #[cfg(target_os = "macos")]
+    {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || crate::platform::macos::window::hide_app_if_idle(&h));
+    }
+}
+
+/// True when no vPrompt window is visible (labels of the visible windows);
+/// then macOS hides the app after the overlay closes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn should_hide_app(visible_labels: &[&str]) -> bool {
+    visible_labels.is_empty()
 }
 
 /// Shows and focuses the settings / onboarding window.
 pub fn show_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
+        // macOS: the app may be hidden after the overlay closed; unhide first
+        // (same queue as the window calls below, so it runs before them).
+        #[cfg(target_os = "macos")]
+        let _ = app.run_on_main_thread(crate::platform::macos::window::unhide_app);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -555,5 +584,12 @@ mod tests {
         // Second monitor to the left at negative x.
         let (x, _) = bottom_center((-1280, 0, 1280, 1024), (640, 300), 48);
         assert_eq!(x, -1280 + 320);
+    }
+
+    #[test]
+    fn app_hides_when_no_window_visible() {
+        assert!(should_hide_app(&[]));
+        assert!(!should_hide_app(&[SETTINGS_LABEL]));
+        assert!(!should_hide_app(&[OVERLAY_LABEL, SETTINGS_LABEL]));
     }
 }

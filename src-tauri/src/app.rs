@@ -1370,7 +1370,7 @@ pub fn setup<R: Runtime>(
     Ok(())
 }
 
-/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`); run on a
+/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`, `--probe-overlay`); run on a
 /// worker thread while the main run loop is live, like the real paste, then quit.
 #[cfg(all(target_os = "macos", debug_assertions))]
 fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
@@ -1381,7 +1381,8 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     let terminal = probe::flag_value(argv, "--probe-terminal");
     let terminal_script = argv.iter().any(|a| a == "--probe-terminal-script");
     let close_dialog = argv.iter().any(|a| a == "--probe-close-dialog");
-    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && !close_dialog {
+    let overlay_probe = argv.iter().any(|a| a == "--probe-overlay");
+    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && !close_dialog && !overlay_probe {
         return;
     }
     let h = handle.clone();
@@ -1415,6 +1416,26 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
             } else {
                 crate::logging::warn("probe-close-dialog: no settings window");
             }
+        }
+        if overlay_probe {
+            let st = h.state::<AppState>();
+            // The global-shortcut handler's own message: same path as a real press.
+            let _ = st.hotkey_tx.send(HotkeyMsg::Press);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let (shown, key, active) = probe::overlay_state(&h).unwrap_or_default();
+            let (front, _) = probe::front_textedit();
+            crate::logging::info(&format!(
+                "probe-overlay: shown={shown} key={key} app_active={active} front_pid={}",
+                front.map_or("none".into(), |p| p.to_string())
+            ));
+            // Esc calls the `cancel` command, which runs `cancel` on a worker thread.
+            st.controller.cancel();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let (front, textedit) = probe::front_textedit();
+            crate::logging::info(&format!(
+                "probe-overlay: restored front_pid={} textedit={textedit}",
+                front.map_or("none".into(), |p| p.to_string())
+            ));
         }
         quit_with_reason(&h, "quit: probe");
     });
