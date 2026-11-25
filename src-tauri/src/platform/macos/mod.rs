@@ -49,7 +49,6 @@ pub fn default_platform() -> Platform {
 mod tests {
     use super::*;
     use crate::overlay::PasteOutcome;
-    use crate::platform::ClipboardSnapshot;
 
     #[test]
     fn own_handle_is_matched_by_pid() {
@@ -69,10 +68,6 @@ mod tests {
         assert_eq!(p.terminal.foreground_terminal_text(20), None);
         assert_eq!(p.terminal.terminal_text_of(WindowHandle(42), 20), None);
         assert!(p.chat.read_chat(WindowHandle(42)).is_none());
-        assert_eq!(p.clipboard_store.sequence(), 0);
-        assert!(p.clipboard_store.snapshot().is_err());
-        assert!(p.clipboard_store.restore(&ClipboardSnapshot::default()).is_err());
-        assert_eq!(p.clipboard_store.text(), None);
         assert_eq!(p.credentials.get(), Ok(None));
         assert!(p.credentials.set("dummy").is_err());
         assert!(p.credentials.delete().is_err());

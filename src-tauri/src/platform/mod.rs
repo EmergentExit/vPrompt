@@ -111,8 +111,23 @@ pub trait Credentials {
 /// restored as they were). Never logged.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClipboardSnapshot {
-    pub formats: Vec<(u32, Vec<u8>)>,
+    pub formats: Vec<(ClipFormat, Vec<u8>)>,
 }
+
+/// Clipboard format id on Windows (CF_* or registered format).
+#[cfg(windows)]
+pub type ClipFormat = u32;
+
+/// Pasteboard format on macOS: the index of the pasteboard item and the type's UTI.
+#[cfg(not(windows))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipFormat {
+    pub item: u32,
+    pub uti: String,
+}
+
+/// Largest clipboard content that is snapshotted (bytes over all formats).
+pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Clipboard access for the reply assistant's selection fallback.
 pub trait ClipboardStore {

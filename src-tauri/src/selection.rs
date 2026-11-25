@@ -95,11 +95,27 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    const CF_UNICODETEXT: u32 = 13;
-    const CF_DIB: u32 = 8;
+    use crate::platform::ClipFormat;
 
-    fn text_fmt(s: &str) -> (u32, Vec<u8>) {
-        (CF_UNICODETEXT, s.as_bytes().to_vec())
+    #[cfg(windows)]
+    fn text_format() -> ClipFormat {
+        13 // CF_UNICODETEXT
+    }
+    #[cfg(not(windows))]
+    fn text_format() -> ClipFormat {
+        ClipFormat { item: 0, uti: "public.utf8-plain-text".into() }
+    }
+    #[cfg(windows)]
+    fn image_format() -> ClipFormat {
+        8 // CF_DIB
+    }
+    #[cfg(not(windows))]
+    fn image_format() -> ClipFormat {
+        ClipFormat { item: 0, uti: "public.png".into() }
+    }
+
+    fn text_fmt(s: &str) -> (ClipFormat, Vec<u8>) {
+        (text_format(), s.as_bytes().to_vec())
     }
 
     /// In-memory clipboard; `copy_gives` is what the app's Ctrl+C puts there,
@@ -116,7 +132,7 @@ mod tests {
         log: Mutex<Vec<String>>,
     }
     impl World {
-        fn with(board: Vec<(u32, Vec<u8>)>, copy_gives: Option<&str>) -> Self {
+        fn with(board: Vec<(ClipFormat, Vec<u8>)>, copy_gives: Option<&str>) -> Self {
             Self {
                 board: Mutex::new(ClipboardSnapshot { formats: board }),
                 copy_gives: copy_gives.map(str::to_string),
@@ -159,7 +175,7 @@ mod tests {
                 .unwrap()
                 .formats
                 .iter()
-                .find(|(f, _)| *f == CF_UNICODETEXT)
+                .find(|(f, _)| *f == text_format())
                 .map(|(_, b)| String::from_utf8(b.clone()).unwrap())
         }
     }
@@ -203,7 +219,7 @@ mod tests {
 
     #[test]
     fn selection_is_returned_and_the_clipboard_restored() {
-        let original = vec![text_fmt("user's own clipboard"), (CF_DIB, vec![1, 2, 3, 4])];
+        let original = vec![text_fmt("user's own clipboard"), (image_format(), vec![1, 2, 3, 4])];
         let w = Arc::new(World::with(original.clone(), Some("  Can you join the 3pm call?\r\n")));
         assert_eq!(run(&w).as_deref(), Some("Can you join the 3pm call?"));
         assert_eq!(w.board.lock().unwrap().formats, original, "every format is back");

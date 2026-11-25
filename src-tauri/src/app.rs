@@ -1347,14 +1347,15 @@ pub fn setup<R: Runtime>(
     Ok(())
 }
 
-/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`); run on a
+/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`); run on a
 /// worker thread while the main run loop is live, like the real paste, then quit.
 #[cfg(all(target_os = "macos", debug_assertions))]
 fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     use crate::platform::macos::probe;
     let paste = probe::flag_value(argv, "--probe-paste");
     let front = probe::flag_value(argv, "--probe-front");
-    if paste.is_none() && front.is_none() {
+    let copy = probe::flag_value(argv, "--probe-copy");
+    if paste.is_none() && front.is_none() && copy.is_none() {
         return;
     }
     let h = handle.clone();
@@ -1367,6 +1368,10 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
         if let Some(pid) = paste {
             let out = probe::paste(pid);
             crate::logging::info(&format!("probe-paste: {out:?}"));
+        }
+        if let Some(pid) = copy {
+            let (chars, restored) = probe::copy(pid);
+            crate::logging::info(&format!("probe-copy: chars={chars} restored={restored}"));
         }
         quit_with_reason(&h, "quit: probe");
     });

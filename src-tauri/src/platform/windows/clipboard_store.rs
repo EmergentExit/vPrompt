@@ -24,8 +24,7 @@ use windows::core::w;
 
 use crate::platform::{ClipboardSnapshot, ClipboardStore, Keys, PlatformError, Result, err};
 
-/// Largest clipboard content that is snapshotted (bytes over all formats).
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+use crate::platform::MAX_SNAPSHOT_BYTES as MAX_BYTES;
 
 /// Formats whose data is a GDI handle or owner-drawn, not global memory.
 const HANDLE_FORMATS: [u32; 8] = [

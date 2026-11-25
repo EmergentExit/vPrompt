@@ -2,6 +2,9 @@
 //!
 //! `--probe-paste <pid>`: puts a fixed probe text on the clipboard, restores
 //! `<pid>` and runs the real `paste_into`; logs only the outcome.
+//! `--probe-copy <pid>`: runs the real `copy_selection` (real clipboard, real
+//! Cmd+C) while `<pid>` is frontmost; logs the selection's length and whether the
+//! clipboard was put back, never the text.
 //! `--probe-front <secs>`: logs, every 250 ms from a worker thread, the frontmost
 //! pid as `RealSys` (NSWorkspace) sees it next to LaunchServices' answer, to
 //! check that NSWorkspace is not stale in the running app. Posts no events.
@@ -25,6 +28,22 @@ pub fn paste(pid: u32) -> PasteOutcome {
     let h = WindowHandle::mac(pid, 0);
     MacFocus.restore(h);
     MacFocus.paste_into(h)
+}
+
+/// (chars of the selection, clipboard restored to its exact prior snapshot).
+pub fn copy(pid: u32) -> (usize, bool) {
+    use crate::platform::ClipboardStore;
+    let clip = super::clipboard_store::MacClipboardStore;
+    let before = clip.snapshot().ok();
+    let is_target = || RealSys.frontmost_pid() == Some(pid);
+    let text = crate::selection::copy_selection(
+        &clip,
+        &super::keys::MacKeys,
+        crate::selection::Timing::default(),
+        &is_target,
+    );
+    let restored = before.is_some() && clip.snapshot().ok() == before;
+    (text.map_or(0, |t| t.chars().count()), restored)
 }
 
 fn ls_front_pid() -> Option<u32> {
