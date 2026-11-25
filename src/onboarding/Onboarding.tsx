@@ -3,6 +3,7 @@ import { api, errText, useEvent } from "../ipc";
 import type { LocalTierPref, Mode, SettingsView } from "../ipc";
 import { tr } from "../i18n";
 import { backendErrorText, gb } from "../errors";
+import AccessibilityStep from "./AccessibilityStep";
 import ApiKeyForm from "../settings/ApiKeyForm";
 import FolderField from "../settings/FolderField";
 import HotkeyBanner from "../settings/HotkeyBanner";
@@ -25,7 +26,24 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   const [heard, setHeard] = useState(false);
   const [err, setErr] = useState("");
   const [dirConflict, setDirConflict] = useState(false);
+  // macOS only: an extra "Accessibility" step 0 before the hotkey step.
+  const [mac, setMac] = useState(false);
   const t = tr(cur.resolved_lang);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .permissionsStatus()
+      .then((p) => {
+        if (cancelled || p.platform !== "macos") return;
+        setMac(true);
+        setStep((cur) => (cur === 1 ? 0 : cur));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEvent("listening", ({ level }) => {
     setLevel(level);
@@ -105,10 +123,12 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   return (
     <div className="page">
       <h1>{t.obTitle}</h1>
-      <p className="muted">{t.obStep(step, STEPS)}</p>
+      <p className="muted">{mac ? t.obStep(step + 1, STEPS + 1) : t.obStep(step, STEPS)}</p>
       {/* The hotkey is intentionally not registered during onboarding: only a
           real registration error should show the unavailable banner. */}
       {cur.hotkey_error && <HotkeyBanner t={t} registered={false} error={cur.hotkey_error} />}
+
+      {step === 0 && <AccessibilityStep t={t} onGranted={() => setStep(1)} onSkip={() => setStep(1)} />}
 
       {step === 1 && (
         <section>
@@ -225,8 +245,8 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
       {err && <p className="bad pre-line">{err}</p>}
 
       <div className="actions">
-        {step > 1 && <button onClick={() => setStep(step - 1)}>{t.back}</button>}
-        {step < STEPS ? (
+        {step > (mac ? 0 : 1) && <button onClick={() => setStep(step - 1)}>{t.back}</button>}
+        {step === 0 ? null : step < STEPS ? (
           <button
             className="primary"
             onClick={async () => {

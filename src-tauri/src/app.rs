@@ -142,6 +142,56 @@ pub fn open_log_folder(app: AppHandle) -> Result<String, String> {
     logged("open_log_folder", r)
 }
 
+// ---- permissions ----
+
+/// What the UI needs to guide the user through OS privacy permissions.
+#[derive(Serialize)]
+pub struct PermissionsStatus {
+    /// "macos" | "windows"
+    pub platform: &'static str,
+    pub accessibility: bool,
+    /// "granted" | "denied" | "not_determined"
+    pub microphone: &'static str,
+}
+
+#[tauri::command]
+pub fn permissions_status() -> PermissionsStatus {
+    #[cfg(target_os = "macos")]
+    let s = PermissionsStatus {
+        platform: "macos",
+        accessibility: crate::platform::macos::permissions::accessibility_trusted(),
+        microphone: crate::platform::macos::permissions::mic_access().as_str(),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let s = PermissionsStatus { platform: "windows", accessibility: true, microphone: "granted" };
+    // The onboarding step polls this every second: log only when the state changes.
+    static LAST: Mutex<Option<(bool, &'static str)>> = Mutex::new(None);
+    let cur = (s.accessibility, s.microphone);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(cur) {
+        *last = Some(cur);
+        crate::logging::info(&format!(
+            "permissions: accessibility={} microphone={}",
+            s.accessibility, s.microphone
+        ));
+    }
+    s
+}
+
+/// macOS: shows the Accessibility prompt and opens System Settings. No-op elsewhere.
+#[tauri::command]
+pub fn request_accessibility() {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::permissions::prompt_accessibility();
+}
+
+/// macOS: opens the Microphone privacy pane. No-op elsewhere.
+#[tauri::command]
+pub fn open_microphone_settings() {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::permissions::open_mic_settings();
+}
+
 // ---- settings ----
 
 #[derive(Serialize)]
@@ -1464,3 +1514,17 @@ mod before_setup {
     }
 }
 
+
+#[cfg(test)]
+mod permissions_status_tests {
+    use super::*;
+
+    #[test]
+    fn permissions_status_serializes() {
+        let s = PermissionsStatus { platform: "macos", accessibility: false, microphone: "not_determined" };
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"platform":"macos","accessibility":false,"microphone":"not_determined"}"#
+        );
+    }
+}

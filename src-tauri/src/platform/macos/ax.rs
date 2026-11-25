@@ -1,0 +1,94 @@
+//! Thin, panic-free helpers over the Accessibility (AX) C API. Every function
+//! returns `None` / empty on any AX error (including "no permission").
+
+use std::ptr::NonNull;
+
+use objc2_application_services::{AXError, AXUIElement};
+use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
+
+/// Messaging timeout applied to every app element so a hung app cannot block us.
+const MESSAGING_TIMEOUT_SECS: f32 = 0.5;
+
+/// A retained AXUIElement.
+pub struct AxElement(CFRetained<AXUIElement>);
+
+// SAFETY: AXUIElementRef is a CoreFoundation object (atomic refcount) and the
+// AX API is documented as callable from any thread; we never mutate the
+// element through shared state, only send AX messages with a bounded timeout.
+unsafe impl Send for AxElement {}
+
+unsafe extern "C" {
+    /// Private-but-stable HIServices call mapping an AX window to its CGWindowID.
+    fn _AXUIElementGetWindow(element: &AXUIElement, window_id: *mut u32) -> i32;
+}
+
+impl AxElement {
+    fn new(el: CFRetained<AXUIElement>) -> Self {
+        set_messaging_timeout_raw(&el, MESSAGING_TIMEOUT_SECS);
+        AxElement(el)
+    }
+}
+
+fn set_messaging_timeout_raw(el: &AXUIElement, secs: f32) {
+    let _ = unsafe { el.set_messaging_timeout(secs) };
+}
+
+pub fn set_messaging_timeout(el: &AxElement, secs: f32) {
+    set_messaging_timeout_raw(&el.0, secs);
+}
+
+/// The top-level AX element of the app with this pid.
+pub fn app_element(pid: i32) -> AxElement {
+    AxElement::new(unsafe { AXUIElement::new_application(pid) })
+}
+
+fn attr_value(el: &AxElement, attr: &str) -> Option<CFRetained<CFType>> {
+    let name = CFString::from_str(attr);
+    let mut out: *const CFType = std::ptr::null();
+    let err = unsafe { el.0.copy_attribute_value(&name, NonNull::from(&mut out)) };
+    if err != AXError::Success {
+        return None;
+    }
+    // Copy rule: we own one reference.
+    NonNull::new(out as *mut CFType).map(|p| unsafe { CFRetained::from_raw(p) })
+}
+
+/// The app's focused window.
+pub fn focused_window(app: &AxElement) -> Option<AxElement> {
+    let v = attr_value(app, "AXFocusedWindow")?;
+    let el = v.downcast::<AXUIElement>().ok()?;
+    Some(AxElement::new(el))
+}
+
+/// A string-valued attribute such as `AXTitle`.
+pub fn string_attr(el: &AxElement, attr: &str) -> Option<String> {
+    let v = attr_value(el, attr)?;
+    let s = v.downcast::<CFString>().ok()?;
+    Some(s.to_string())
+}
+
+/// The `AXChildren` of an element (empty on any error).
+pub fn children(el: &AxElement) -> Vec<AxElement> {
+    let Some(v) = attr_value(el, "AXChildren") else {
+        return Vec::new();
+    };
+    let Ok(arr) = v.downcast::<CFArray>() else {
+        return Vec::new();
+    };
+    // SAFETY: AXChildren is documented as an array of AXUIElementRef.
+    let arr = unsafe { arr.cast_unchecked::<AXUIElement>() };
+    let mut out = Vec::new();
+    for i in 0..arr.len() {
+        if let Some(item) = arr.get(i) {
+            out.push(AxElement::new(item));
+        }
+    }
+    out
+}
+
+/// The CGWindowID behind an AX window element.
+pub fn window_id(win: &AxElement) -> Option<u32> {
+    let mut id: u32 = 0;
+    let err = unsafe { _AXUIElementGetWindow(&win.0, &mut id) };
+    (err == 0 && id != 0).then_some(id)
+}

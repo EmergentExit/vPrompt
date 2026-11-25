@@ -76,6 +76,9 @@ pub fn run() {
             app::r2t2_license,
             app::pick_folder,
             app::open_log_folder,
+            app::permissions_status,
+            app::request_accessibility,
+            app::open_microphone_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -3,6 +3,7 @@
 //! tasks replace the stubs with real implementations.
 
 pub mod autostart;
+pub mod ax;
 pub mod chat_ax;
 pub mod clipboard;
 pub mod clipboard_store;
@@ -10,6 +11,9 @@ pub mod credentials;
 pub mod dialog;
 pub mod focus;
 pub mod keys;
+pub mod permissions;
+#[cfg(test)]
+mod smoke;
 pub mod terminal_ax;
 
 use super::{Platform, WindowHandle};

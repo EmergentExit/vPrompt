@@ -9,6 +9,7 @@ import FolderField from "./FolderField";
 import HotkeyBanner from "./HotkeyBanner";
 import HotkeyField from "./HotkeyField";
 import LocalPanel from "./LocalPanel";
+import PermissionBanner from "./PermissionBanner";
 import TemplatesSection from "./TemplatesSection";
 import TierPicker from "./TierPicker";
 
@@ -107,6 +108,7 @@ export default function Settings() {
     <div className="page">
       <h1>{t.settingsTitle}</h1>
       <HotkeyBanner t={t} registered={view.hotkey_registered} error={view.hotkey_error} />
+      <PermissionBanner t={t} />
 
       <section>
         <label>{t.mode}</label>

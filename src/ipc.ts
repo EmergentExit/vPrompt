@@ -200,6 +200,12 @@ export interface EventMap {
   reply: ReplyEvent;
 }
 
+export interface PermissionsStatus {
+  platform: "macos" | "windows";
+  accessibility: boolean;
+  microphone: "granted" | "denied" | "not_determined";
+}
+
 export const api = {
   getSettings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (settings: Settings, modelsDirAction?: "keep_old" | "redownload") =>
@@ -207,6 +213,9 @@ export const api = {
   pickFolder: (title: string, defaultPath: string) =>
     invoke<string | null>("pick_folder", { title, defaultPath }),
   openLogFolder: () => invoke<string>("open_log_folder"),
+  permissionsStatus: () => invoke<PermissionsStatus>("permissions_status"),
+  requestAccessibility: () => invoke<null>("request_accessibility"),
+  openMicrophoneSettings: () => invoke<null>("open_microphone_settings"),
   setApiKey: (key: string) => invoke<null>("set_api_key", { key }),
   hasApiKey: () => invoke<boolean>("has_api_key"),
   listSessions: () => invoke<SessionInfo[]>("list_sessions"),
