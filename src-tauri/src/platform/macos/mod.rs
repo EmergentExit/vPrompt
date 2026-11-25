@@ -20,6 +20,10 @@ pub mod terminal_ax;
 
 use super::{Platform, WindowHandle};
 
+/// Clipboard text of the live paste probes (debug `--probe-paste`, smoke test).
+#[cfg(any(test, debug_assertions))]
+pub(crate) const PASTE_PROBE_TEXT: &str = "vPrompt paste probe 粘贴测试";
+
 /// True when `h` belongs to this process: the handle's low 32 bits carry the
 /// owning pid. Handle 0 is "no window".
 pub fn is_own_handle(h: WindowHandle) -> bool {

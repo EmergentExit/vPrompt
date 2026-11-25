@@ -12,8 +12,6 @@ use super::focus::{MacFocus, MacSys, RealSys};
 use crate::overlay::PasteOutcome;
 use crate::platform::{Clipboard, Focus, WindowHandle};
 
-pub const PROBE_TEXT: &str = "vPrompt paste probe 粘贴测试";
-
 /// The number after `flag` in `argv`, if any.
 pub fn flag_value(argv: &[String], flag: &str) -> Option<u32> {
     let i = argv.iter().position(|a| a == flag)?;
@@ -21,7 +19,7 @@ pub fn flag_value(argv: &[String], flag: &str) -> Option<u32> {
 }
 
 pub fn paste(pid: u32) -> PasteOutcome {
-    if let Err(e) = super::clipboard::MacClipboard.set_text(PROBE_TEXT) {
+    if let Err(e) = super::clipboard::MacClipboard.set_text(super::PASTE_PROBE_TEXT) {
         crate::logging::warn(&format!("probe-paste: clipboard: {e}"));
     }
     let h = WindowHandle::mac(pid, 0);
