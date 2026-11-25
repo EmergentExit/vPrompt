@@ -8,6 +8,7 @@ use std::time::Duration;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 
 use super::{ax, permissions};
+use crate::overlay::PasteOutcome;
 use crate::platform::{Focus, WindowHandle, WindowInfo};
 
 /// System queries behind the focus/paste logic, replaceable in tests.
@@ -22,6 +23,78 @@ pub(crate) trait MacSys {
 
 pub(crate) struct RealSys;
 
+/// CoreGraphics / Carbon entry points used for paste and copy.
+pub(crate) mod cg {
+    use std::ffi::c_void;
+
+    pub type Ref = *mut c_void;
+    /// kCGEventSourceStateHIDSystemState
+    pub const HID_SYSTEM_STATE: i32 = 1;
+    /// kCGHIDEventTap
+    pub const HID_EVENT_TAP: u32 = 0;
+    pub const FLAG_SHIFT: u64 = 0x0002_0000;
+    pub const FLAG_CONTROL: u64 = 0x0004_0000;
+    pub const FLAG_ALTERNATE: u64 = 0x0008_0000;
+    pub const FLAG_COMMAND: u64 = 0x0010_0000;
+    pub const MODIFIER_MASK: u64 = FLAG_SHIFT | FLAG_CONTROL | FLAG_ALTERNATE | FLAG_COMMAND;
+    /// kVK_Command
+    pub const KEY_COMMAND: u16 = 55;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        pub fn CGEventSourceFlagsState(state: i32) -> u64;
+        pub fn CGEventSourceCreate(state: i32) -> Ref;
+        pub fn CGEventCreateKeyboardEvent(source: Ref, keycode: u16, key_down: bool) -> Ref;
+        pub fn CGEventSetFlags(event: Ref, flags: u64);
+        pub fn CGEventPost(tap: u32, event: Ref);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        pub fn CFRelease(cf: *const c_void);
+    }
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        pub fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    /// Command/Control/Option/Shift bits currently down (hardware state).
+    pub fn modifier_flags() -> u64 {
+        unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) & MODIFIER_MASK }
+    }
+
+    /// Posts `(keycode, key_down, flags)` events in order. Nothing is posted
+    /// when any event cannot be created; returns false then.
+    pub fn post_keys(keys: &[(u16, bool, u64)]) -> bool {
+        unsafe {
+            let src = CGEventSourceCreate(HID_SYSTEM_STATE);
+            if src.is_null() {
+                return false;
+            }
+            let events: Vec<Ref> = keys
+                .iter()
+                .map(|&(k, down, flags)| {
+                    let e = CGEventCreateKeyboardEvent(src, k, down);
+                    if !e.is_null() {
+                        CGEventSetFlags(e, flags);
+                    }
+                    e
+                })
+                .collect();
+            let ok = events.iter().all(|e| !e.is_null());
+            if ok {
+                for e in &events {
+                    CGEventPost(HID_EVENT_TAP, *e);
+                }
+            }
+            for e in events.into_iter().filter(|e| !e.is_null()) {
+                CFRelease(e);
+            }
+            CFRelease(src);
+            ok
+        }
+    }
+}
+
 impl MacSys for RealSys {
     fn frontmost_pid(&self) -> Option<u32> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -30,21 +103,77 @@ impl MacSys for RealSys {
     fn ax_trusted(&self) -> bool {
         permissions::accessibility_trusted()
     }
-    // Task 8: real IsSecureEventInputEnabled; until then "secure" so nothing is pasted.
     fn secure_input(&self) -> bool {
-        true
+        unsafe { cg::IsSecureEventInputEnabled() != 0 }
     }
-    // Task 8: real CGEventSourceFlagsState check.
     fn modifiers_down(&self) -> bool {
-        false
+        cg::modifier_flags() != 0
     }
-    // Task 8: real CGEventPost; until then never posts anything.
-    fn post_cmd_key(&self, _keycode: u16) -> bool {
-        false
+    /// Cmd down, key down, key up, Cmd up.
+    fn post_cmd_key(&self, keycode: u16) -> bool {
+        use cg::{FLAG_COMMAND, KEY_COMMAND};
+        cg::post_keys(&[
+            (KEY_COMMAND, true, FLAG_COMMAND),
+            (keycode, true, FLAG_COMMAND),
+            (keycode, false, FLAG_COMMAND),
+            (KEY_COMMAND, false, 0),
+        ])
     }
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
+}
+
+/// kVK_ANSI_V
+pub(crate) const KEY_V: u16 = 9;
+/// How long `paste_with` waits for the target to come to the front after `restore`.
+const FOREGROUND_WAIT: Duration = Duration::from_millis(300);
+/// How long it waits for the user to let go of modifiers (Shift+Enter, the hotkey).
+const MODIFIER_WAIT: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(10);
+
+/// Polls `cond` every `POLL` until it holds or `max` has passed; returns whether it held.
+fn wait_until(sys: &dyn MacSys, max: Duration, cond: impl Fn() -> bool) -> bool {
+    let mut waited = Duration::ZERO;
+    loop {
+        if cond() {
+            return true;
+        }
+        if waited >= max {
+            return false;
+        }
+        sys.sleep(POLL);
+        waited += POLL;
+    }
+}
+
+/// Types Cmd+V into `target_pid`, only when it is the frontmost app and the
+/// keystroke cannot land anywhere else or turn into another chord.
+pub(crate) fn paste_with(sys: &dyn MacSys, target_pid: u32) -> PasteOutcome {
+    if target_pid == 0 {
+        return PasteOutcome::NotForeground;
+    }
+    let front = || sys.frontmost_pid() == Some(target_pid);
+    if !wait_until(sys, FOREGROUND_WAIT, front) {
+        return PasteOutcome::NotForeground;
+    }
+    if !sys.ax_trusted() {
+        return PasteOutcome::NoPermission;
+    }
+    if sys.secure_input() {
+        return PasteOutcome::SecureInput;
+    }
+    if !wait_until(sys, MODIFIER_WAIT, || !sys.modifiers_down()) {
+        return PasteOutcome::KeysHeld;
+    }
+    // The wait may have let another app come forward.
+    if !front() {
+        return PasteOutcome::NotForeground;
+    }
+    if !sys.post_cmd_key(KEY_V) {
+        return PasteOutcome::NoPermission;
+    }
+    PasteOutcome::Pasted
 }
 
 /// Pure assembly of a `WindowInfo`; None when the process name is unknown.
@@ -115,36 +244,117 @@ impl Focus for MacFocus {
         ax::perform_action(&win, "AXRaise");
         ax::set_bool_attr(&win, "AXMain", true);
     }
+
+    fn paste_into(&self, h: WindowHandle) -> PasteOutcome {
+        if h.0 == 0 {
+            return PasteOutcome::NotForeground;
+        }
+        paste_with(&RealSys, h.pid())
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
-    /// Fake system for tests; records posted keys.
+    /// Fake system for tests: a virtual clock advanced by `sleep`, scripted
+    /// frontmost pid and modifier state; records posted keys.
     pub(crate) struct FakeSys {
+        pub front: Option<u32>,
         pub trusted: bool,
+        pub secure: bool,
+        /// Modifiers read as down until the clock reaches this.
+        pub modifiers_for: Duration,
+        pub post_ok: bool,
+        pub clock: Cell<Duration>,
         pub posted: RefCell<Vec<u16>>,
+    }
+    impl FakeSys {
+        pub(crate) fn new() -> Self {
+            FakeSys {
+                front: Some(1),
+                trusted: true,
+                secure: false,
+                modifiers_for: Duration::ZERO,
+                post_ok: true,
+                clock: Cell::new(Duration::ZERO),
+                posted: RefCell::new(vec![]),
+            }
+        }
     }
     impl MacSys for FakeSys {
         fn frontmost_pid(&self) -> Option<u32> {
-            Some(1)
+            self.front
         }
         fn ax_trusted(&self) -> bool {
             self.trusted
         }
         fn secure_input(&self) -> bool {
-            false
+            self.secure
         }
         fn modifiers_down(&self) -> bool {
-            false
+            self.clock.get() < self.modifiers_for
         }
         fn post_cmd_key(&self, k: u16) -> bool {
-            self.posted.borrow_mut().push(k);
-            true
+            if self.post_ok {
+                self.posted.borrow_mut().push(k);
+            }
+            self.post_ok
         }
-        fn sleep(&self, _d: Duration) {}
+        fn sleep(&self, d: Duration) {
+            self.clock.set(self.clock.get() + d);
+        }
+    }
+
+    #[test]
+    fn pastes_when_front_and_clear() {
+        let sys = FakeSys::new();
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::Pasted);
+        assert_eq!(*sys.posted.borrow(), vec![9]);
+    }
+
+    #[test]
+    fn target_gone_reports_not_foreground() {
+        let sys = FakeSys { front: Some(2), ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::NotForeground);
+        assert!(sys.posted.borrow().is_empty());
+        // It waited for the target before giving up.
+        assert!(sys.clock.get() >= Duration::from_millis(300));
+        let sys = FakeSys { front: None, ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::NotForeground);
+        assert_eq!(paste_with(&FakeSys::new(), 0), PasteOutcome::NotForeground);
+    }
+
+    #[test]
+    fn paste_without_permission_reports_no_permission() {
+        let sys = FakeSys { trusted: false, ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::NoPermission);
+        assert!(sys.posted.borrow().is_empty());
+        // Event creation failed: also "no permission".
+        let sys = FakeSys { post_ok: false, ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::NoPermission);
+    }
+
+    #[test]
+    fn secure_input_blocks_paste() {
+        let sys = FakeSys { secure: true, ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::SecureInput);
+        assert!(sys.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn held_modifiers_report_keys_held() {
+        let sys = FakeSys { modifiers_for: Duration::from_millis(600), ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::KeysHeld);
+        assert!(sys.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn modifiers_released_in_time_still_paste() {
+        let sys = FakeSys { modifiers_for: Duration::from_millis(200), ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::Pasted);
+        assert_eq!(*sys.posted.borrow(), vec![9]);
     }
 
     /// Mirrors the trust gating of `window_info` using the fake.
@@ -163,11 +373,11 @@ mod tests {
 
     #[test]
     fn window_info_without_ax_has_empty_title() {
-        let sys = FakeSys { trusted: false, posted: RefCell::new(vec![]) };
+        let sys = FakeSys { trusted: false, ..FakeSys::new() };
         let i = info_with(&sys).unwrap();
         assert_eq!(i.process, "TextEdit");
         assert_eq!(i.title, "");
-        let sys = FakeSys { trusted: true, posted: RefCell::new(vec![]) };
+        let sys = FakeSys::new();
         assert_eq!(info_with(&sys).unwrap().title, "Doc");
     }
 

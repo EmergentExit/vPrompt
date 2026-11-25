@@ -95,3 +95,33 @@ fn window_info_of_foreground() {
         i.as_ref().map(|i| i.title.chars().count())
     );
 }
+
+/// Live paste: a new TextEdit document of our own, clipboard set, TextEdit
+/// verified frontmost (by pid) immediately before `paste_into`, text read back.
+/// Needs Accessibility for the test binary (otherwise the outcome is NoPermission).
+#[test]
+#[ignore]
+fn paste_into_textedit() {
+    use super::focus::MacFocus;
+    use crate::overlay::PasteOutcome;
+    use crate::platform::{Clipboard, Focus};
+
+    const PROBE: &str = "vPrompt paste probe 粘贴测试";
+    sh(
+        "osascript",
+        &["-e", "tell application \"TextEdit\" to activate", "-e", "tell application \"TextEdit\" to make new document"],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let te_pid: u32 = sh("pgrep", &["-x", "TextEdit"]).lines().next().unwrap().parse().unwrap();
+    super::clipboard::MacClipboard.set_text(PROBE).unwrap();
+    let f = MacFocus;
+    f.restore(WindowHandle::mac(te_pid, 0));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(ls_front_pid(), Some(te_pid), "TextEdit must be frontmost before any key is posted");
+    let out = f.paste_into(WindowHandle::mac(te_pid, 0));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let text = sh("osascript", &["-e", "tell application \"TextEdit\" to get text of front document"]);
+    sh("osascript", &["-e", "tell application \"TextEdit\" to close front document saving no"]);
+    assert_eq!(out, PasteOutcome::Pasted);
+    assert_eq!(text, PROBE);
+}

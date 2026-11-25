@@ -75,9 +75,16 @@ pub enum PasteOutcome {
     /// The window the user came from is no longer in front.
     NotForeground,
     /// That window runs elevated; a normal process cannot type into it.
+    #[cfg_attr(not(windows), allow(dead_code))] // Windows only
     Elevated,
     /// Ctrl/Shift/Alt/Win were still held: Ctrl+V would have become another chord.
     KeysHeld,
+    /// macOS only: Secure Input is on (a password field, Secure Keyboard Entry).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    SecureInput,
+    /// macOS only: no Accessibility permission, so no key can be posted.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    NoPermission,
 }
 
 /// The session the utterance is attached to (`id` None: no session found).
@@ -526,6 +533,12 @@ mod tests {
         assert_eq!(e.payload(), serde_json::json!({"id": "email", "lang": "en"}));
         let e = UiEvent::Template { id: "plain".into(), lang: None };
         assert_eq!(e.payload(), serde_json::json!({"id": "plain", "lang": null}));
+    }
+
+    #[test]
+    fn paste_outcome_serializes_new_variants() {
+        assert_eq!(serde_json::to_string(&PasteOutcome::SecureInput).unwrap(), "\"secure_input\"");
+        assert_eq!(serde_json::to_string(&PasteOutcome::NoPermission).unwrap(), "\"no_permission\"");
     }
 
     #[test]

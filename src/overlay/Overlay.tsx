@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, BUILTIN_TEMPLATES, errText, useEvent } from "../ipc";
 import type { CustomTemplate, Lang, PasteOutcome, PipelineOut, SessionEvent, SessionInfo } from "../ipc";
+import { pasteKey } from "../platform";
 import { tr } from "../i18n";
 import ReplyOverlay, { useReplyState } from "./ReplyOverlay";
 
@@ -356,7 +357,7 @@ export default function Overlay() {
   const listening = phase === "listening";
   const picking = phase === "picking";
   const outLang: Lang = tplLang ?? lang;
-  const pasteText =
+  const pasteText = (
     pasted === "pasted"
       ? t.pasted
       : pasted === "not_foreground"
@@ -365,7 +366,12 @@ export default function Overlay() {
           ? t.pastedElevated
           : pasted === "keys_held"
             ? t.pastedKeysHeld
-            : t.copied;
+            : pasted === "secure_input"
+              ? t.pastedSecureInput
+              : pasted === "no_permission"
+                ? t.pastedNoPermission
+                : t.copied
+  ).replace("{key}", pasteKey());
 
   const tplName = (id: string) =>
     (BUILTIN_TEMPLATES as readonly string[]).includes(id)
