@@ -104,6 +104,52 @@ pub fn front_textedit() -> (Option<u32>, bool) {
     (pid, te)
 }
 
+/// `--probe-record <secs>`: records `secs` seconds from the default input through the
+/// real recorder and logs the mic permission, the stream format and level statistics
+/// (sample count vs expected, exact zeros, peak, RMS, loudest 20 ms frame, and whether
+/// the flow would drop it as "no speech", and the quiet-input boost outcome). Logs numbers only, never audio; nothing is
+/// saved.
+pub fn record(secs: u32) -> String {
+    use crate::audio_proc::{TARGET_RATE, boost_quiet, to_mono_16k, too_short};
+    use crate::platform::Recorder;
+    use crate::platform::audio::CpalRecorder;
+    let mic = super::permissions::mic_access();
+    let mut r = CpalRecorder::new(None);
+    if let Err(e) = r.start() {
+        return format!("mic={mic:?} start failed: {e}");
+    }
+    std::thread::sleep(Duration::from_secs(secs as u64));
+    let c = match r.stop() {
+        Ok(c) => c,
+        Err(e) => return format!("mic={mic:?} stop failed: {e}"),
+    };
+    let n = c.samples.len();
+    let expected = secs as usize * c.rate as usize * c.channels as usize;
+    let zeros = c.samples.iter().filter(|x| **x == 0.0).count();
+    let peak = c.samples.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let rms = (c.samples.iter().map(|x| x * x).sum::<f32>() / n.max(1) as f32).sqrt();
+    let mono = to_mono_16k(&c);
+    let frame = (TARGET_RATE as usize / 50).max(1);
+    let loudest = mono
+        .chunks(frame)
+        .map(|f| (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32).sqrt())
+        .fold(0f32, f32::max);
+    let dropped = too_short(&mono, TARGET_RATE);
+    let boost = if dropped {
+        match boost_quiet(&mono, TARGET_RATE) {
+            Some((b, g)) => format!("gain={g:.1} kept_after_boost={}", !too_short(&b, TARGET_RATE)),
+            None => "not boosted (no speech dynamics)".to_string(),
+        }
+    } else {
+        "not needed".to_string()
+    };
+    format!(
+        "mic={mic:?} rate={} channels={} samples={n} expected={expected} zeros={zeros} peak={peak:.5} rms={rms:.6} loudest_frame_rms={loudest:.5} dropped_as_no_speech={dropped} boost: {boost}",
+        c.rate,
+        c.channels
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

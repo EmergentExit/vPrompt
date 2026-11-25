@@ -29,6 +29,14 @@ const LLM_DEADLINE: Duration = Duration::from_secs(60);
 const REPLACE_AT: f64 = 0.85;
 const SUGGEST_AT: f64 = 0.6;
 const PROMPT_VOCAB: usize = 40;
+/// Prompt vocabulary of the lean local prompt (`NO_PROMPT_CONTEXT`): each word costs
+/// prompt-reading time on a CPU-only Mac (~100 tokens/s); the ASR hotwords keep the full list.
+const LEAN_PROMPT_VOCAB: usize = 12;
+
+/// Words of the prompt vocabulary: fewer in the lean local prompt.
+fn prompt_vocab_cap(cloud: bool, local_turn_chars: usize) -> usize {
+    if !cloud && local_turn_chars == crate::context::vocab::NO_PROMPT_CONTEXT { LEAN_PROMPT_VOCAB } else { PROMPT_VOCAB }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct CapturedContext {
@@ -148,7 +156,8 @@ pub fn prompt_inputs(
             git_summary: redact(&pc.git_summary),
         };
     }
-    let mut vocab: Vec<String> = hotwords.iter().take(PROMPT_VOCAB).cloned().collect();
+    let cap = prompt_vocab_cap(cloud, local_turn_chars);
+    let mut vocab: Vec<String> = hotwords.iter().take(cap).cloned().collect();
     if cloud {
         vocab.retain(|w| !is_secret_like(w));
     }
@@ -224,6 +233,26 @@ pub fn redact_context(c: &CapturedContext) -> CapturedContext {
 
 /// Runs one utterance. Always ends with `Done` or `Failed` unless the receiver was dropped,
 /// in which case it returns as soon as that is noticed.
+/// Warms freshly started local servers: one transcription of `wav`, then one agent
+/// cleanup of a fixed short sentence (no context, local rules), drained and dropped.
+/// The first real utterance then finds the encoders warm and the system prompt and
+/// examples already in the LLM server's prompt cache (on a CPU-only Mac VM the first
+/// request took 12.5 s cold vs 4.2 s warm). Errors are ignored; bounded by `LLM_DEADLINE`.
+pub async fn warm_up(asr: &dyn Asr, llm: &dyn ChatStream, wav: &[u8], lang: Lang) {
+    let deadline = Instant::now() + LLM_DEADLINE;
+    let _ = tokio::time::timeout_at(deadline, asr.transcribe(wav, &[])).await;
+    let text = match lang {
+        Lang::Zh => "你好。",
+        Lang::En => "Hello.",
+    };
+    let msgs = build_struct_messages_with(text, &[], lang, None, true);
+    let Ok(Ok(mut stream)) = tokio::time::timeout_at(deadline, llm.stream(&msgs, &struct_schema(true), text.chars().count())).await
+    else {
+        return;
+    };
+    while let Ok(Some(Ok(_))) = tokio::time::timeout_at(deadline, stream.next()).await {}
+}
+
 pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc::Sender<PipelineEvent>) {
     if u.template.is_some() {
         u.context = u.context.as_ref().map(vocab_only);
@@ -272,10 +301,15 @@ pub async fn run(mut u: Utterance, asr: &dyn Asr, llm: &dyn ChatStream, tx: mpsc
         };
     }
     let mut vocab = m.candidates;
-    for h in hotwords.iter().take(PROMPT_VOCAB) {
+    let cap = prompt_vocab_cap(u.cloud, u.local_turn_chars);
+    for h in hotwords.iter().take(cap) {
         if !vocab.contains(h) {
             vocab.push(h.clone());
         }
+    }
+    if cap == LEAN_PROMPT_VOCAB {
+        // Matcher candidates first, then hotwords; the lean prompt keeps the first few.
+        vocab.truncate(cap);
     }
     if u.cloud {
         vocab.retain(|w| !is_secret_like(w));

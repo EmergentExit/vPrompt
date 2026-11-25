@@ -11,6 +11,11 @@ pub const TURN_CHARS: usize = 1500;
 /// Small local models copy context names into the task body; a shorter agent turn keeps fewer
 /// context-only names in front of them (e2e on GpuSmall: suspect 3/12 -> 2/12, clean names 28/30).
 pub const LOCAL_TURN_CHARS: usize = 400;
+/// Turn budget meaning "no prompt context at all" (agent turns, terminal and git are left
+/// out of the prompt; the captured context still feeds the hotwords). For tiers whose
+/// prompt reading is too slow: ~115 tokens/s on a CPU-only Mac, where 3-4k context tokens
+/// cost 20-37 s per utterance.
+pub const NO_PROMPT_CONTEXT: usize = 0;
 const ERROR_CHARS: usize = 3000;
 /// Git file names, and git function names, among the hotwords: they come first and must
 /// not push the session's names out of the 60-word ASR prompt.
@@ -108,6 +113,9 @@ pub fn prompt_context_local(
     terminal: &str,
     turn_chars: usize,
 ) -> PromptContext {
+    if turn_chars == NO_PROMPT_CONTEXT {
+        return PromptContext::default();
+    }
     prompt_context_with(s, g, terminal, turn_chars)
 }
 

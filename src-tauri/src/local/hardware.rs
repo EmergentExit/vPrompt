@@ -101,9 +101,12 @@ pub fn saved_setup(pref: LocalTierPref, vram_mib: u64) -> (LocalTierPref, Tier, 
 /// measured on GpuSmall (and the CPU tier is smaller still); the >= 8 GB GPU tier keeps the
 /// cloud-sized context because it cannot be measured on a 6 GB machine.
 pub fn context_turn_chars(tier: Tier) -> usize {
-    use vprompt_core::context::vocab::{LOCAL_TURN_CHARS, TURN_CHARS};
+    use vprompt_core::context::vocab::{LOCAL_TURN_CHARS, NO_PROMPT_CONTEXT, TURN_CHARS};
     match tier {
         Tier::Gpu => TURN_CHARS,
+        // CPU-only Mac: reading 3-4k context tokens took 20-37 s per utterance; without
+        // context the warm prompt prefix is reused and an utterance takes ~2.5-3.5 s.
+        Tier::Cpu if cfg!(target_os = "macos") => NO_PROMPT_CONTEXT,
         Tier::GpuSmall | Tier::Cpu => LOCAL_TURN_CHARS,
     }
 }
@@ -335,6 +338,8 @@ mod tests {
         // spec's >= 8 GB GPU tier keeps the cloud-sized context.
         assert_eq!(context_turn_chars(Tier::Gpu), 1500);
         assert_eq!(context_turn_chars(Tier::GpuSmall), 400);
-        assert_eq!(context_turn_chars(Tier::Cpu), 400);
+        // macOS CPU tier: no prompt context (3-4k context tokens took 20-37 s on a CPU-only Mac).
+        let cpu = if cfg!(target_os = "macos") { vprompt_core::context::vocab::NO_PROMPT_CONTEXT } else { 400 };
+        assert_eq!(context_turn_chars(Tier::Cpu), cpu);
     }
 }

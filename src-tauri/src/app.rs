@@ -1257,6 +1257,11 @@ pub fn setup<R: Runtime>(
         let pref = app.state::<AppState>().snapshot().local_tier_pref;
         #[cfg(target_os = "macos")]
         let urls = app.state::<AppState>().snapshot().model_urls;
+        // macOS: in local mode, load (and warm) the models at startup instead of at the
+        // first hotkey press, so dictation never waits for a model load.
+        #[cfg(target_os = "macos")]
+        let preload = (snapshot.onboarded && snapshot.mode == crate::settings::Mode::Local)
+            .then(|| (app.state::<AppState>().backend.clone(), app.state::<AppState>().ui.clone()));
         std::thread::spawn(move || {
             // llama-servers a crashed run left behind (pid file, path-checked).
             #[cfg(target_os = "macos")]
@@ -1278,6 +1283,13 @@ pub fn setup<R: Runtime>(
                 ));
             }
             local2.set_tier(tier);
+            #[cfg(target_os = "macos")]
+            if let Some((backend, ui)) = preload
+                && crate::backend::resolve_model_set(tier, &urls, &local2.models_dir()).is_ok()
+            {
+                crate::logging::info("local setup: preloading models at startup");
+                backend.warm_up(ui);
+            }
         });
     }
 
@@ -1375,7 +1387,7 @@ pub fn setup<R: Runtime>(
     Ok(())
 }
 
-/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`, `--probe-overlay`); run on a
+/// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`, `--probe-overlay`, `--probe-record <secs>`); run on a
 /// worker thread while the main run loop is live, like the real paste, then quit.
 #[cfg(all(target_os = "macos", debug_assertions))]
 fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
@@ -1387,13 +1399,19 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     let terminal_script = argv.iter().any(|a| a == "--probe-terminal-script");
     let close_dialog = argv.iter().any(|a| a == "--probe-close-dialog");
     let overlay_probe = argv.iter().any(|a| a == "--probe-overlay");
-    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && !close_dialog && !overlay_probe {
+    let record = probe::flag_value(argv, "--probe-record");
+    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && !close_dialog && !overlay_probe {
         return;
     }
     let h = handle.clone();
     std::thread::spawn(move || {
         // Let startup (and any window it shows) settle first.
         std::thread::sleep(std::time::Duration::from_millis(1500));
+        if let Some(secs) = record {
+            crate::logging::info("probe-record: recording, speak now");
+            let out = probe::record(secs);
+            crate::logging::info(&format!("probe-record: {out}"));
+        }
         if let Some(secs) = front {
             probe::front(secs);
         }

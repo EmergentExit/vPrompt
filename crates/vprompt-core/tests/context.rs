@@ -256,6 +256,21 @@ fn local_prompt_context_uses_the_callers_turn_budget() {
 }
 
 #[test]
+fn zero_turn_budget_puts_no_context_in_the_local_prompt() {
+    // A CPU-only Mac reads ~115 prompt tokens/s: 3-4k tokens of agent/terminal/git
+    // context took 20-37 s per utterance, so that tier sends none (hotwords still use it).
+    use vprompt_core::context::vocab::NO_PROMPT_CONTEXT;
+    let turn = vprompt_core::context::claude::Turn { role: "assistant".into(), text: "B".repeat(300) };
+    let s = SessionContext { recent_turns: vec![turn], errors: vec!["boom".into()], ..Default::default() };
+    let g = GitContext { changed_files: vec!["src/a.rs".into()], functions: vec!["parse".into()], diff: "+x".into() };
+    let c = prompt_context_local(Some(&s), Some(&g), "line 1\nline 2", NO_PROMPT_CONTEXT);
+    assert!(c.agent_recent.is_empty() && c.terminal_tail.is_empty() && c.git_summary.is_empty(), "{c:?}");
+    // Any other budget still carries all three parts.
+    let c = prompt_context_local(Some(&s), Some(&g), "line 1\nline 2", 400);
+    assert!(!c.agent_recent.is_empty() && !c.terminal_tail.is_empty() && !c.git_summary.is_empty(), "{c:?}");
+}
+
+#[test]
 fn git_context_caps_many_untracked_files_keeping_the_newest() {
     use vprompt_core::context::git::MAX_CHANGED_FILES;
     let dir = tempfile::tempdir().unwrap();

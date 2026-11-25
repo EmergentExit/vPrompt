@@ -24,6 +24,36 @@ fn ngl(tier: Tier) -> &'static str {
     if tier == Tier::Cpu { "0" } else { "99" }
 }
 
+/// `-t` for the CPU tier on macOS: about 2/3 of the physical cores. Measured on a
+/// 6-core Mac VM (release -> text, plain template, warm): 6 threads (llama.cpp's
+/// default) 5.0 s, 4 threads 2.7 s, 3 threads 2.6 s, 2 threads 3.7 s. Other tiers
+/// and Windows keep llama.cpp's default.
+fn cpu_threads_for(tier: Tier, cores: usize) -> Option<usize> {
+    (cfg!(target_os = "macos") && tier == Tier::Cpu).then(|| (cores * 2).div_ceil(3).max(1))
+}
+
+/// Physical cores (`hw.physicalcpu`), else the logical count.
+fn physical_cores() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        let mut n: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        let rc = unsafe {
+            libc::sysctlbyname(c"hw.physicalcpu".as_ptr(), (&mut n as *mut libc::c_int).cast(), &mut len, std::ptr::null_mut(), 0)
+        };
+        if rc == 0 && n > 0 {
+            return n as usize;
+        }
+    }
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+}
+
+fn push_threads(a: &mut Vec<String>, tier: Tier) {
+    if let Some(t) = cpu_threads_for(tier, physical_cores()) {
+        a.extend([s("-t"), t.to_string()]);
+    }
+}
+
 pub fn asr_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
     let mut a = vec![
         s("-m"),
@@ -39,6 +69,7 @@ pub fn asr_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
     if tier == Tier::Cpu {
         a.push(s("--no-mmproj-offload"));
     }
+    push_threads(&mut a, tier);
     a
 }
 
@@ -53,6 +84,7 @@ pub fn llm_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
     a.extend(COMMON.iter().map(|x| s(x)));
     a.push(s("--jinja"));
     a.extend([s("--port"), port.to_string()]);
+    push_threads(&mut a, tier);
     a
 }
 
@@ -617,6 +649,24 @@ pub(crate) mod tests {
             llm_gguf: PathBuf::from("l.gguf"),
             server_dir: PathBuf::from("bin"),
         }
+    }
+
+    #[test]
+    fn mac_cpu_tier_uses_two_thirds_of_the_cores() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(cpu_threads_for(Tier::Cpu, 6), mac.then_some(4));
+        assert_eq!(cpu_threads_for(Tier::Cpu, 4), mac.then_some(3));
+        assert_eq!(cpu_threads_for(Tier::Cpu, 1), mac.then_some(1));
+        assert_eq!(cpu_threads_for(Tier::Gpu, 6), None);
+        assert_eq!(cpu_threads_for(Tier::GpuSmall, 6), None);
+        // GPU tiers never pass -t; the CPU tier passes it on macOS only.
+        for a in [asr_args(&set(), Tier::Gpu, 1), llm_args(&set(), Tier::GpuSmall, 1)] {
+            assert!(!a.contains(&"-t".to_string()), "{a:?}");
+        }
+        for a in [asr_args(&set(), Tier::Cpu, 1), llm_args(&set(), Tier::Cpu, 1)] {
+            assert_eq!(a.iter().filter(|x| *x == "-t").count(), usize::from(mac), "{a:?}");
+        }
+        assert!(physical_cores() >= 1);
     }
 
     #[test]

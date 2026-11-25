@@ -391,10 +391,48 @@ fn two_ports() -> Result<(u16, u16), String> {
     Err("no free ports".into())
 }
 
+/// True when the two servers load one after the other. On a CPU-only Mac (Intel or a
+/// VM without Metal) loading both at once made the LLM load 20x slower than alone
+/// (43 s vs 2 s from a shell, over the 120 s start timeout inside the app); GPU tiers
+/// and Windows keep loading in parallel.
+fn sequential_start(tier: Tier) -> bool {
+    cfg!(target_os = "macos") && tier == Tier::Cpu
+}
+
+/// macOS: one warm-up request per server before they are reported ready (see
+/// `vprompt_core::pipeline::warm_up`), so the first utterance is as fast as the next.
+#[cfg(target_os = "macos")]
+fn warm_servers(s: &Servers, lang: Lang) {
+    let u = s.urls();
+    // 1 s of silence: enough to run the audio encoder once.
+    let wav = crate::audio_proc::encode_wav(&[0.0; 16_000], crate::audio_proc::TARGET_RATE);
+    let t = Instant::now();
+    match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt.block_on(vprompt_core::pipeline::warm_up(&LlamaAsr::new(u.asr), &LlamaChat::new(u.llm), &wav, lang)),
+        Err(e) => {
+            crate::logging::warn(&format!("local warm-up skipped: {e}"));
+            return;
+        }
+    }
+    crate::logging::info(&format!("local servers warmed in {:.1}s", t.elapsed().as_secs_f32()));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn warm_servers(_s: &Servers, _lang: Lang) {}
+
 fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) -> Result<Servers, String> {
     let set = resolve_model_set(tier, urls, models_dir).map_err(|m| m.message(lang))?;
     let exe = set.server_exe();
     let (pa, pl) = two_ports()?;
+    if sequential_start(tier) {
+        let asr = LlamaServer::start(&exe, &asr_args(&set, tier, pa), pa, tier, "asr")
+            .map_err(|e| format!("asr server: {e}"))?;
+        let llm = LlamaServer::start(&exe, &llm_args(&set, tier, pl), pl, tier, "llm")
+            .map_err(|e| format!("llm server: {e}"))?;
+        let servers = Servers { asr, llm };
+        warm_servers(&servers, lang);
+        return Ok(servers);
+    }
     let (asr, llm) = std::thread::scope(|s| {
         let a = s.spawn(|| LlamaServer::start(&exe, &asr_args(&set, tier, pa), pa, tier, "asr"));
         let l = s.spawn(|| LlamaServer::start(&exe, &llm_args(&set, tier, pl), pl, tier, "llm"));
@@ -403,7 +441,10 @@ fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) ->
             l.join().unwrap_or_else(|_| Err("llm server thread panicked".into())),
         )
     });
-    Ok(Servers { asr: asr.map_err(|e| format!("asr server: {e}"))?, llm: llm.map_err(|e| format!("llm server: {e}"))? })
+    let servers =
+        Servers { asr: asr.map_err(|e| format!("asr server: {e}"))?, llm: llm.map_err(|e| format!("llm server: {e}"))? };
+    warm_servers(&servers, lang);
+    Ok(servers)
 }
 
 impl LocalRuntime {
@@ -682,6 +723,13 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn only_the_mac_cpu_tier_starts_servers_one_by_one() {
+        assert_eq!(sequential_start(Tier::Cpu), cfg!(target_os = "macos"));
+        assert!(!sequential_start(Tier::Gpu));
+        assert!(!sequential_start(Tier::GpuSmall));
     }
 
     #[tokio::test(flavor = "multi_thread")]

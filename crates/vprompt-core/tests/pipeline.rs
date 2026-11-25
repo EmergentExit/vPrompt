@@ -668,3 +668,59 @@ the meeting moved to Friday.");
     let bad = FakeLlm::chunks(&["{}"]);
     assert!(generate_output("x", Lang::Zh, "y", &bad).await.is_err());
 }
+
+#[tokio::test]
+async fn warm_up_sends_the_local_agent_prompt_and_drains_the_stream() {
+    let llm = FakeLlm::chunks(&[r#"{"clean":"好","#, r#""structured":"好"}"#]);
+    let asr = RecAsr { text: "好".into(), seen: Arc::default() };
+    vprompt_core::pipeline::warm_up(&asr, &llm, b"RIFF", Lang::Zh).await;
+    let seen = llm.seen.lock().unwrap().clone();
+    // Same system prompt and examples as a local agent utterance without context, so
+    // the server's prompt cache already holds that prefix for the first real request.
+    let want = vprompt_core::prompt::struct_prompt::build_struct_messages_with("x", &[], Lang::Zh, None, true);
+    assert_eq!(seen.len(), want.len());
+    assert_eq!(seen[..want.len() - 1], want[..want.len() - 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn warm_up_gives_up_on_errors_and_hangs() {
+    let llm = FakeLlm::new(Mode::Pending);
+    let t = tokio::time::Instant::now();
+    vprompt_core::pipeline::warm_up(&FakeAsr(Err("down".into())), &llm, b"RIFF", Lang::En).await;
+    assert!(t.elapsed() <= Duration::from_secs(61), "{:?}", t.elapsed());
+}
+
+/// Names in the final user message of the LLM call (the prompt vocabulary).
+fn vocab_in_prompt(seen: &[ChatMessage], names: &[String]) -> usize {
+    let last = &seen.last().unwrap().content;
+    names.iter().filter(|n| last.contains(n.as_str())).count()
+}
+
+#[tokio::test]
+async fn lean_local_prompt_has_no_context_and_a_short_vocab() {
+    use vprompt_core::context::vocab::{LOCAL_TURN_CHARS, NO_PROMPT_CONTEXT};
+    let names: Vec<String> = (0..30).map(|i| format!("ProjectName{i:02}")).collect();
+    let ctx = CapturedContext {
+        terminal: "cargo test\nerror: ProjectName00 failed".into(),
+        project_vocab: names.clone(),
+        ..Default::default()
+    };
+    let run_with = |turn_chars: usize| {
+        let ctx = ctx.clone();
+        async move {
+            let llm = FakeLlm::chunks(&[r#"{"clean":"好","structured":"好"}"#]);
+            let mut u = utt(Some(ctx), false);
+            u.local_turn_chars = turn_chars;
+            collect(u, &FakeAsr(Ok(TRANSCRIPT.into())), &llm).await;
+            llm.seen.lock().unwrap().clone()
+        }
+    };
+    // Lean (CPU-only Mac): no <context> block, at most 12 vocabulary words.
+    let lean = run_with(NO_PROMPT_CONTEXT).await;
+    assert!(!lean.last().unwrap().content.contains("<context>"));
+    assert!(vocab_in_prompt(&lean, &names) <= 12, "{}", vocab_in_prompt(&lean, &names));
+    // Other local tiers are unchanged: context block and the full vocabulary.
+    let full = run_with(LOCAL_TURN_CHARS).await;
+    assert!(full.last().unwrap().content.contains("<context>"));
+    assert!(vocab_in_prompt(&full, &names) > 12, "{}", vocab_in_prompt(&full, &names));
+}
