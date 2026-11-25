@@ -204,6 +204,19 @@ pub(crate) fn terminate(pid: i32, grace: Duration) {
     signal(pid, libc::SIGKILL);
 }
 
+/// Start time of `pid` in microseconds since the epoch (`pbi_start_tvsec` /
+/// `pbi_start_tvusec`), or None when there is no such process. Together with the
+/// pid it identifies one process: a reused pid has another start time.
+pub fn start_time(pid: u32) -> Option<u64> {
+    let pid = i32::try_from(pid).ok().filter(|&p| p > 1)?;
+    // SAFETY: proc_bsdinfo is plain data; zeroed is a valid value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the buffer is writable for the size passed.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    (n == size).then(|| info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+}
+
 /// True when the executable of `pid` is named `llama-server`.
 pub fn is_llama(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else { return false };
@@ -452,6 +465,21 @@ pub(crate) mod tests {
         assert!(!is_llama(other as u32));
         p.kill(fake);
         assert!(!is_llama(fake as u32), "a gone pid is never llama-server");
+    }
+
+    #[test]
+    fn start_time_identifies_a_live_process() {
+        let me = start_time(std::process::id()).expect("own start time");
+        assert_eq!(start_time(std::process::id()), Some(me), "stable");
+        let mut p = Procs::default();
+        let other = p.sleep();
+        let t = start_time(other as u32).expect("child start time");
+        assert!(t >= me, "a child starts after its parent");
+        p.kill(other);
+        assert_eq!(start_time(other as u32), None, "a gone pid has no start time");
+        for bad in [0, 1, u32::MAX] {
+            assert_eq!(start_time(bad), None, "{bad}");
+        }
     }
 
     /// Re-entry point: with VPROMPT_TEST_WATCHDOG="<app> <child>" this test
