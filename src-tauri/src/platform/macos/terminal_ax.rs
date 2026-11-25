@@ -13,6 +13,8 @@ const TERMINAL: &str = "com.apple.Terminal";
 const ITERM2: &str = "com.googlecode.iterm2";
 /// Upper bound on AX nodes visited while looking for the text area.
 const MAX_NODES: usize = 2000;
+/// Total time budget for the AX search (each AX call has its own 0.5 s timeout).
+const AX_DEADLINE: Duration = Duration::from_millis(1500);
 /// The AppleScript fallback never blocks longer than this.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -29,10 +31,12 @@ pub(crate) fn pick_text(ax: Option<String>, script: impl FnOnce() -> Option<Stri
 }
 
 /// Depth-first search from `root` (pre-order, children in order) for the first
-/// node matching `is_target`, visiting at most `limit` nodes.
+/// node matching `is_target`, visiting at most `limit` nodes and stopping as
+/// soon as `expired()` is true (checked before every node).
 fn find_first<T>(
     root: T,
     limit: usize,
+    expired: impl Fn() -> bool,
     is_target: impl Fn(&T) -> bool,
     children: impl Fn(&T) -> Vec<T>,
 ) -> Option<T> {
@@ -40,7 +44,7 @@ fn find_first<T>(
     let mut seen = 0;
     while let Some(node) = stack.pop() {
         seen += 1;
-        if seen > limit {
+        if seen > limit || expired() {
             return None;
         }
         if is_target(&node) {
@@ -62,9 +66,11 @@ fn ax_text(pid: u32, window_id: u32) -> Option<String> {
     } else {
         ax::windows(&app).into_iter().find(|w| ax::window_id(w) == Some(window_id))?
     };
+    let start = Instant::now();
     let area = find_first(
         win,
         MAX_NODES,
+        || start.elapsed() >= AX_DEADLINE,
         |n| ax::string_attr(n, "AXRole").as_deref() == Some("AXTextArea"),
         ax::children,
     )?;
@@ -200,10 +206,31 @@ mod tests {
             _ => vec![],
         };
         let visited = std::cell::RefCell::new(Vec::new());
-        let found = find_first(1u32, 2000, |n| { visited.borrow_mut().push(*n); *n == 4 }, kids);
+        let found = find_first(1u32, 2000, || false, |n| { visited.borrow_mut().push(*n); *n == 4 }, kids);
         assert_eq!(found, Some(4));
         assert_eq!(*visited.borrow(), vec![1, 2, 4]);
-        assert_eq!(find_first(1u32, 2, |n| *n == 4, kids), None);
+        assert_eq!(find_first(1u32, 2, || false, |n| *n == 4, kids), None);
+    }
+
+    #[test]
+    fn ax_search_stops_at_deadline() {
+        // Every node visit advances a fake clock by 1 s; the deadline is 3 s.
+        let clock = std::cell::Cell::new(0u32);
+        let visits = std::cell::Cell::new(0u32);
+        let kids = |_: &u32| vec![0u32, 0];
+        let found = find_first(
+            0u32,
+            2000,
+            || clock.get() >= 3,
+            |_| {
+                visits.set(visits.get() + 1);
+                clock.set(clock.get() + 1);
+                false
+            },
+            kids,
+        );
+        assert_eq!(found, None);
+        assert_eq!(visits.get(), 3);
     }
 
     /// Live: reads the Terminal.app window of the pid in `VPROMPT_TERMINAL_PID` through
