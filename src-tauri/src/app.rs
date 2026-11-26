@@ -1451,8 +1451,8 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
                 let s = probe::window_state(&h, overlay::OVERLAY_LABEL).unwrap_or_default();
                 let (front, _) = probe::front_textedit();
                 crate::logging::info(&format!(
-                    "probe-overlay[{round}]: shown={} key={} app_active={} front_pid={}",
-                    s.visible, s.key, s.app_active, pid(front)
+                    "probe-overlay[{round}]: shown={} key={} app_active={} front_pid={} on_active_space={} occlusion_visible={} level={} behavior={:#x}",
+                    s.visible, s.key, s.app_active, pid(front), s.on_active_space, s.occlusion_visible, s.level, s.behavior
                 ));
                 // Esc calls the `cancel` command, which runs `cancel` on a worker thread.
                 st.controller.cancel();
