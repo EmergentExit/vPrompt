@@ -6,7 +6,8 @@ use futures::StreamExt;
 use tokio::time::Instant;
 
 use super::analysis::{
-    Analysis, Stance, MIN_REPLIES, analysis_schema, option_schema, parse_analysis, parse_option, parse_rewrite, rewrite_schema,
+    Analysis, MIN_REPLIES, PartialAnalysis, Stance, analysis_schema, option_schema, parse_analysis, parse_option, parse_rewrite,
+    partial_analysis, rewrite_schema,
 };
 use super::conversation::Conversation;
 use super::prompt::{build_analysis_messages, build_repair_messages, build_rewrite_messages};
@@ -29,9 +30,31 @@ pub const MAX_REPAIRS: usize = 2;
 /// two replies). `cloud` redacts secrets and uses the strict schema. Then the
 /// quality pass: each failing reply is regenerated once for its slot.
 pub async fn analyze(conv: &Conversation, lang: Lang, cloud: bool, llm: &dyn ChatStream) -> Result<Analysis, String> {
+    analyze_streaming(conv, lang, cloud, llm, MAX_REPAIRS, &|_| {}).await
+}
+
+/// Repair calls the app allows: none on a local model, where each one costs
+/// several seconds; a reply that fails the checks is dropped instead.
+pub fn repairs_for(cloud: bool) -> usize {
+    if cloud { MAX_REPAIRS } else { 0 }
+}
+
+/// `analyze` with at most `max_repairs` repair calls, reporting what the
+/// analysis call has produced so far: `on_partial` gets the finished fields
+/// and replies each time they change, so they can be shown while the rest is
+/// still generated. The returned analysis is the final word (the quality pass
+/// may drop or replace replies that were reported).
+pub async fn analyze_streaming(
+    conv: &Conversation,
+    lang: Lang,
+    cloud: bool,
+    llm: &dyn ChatStream,
+    max_repairs: usize,
+    on_partial: &(dyn Fn(&PartialAnalysis) + Send + Sync),
+) -> Result<Analysis, String> {
     let deadline = Instant::now() + ANALYZE_DEADLINE;
-    let a = analyze_once(conv, lang, cloud, llm, deadline).await?;
-    Ok(repair(a, conv, lang, cloud, llm, deadline).await)
+    let a = analyze_once_with(conv, lang, cloud, llm, deadline, on_partial).await?;
+    Ok(repair(a, conv, lang, cloud, llm, deadline, max_repairs).await)
 }
 
 /// The analysis call (with its one retry) without the quality pass (the eval
@@ -43,13 +66,34 @@ pub async fn analyze_once(
     llm: &dyn ChatStream,
     deadline: Instant,
 ) -> Result<Analysis, String> {
+    analyze_once_with(conv, lang, cloud, llm, deadline, &|_| {}).await
+}
+
+async fn analyze_once_with(
+    conv: &Conversation,
+    lang: Lang,
+    cloud: bool,
+    llm: &dyn ChatStream,
+    deadline: Instant,
+    on_partial: &(dyn Fn(&PartialAnalysis) + Send + Sync),
+) -> Result<Analysis, String> {
+    let last = std::sync::Mutex::new(PartialAnalysis::default());
+    let on_raw = |raw: &str| {
+        let p = partial_analysis(raw);
+        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        if *l != p {
+            *l = p.clone();
+            drop(l);
+            on_partial(&p);
+        }
+    };
     let msgs = build_analysis_messages(conv, lang, cloud);
     // OpenAI strict mode gets the flat schema; llama-server's grammar pins the stance slots.
     let schema = analysis_schema(!cloud, is_vague(&conv.target_text()));
     let chars = conv.target_text().chars().count() + conv.context.iter().map(|m| m.text.chars().count()).sum::<usize>();
     let mut last = String::new();
     for _ in 0..2 {
-        let raw = collect(llm, &msgs, &schema, chars, deadline).await?;
+        let raw = collect(llm, &msgs, &schema, chars, deadline, &on_raw).await?;
         match parse_analysis(&raw) {
             Ok(a) => return Ok(a),
             Err(e) => last = e,
@@ -125,6 +169,7 @@ async fn repair(
     cloud: bool,
     llm: &dyn ChatStream,
     deadline: Instant,
+    max_repairs: usize,
 ) -> Analysis {
     let message = conv.target_text();
     let source =
@@ -135,7 +180,7 @@ async fn repair(
     order.sort_by_key(|&i| (std::cmp::Reverse(issues[i].len()), i));
     let mut calls = 0;
     for i in order {
-        if issues[i].is_empty() || calls >= MAX_REPAIRS {
+        if issues[i].is_empty() || calls >= max_repairs {
             continue;
         }
         calls += 1;
@@ -144,7 +189,7 @@ async fn repair(
         let old = &a.replies[i];
         let msgs = build_repair_messages(conv, lang, cloud, old.stance, &others, &old.text, &issues[i]);
         let until = deadline.min(Instant::now() + REPAIR_DEADLINE);
-        let Ok(raw) = collect(llm, &msgs, &option_schema(), old.text.chars().count() + message.chars().count(), until).await
+        let Ok(raw) = collect(llm, &msgs, &option_schema(), old.text.chars().count() + message.chars().count(), until, &|_| {}).await
         else {
             continue;
         };
@@ -175,6 +220,23 @@ async fn repair(
     a
 }
 
+/// Pre-reads the local analysis prompt so the first reply analysis finds its
+/// system prompt cached on the server. Stops after the first token (dropping
+/// the stream cancels the request); errors and hangs are ignored.
+pub async fn warm_up_analysis(lang: Lang, llm: &dyn ChatStream) {
+    let text = match lang {
+        Lang::Zh => "你好",
+        Lang::En => "Hi",
+    };
+    let Some(conv) = Conversation::from_selection(text) else { return };
+    let msgs = build_analysis_messages(&conv, lang, false);
+    let schema = analysis_schema(true, false);
+    let deadline = Instant::now() + ANALYZE_DEADLINE;
+    if let Ok(Ok(mut stream)) = tokio::time::timeout_at(deadline, llm.stream(&msgs, &schema, text.chars().count())).await {
+        let _ = tokio::time::timeout_at(deadline, stream.next()).await;
+    }
+}
+
 /// Rewrites `reply` by the spoken `instruction`.
 pub async fn rewrite(
     message: &str,
@@ -186,7 +248,7 @@ pub async fn rewrite(
 ) -> Result<String, String> {
     let msgs = build_rewrite_messages(message, reply, instruction, lang, cloud);
     let deadline = Instant::now() + REWRITE_DEADLINE;
-    let raw = collect(llm, &msgs, &rewrite_schema(), reply.chars().count() + instruction.chars().count(), deadline).await?;
+    let raw = collect(llm, &msgs, &rewrite_schema(), reply.chars().count() + instruction.chars().count(), deadline, &|_| {}).await?;
     parse_rewrite(&raw)
 }
 
@@ -197,6 +259,7 @@ async fn collect(
     schema: &serde_json::Value,
     chars: usize,
     deadline: Instant,
+    on_raw: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<String, String> {
     let mut stream = match tokio::time::timeout_at(deadline, llm.stream(msgs, schema, chars)).await {
         Ok(Ok(s)) => s,
@@ -211,6 +274,7 @@ async fn collect(
                 if looping(&raw) {
                     return Err("model: output loops".into());
                 }
+                on_raw(&raw);
             }
             Ok(Some(Err(e))) => return Err(format!("model: {e}")),
             Ok(None) => return Ok(raw),
@@ -468,8 +532,47 @@ mod tests {
         let llm = Script::new(vec![ask(&GOOD)]);
         analyze(&c, Lang::Zh, false, &llm).await.unwrap();
         let seen = llm.seen.lock().unwrap();
+        // Local: the grammar pins the clarify slot; the (cached) prompt says when.
         assert_eq!(seen[0].1, analysis_schema(true, true));
-        assert!(seen[0].0[0].content.contains("ask: accept → conditional → defer → clarify"), "{}", seen[0].0[0].content);
+        assert!(seen[0].0[0].content.contains("ask 的最后一个立场换成 clarify"), "{}", seen[0].0[0].content);
+    }
+
+    #[tokio::test]
+    async fn replies_are_reported_while_the_analysis_streams() {
+        let llm = Script::new(vec![ask(&GOOD)]);
+        let seen: std::sync::Mutex<Vec<PartialAnalysis>> = std::sync::Mutex::new(Vec::new());
+        let a = analyze_streaming(&conv(), Lang::Zh, false, &llm, 0, &|p| seen.lock().unwrap().push(p.clone())).await.unwrap();
+        let seen = seen.into_inner().unwrap();
+        // Reported one step at a time: intent and risk first, then each reply.
+        let counts: Vec<usize> = seen.iter().map(|p| p.replies.len()).collect();
+        assert_eq!(counts.iter().copied().filter(|&n| n > 0).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        assert!(seen.iter().any(|p| p.intent.is_some() && p.replies.is_empty()), "intent before the first reply");
+        assert!(seen.windows(2).all(|w| w[0] != w[1]), "only changes are reported");
+        let last = seen.last().unwrap();
+        assert_eq!(last.replies, a.replies);
+        assert_eq!(last.intent.as_deref(), Some(a.intent.as_str()));
+    }
+
+    #[tokio::test]
+    async fn local_analysis_makes_no_repair_call_and_drops_failing_replies() {
+        assert_eq!(repairs_for(false), 0);
+        assert_eq!(repairs_for(true), MAX_REPAIRS);
+        let llm = Script::new(vec![ask(&[GOOD[0], GOOD[1], ECHO, GOOD[3]]), option("我先确认，[时间]前回你。")]);
+        let a = analyze_streaming(&conv(), Lang::Zh, false, &llm, repairs_for(false), &|_| {}).await.unwrap();
+        assert_eq!(llm.calls(), 1);
+        let texts: Vec<&str> = a.replies.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec![GOOD[0], GOOD[1], GOOD[3]]);
+    }
+
+    #[tokio::test]
+    async fn warm_up_sends_the_local_analysis_prompt_once() {
+        let llm = Script::new(vec![ask(&GOOD)]);
+        warm_up_analysis(Lang::Zh, &llm).await;
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, analysis_schema(true, false));
+        let real = build_analysis_messages(&conv(), Lang::Zh, false);
+        assert_eq!(seen[0].0[0].content, real[0].content, "same system prompt as a real analysis");
     }
 
     #[tokio::test]

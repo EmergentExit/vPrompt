@@ -178,6 +178,8 @@ export type ReplyEvent =
   | { kind: "reading" }
   | { kind: "analyzing"; quote: ReplyQuote; source: "teams_uia" | "selection"; msgs: number }
   | { kind: "choices"; intent: string; risk: { level: RiskLevel; reason: string }; replies: ReplyChoice[] }
+  /** While analysing: what is finished so far (finished replies can be picked). */
+  | { kind: "partial"; intent: string; risk: { level: RiskLevel; reason: string } | null; replies: ReplyChoice[] }
   | { kind: "notice"; message: string }
   | { kind: "failed"; message: string }
   | { kind: "editing"; text: string; message?: string | null }

@@ -399,8 +399,9 @@ fn sequential_start(tier: Tier) -> bool {
     cfg!(target_os = "macos") && tier == Tier::Cpu
 }
 
-/// macOS: one warm-up request per server before they are reported ready (see
-/// `vprompt_core::pipeline::warm_up`), so the first utterance is as fast as the next.
+/// macOS: warm-up requests before the servers are reported ready (see
+/// `vprompt_core::pipeline::warm_up` and `reply::run::warm_up_analysis`), so the
+/// first utterance and the first reply analysis are as fast as the next.
 #[cfg(target_os = "macos")]
 fn warm_servers(s: &Servers, lang: Lang) {
     let u = s.urls();
@@ -408,7 +409,13 @@ fn warm_servers(s: &Servers, lang: Lang) {
     let wav = crate::audio_proc::encode_wav(&[0.0; 16_000], crate::audio_proc::TARGET_RATE);
     let t = Instant::now();
     match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt.block_on(vprompt_core::pipeline::warm_up(&LlamaAsr::new(u.asr), &LlamaChat::new(u.llm), &wav, lang)),
+        Ok(rt) => rt.block_on(async {
+            let llm = LlamaChat::new(u.llm);
+            // The reply prompt first: the dictation prompt then holds the slot,
+            // and the reply prompt waits in the server's prompt cache.
+            vprompt_core::reply::run::warm_up_analysis(lang, &llm).await;
+            vprompt_core::pipeline::warm_up(&LlamaAsr::new(u.asr), &llm, &wav, lang).await
+        }),
         Err(e) => {
             crate::logging::warn(&format!("local warm-up skipped: {e}"));
             return;

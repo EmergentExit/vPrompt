@@ -15,10 +15,10 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use vprompt_core::prompt::lang::Lang;
-use vprompt_core::reply::analysis::{Analysis, Source, reply_line};
+use vprompt_core::reply::analysis::{Analysis, PartialAnalysis, Risk, RiskLevel, Source, reply_line};
 use vprompt_core::reply::conversation::{Conversation, parse_snapshot, target_block, trusted};
 use vprompt_core::reply::prompt::reply_lang;
-use vprompt_core::reply::run::{analyze, rewrite};
+use vprompt_core::reply::run::{analyze_streaming, repairs_for, rewrite};
 use vprompt_core::template as tpl;
 
 use super::{Controller, HIDE_AFTER_COPY, MAX_HOLD, MIN_HOLD, State, lock, prepare};
@@ -71,6 +71,9 @@ pub struct ReplyState {
     lang: Option<Lang>,
     cloud: bool,
     analysis: Option<Analysis>,
+    /// What the analysis call has produced so far (shown while it streams;
+    /// its finished replies can already be picked).
+    partial: PartialAnalysis,
     /// Text of the edit box (synced by the UI).
     draft: String,
     /// Bumped per rewrite; a late result of an older one is dropped.
@@ -94,6 +97,26 @@ fn quote_json(c: &Conversation) -> Value {
     json!({"author": c.target_author(), "time": c.target_time(), "text": c.target_text()})
 }
 
+fn partial_json(p: &PartialAnalysis) -> Value {
+    json!({
+        "kind": "partial",
+        "intent": p.intent.as_deref().unwrap_or(""),
+        "risk": p.risk.as_ref().map(|r| json!({"level": r.level.as_str(), "reason": r.reason})),
+        "replies": p.replies.iter().map(|r| json!({"stance": r.stance.map(|s| s.as_str()), "text": r.text, "reason": r.reason, "analysis": r.analysis})).collect::<Vec<_>>(),
+    })
+}
+
+/// The choices picked while the analysis was still streaming, as an analysis.
+fn analysis_of(p: &PartialAnalysis) -> Analysis {
+    Analysis {
+        intent: p.intent.clone().unwrap_or_default(),
+        kind: None,
+        // Local models write the replies first: the risk may not be known yet.
+        risk: p.risk.clone().unwrap_or(Risk { level: RiskLevel::Medium, reason: String::new() }),
+        replies: p.replies.clone(),
+    }
+}
+
 fn analysis_json(a: &Analysis) -> Value {
     json!({
         "kind": "choices",
@@ -115,10 +138,14 @@ impl Controller {
     }
 
     fn reply_log(&self, seq: u64, source: Source, msgs: usize, a: Option<&Analysis>) {
+        self.reply_log_parts(seq, source, msgs, a.map(|a| a.risk.level), a.map(|a| a.replies.len()).unwrap_or(0));
+    }
+
+    fn reply_log_parts(&self, seq: u64, source: Source, msgs: usize, risk: Option<RiskLevel>, choices: usize) {
         let line = {
             let st = lock(&self.st);
             let ms = st.reply.started.map(|t| self.d.clock.now().saturating_duration_since(t).as_millis()).unwrap_or(0);
-            reply_line(source, msgs, a.map(|a| a.risk.level), a.map(|a| a.replies.len()).unwrap_or(0), ms)
+            reply_line(source, msgs, risk, choices, ms)
         };
         crate::logging::info(&line);
         self.reply_if(seq, |r| r.last_line = line);
@@ -180,6 +207,7 @@ impl Controller {
             r.conv = None;
             r.source = None;
             r.analysis = None;
+            r.partial = PartialAnalysis::default();
             r.draft.clear();
             r.started = Some(self.d.clock.now());
             crate::logging::info(&format!("reply hotkey: press (foreground {fg:?}, own window: {own})"));
@@ -285,7 +313,9 @@ impl Controller {
             }
         };
         let lang = reply_lang(&conv, ui_lang);
-        let r = analyze(&conv, lang, clients.cloud, clients.llm.as_ref()).await;
+        let me = self.clone();
+        let on_partial = move |p: &PartialAnalysis| me.reply_partial(seq, p);
+        let r = analyze_streaming(&conv, lang, clients.cloud, clients.llm.as_ref(), repairs_for(clients.cloud), &on_partial).await;
         let ok = self.reply_if(seq, |st| {
             st.lang = Some(lang);
             st.cloud = clients.cloud;
@@ -310,22 +340,69 @@ impl Controller {
         }
     }
 
-    /// A choice (0-based) was picked: its text goes into the edit box.
+    /// The analysis call produced more (fields or a finished reply): show it.
+    fn reply_partial(&self, seq: u64, p: &PartialAnalysis) {
+        let first = self
+            .reply_if(seq, |r| {
+                if r.stage != Stage::Analyzing {
+                    return None;
+                }
+                let first = r.partial.replies.is_empty() && !p.replies.is_empty();
+                r.partial = p.clone();
+                Some((first, r.started))
+            })
+            .flatten();
+        let Some((first, started)) = first else { return };
+        if first {
+            let ms = started.map(|t| self.d.clock.now().saturating_duration_since(t).as_millis()).unwrap_or(0);
+            crate::logging::info(&format!("reply: first choice after {ms} ms"));
+        }
+        self.reply_emit(partial_json(p));
+    }
+
+    /// A choice (0-based) was picked: its text goes into the edit box. While
+    /// the analysis still streams, a finished reply can be picked: the rest of
+    /// the analysis is then dropped and the shown replies become the choices.
     pub fn reply_pick(&self, index: usize) -> Result<String, String> {
         let _op = lock(&self.ops);
-        let mut st = lock(&self.st);
-        let r = &mut st.reply;
-        if r.stage != Stage::Choices {
-            return Err("reply: no choices on screen".into());
-        }
-        let text = r
-            .analysis
-            .as_ref()
-            .and_then(|a| a.replies.get(index))
-            .map(|o| o.text.clone())
-            .ok_or_else(|| "reply: no such choice".to_string())?;
-        r.draft = text.clone();
-        r.stage = Stage::Editing;
+        let early = {
+            let mut st = lock(&self.st);
+            let r = &mut st.reply;
+            match r.stage {
+                Stage::Choices => {
+                    let text = r
+                        .analysis
+                        .as_ref()
+                        .and_then(|a| a.replies.get(index))
+                        .map(|o| o.text.clone())
+                        .ok_or_else(|| "reply: no such choice".to_string())?;
+                    r.draft = text.clone();
+                    r.stage = Stage::Editing;
+                    return Ok(text);
+                }
+                Stage::Analyzing => {
+                    let text = r
+                        .partial
+                        .replies
+                        .get(index)
+                        .map(|o| o.text.clone())
+                        .ok_or_else(|| "reply: no such choice".to_string())?;
+                    if let Some(t) = r.task.take() {
+                        t.abort();
+                    }
+                    let a = analysis_of(&r.partial);
+                    let (risk, choices) = (r.partial.risk.as_ref().map(|x| x.level), a.replies.len());
+                    r.analysis = Some(a);
+                    r.draft = text.clone();
+                    r.stage = Stage::Editing;
+                    let msgs = r.conv.as_ref().map_or(0, |c| c.len());
+                    (text, r.seq, r.source.unwrap_or(Source::None), msgs, risk, choices)
+                }
+                _ => return Err("reply: no choices on screen".into()),
+            }
+        };
+        let (text, seq, source, msgs, risk, choices) = early;
+        self.reply_log_parts(seq, source, msgs, risk, choices);
         Ok(text)
     }
 
@@ -660,6 +737,8 @@ mod tests {
         /// Reply 3 asks the message back (the quality pass repairs it).
         echo: bool,
         repair_delay: Duration,
+        /// Non-zero: the analysis streams in small chunks this far apart.
+        chunk_delay: Duration,
         seen: Mutex<Vec<(String, String)>>,
     }
     impl ReplyChat {
@@ -673,6 +752,7 @@ mod tests {
                 replies: 4,
                 echo: false,
                 repair_delay: Duration::ZERO,
+                chunk_delay: Duration::ZERO,
                 seen: Mutex::new(vec![]),
             })
         }
@@ -683,6 +763,18 @@ mod tests {
                 replies: 4,
                 echo: true,
                 repair_delay,
+                chunk_delay: Duration::ZERO,
+                seen: Mutex::new(vec![]),
+            })
+        }
+        fn streaming(chunk_delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                analysis_delay: Duration::ZERO,
+                rewrite_delay: Duration::ZERO,
+                replies: 4,
+                echo: false,
+                repair_delay: Duration::ZERO,
+                chunk_delay,
                 seen: Mutex::new(vec![]),
             })
         }
@@ -724,6 +816,17 @@ mod tests {
                 tokio::time::sleep(self.rewrite_delay).await;
                 json!({"text": "改写后的回复"}).to_string()
             };
+            if analysis && !self.chunk_delay.is_zero() {
+                let chunks: Vec<String> =
+                    body.chars().collect::<Vec<_>>().chunks(12).map(|c| c.iter().collect()).collect();
+                let delay = self.chunk_delay;
+                return Ok(futures::stream::iter(chunks)
+                    .then(move |c| async move {
+                        tokio::time::sleep(delay).await;
+                        Ok(c)
+                    })
+                    .boxed());
+            }
             Ok(futures::stream::iter(vec![Ok(body)]).boxed())
         }
     }
@@ -808,7 +911,7 @@ mod tests {
         to_choices(&r).await;
         assert_eq!(*r.chat.reads.lock().unwrap(), vec![TEAMS_HWND]);
         assert_eq!(r.selection.calls.load(Ordering::SeqCst), 0, "no Ctrl+C when Teams was readable");
-        assert_eq!(kinds(&r), vec!["reading", "analyzing", "choices"]);
+        assert_eq!(kinds(&r), vec!["reading", "analyzing", "partial", "choices"]);
         let q = last_reply(&r, "analyzing").unwrap();
         assert_eq!(q["quote"]["text"], MSG);
         assert_eq!(q["quote"]["author"], "王经理");
@@ -1026,10 +1129,12 @@ mod tests {
     async fn a_failing_reply_is_repaired_before_the_choices_show() {
         let chat = ReplyChat::echoing(Duration::ZERO);
         let r = reply_rig(chat.clone(), "ms-teams.exe");
+        // Repairs are a cloud feature (each costs seconds on a local model).
+        r.backend.cloud.store(true, Ordering::SeqCst);
         *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
         to_choices(&r).await;
         assert_eq!(chat.requests("repair").len(), 1);
-        assert_eq!(kinds(&r), vec!["reading", "analyzing", "choices"], "one choices event, after the repair");
+        assert_eq!(kinds(&r), vec!["reading", "analyzing", "partial", "choices"], "one choices event, after the repair");
         let c = last_reply(&r, "choices").unwrap();
         assert_eq!(c["replies"][2]["text"], "我先确认影响范围，[时间]前给你准话");
         assert_eq!(c["replies"][2]["stance"], "defer");
@@ -1042,6 +1147,7 @@ mod tests {
     async fn discard_during_a_repair_drops_the_late_result() {
         let chat = ReplyChat::echoing(Duration::from_millis(300));
         let r = reply_rig(chat.clone(), "ms-teams.exe");
+        r.backend.cloud.store(true, Ordering::SeqCst);
         *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
         press(&r).await;
         wait_until("repair", 5, || !chat.requests("repair").is_empty()).await;
@@ -1049,6 +1155,60 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(r.c.reply_stage(), Stage::Idle);
         assert!(!kinds(&r).contains(&"choices".to_string()), "{:?}", kinds(&r));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replies_show_while_the_analysis_streams_and_can_be_picked_early() {
+        let chat = ReplyChat::streaming(Duration::from_millis(25));
+        let r = reply_rig(chat.clone(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        press(&r).await;
+        let first = || last_reply(&r, "partial").is_some_and(|p| !p["replies"].as_array().unwrap().is_empty());
+        wait_until("first reply", 5, first).await;
+        assert_eq!(r.c.reply_stage(), Stage::Analyzing, "still streaming");
+        let p = last_reply(&r, "partial").unwrap();
+        assert_eq!(p["intent"], "催上线");
+        assert_eq!(p["risk"]["level"], "high");
+        assert_eq!(p["replies"][0]["text"], "好的，我[时间]前确认");
+        // Picked before the analysis ends: the rest is dropped.
+        assert_eq!(r.c.reply_pick(0).unwrap(), "好的，我[时间]前确认");
+        assert_eq!(r.c.reply_stage(), Stage::Editing);
+        assert!(r.c.reply_pick(3).is_err(), "only while choosing");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(r.c.reply_stage(), Stage::Editing);
+        assert!(!kinds(&r).contains(&"choices".to_string()), "{:?}", kinds(&r));
+        // The test model writes intent and risk first, so the risk is known.
+        assert!(r.c.last_reply_line().starts_with("reply_assist: source=teams_uia msgs=3 risk=h choices="), "{}", r.c.last_reply_line());
+        // Back shows the replies that were there.
+        r.c.reply_back().unwrap();
+        assert_eq!(r.c.reply_stage(), Stage::Choices);
+        assert_eq!(r.c.reply_pick(0).unwrap(), "好的，我[时间]前确认");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reply_that_is_not_picked_early_ends_in_the_choices() {
+        let chat = ReplyChat::streaming(Duration::from_millis(5));
+        let r = reply_rig(chat.clone(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        to_choices(&r).await;
+        let k = kinds(&r);
+        let partials = k.iter().filter(|x| *x == "partial").count();
+        assert!(partials >= 5, "intent, risk and each reply: {k:?}");
+        assert_eq!(k.last().map(String::as_str), Some("choices"));
+        assert_eq!(last_reply(&r, "choices").unwrap()["replies"].as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_failing_reply_is_dropped_without_a_repair_call() {
+        let chat = ReplyChat::echoing(Duration::ZERO);
+        let r = reply_rig(chat.clone(), "ms-teams.exe");
+        *r.chat.snap.lock().unwrap() = Some(teams_snapshot());
+        to_choices(&r).await;
+        assert!(chat.requests("repair").is_empty());
+        let c = last_reply(&r, "choices").unwrap();
+        let texts: Vec<&str> = c["replies"].as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
+        assert_eq!(texts.len(), 3);
+        assert!(!texts.contains(&"我在确认，周五前能上线吗？"), "{texts:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

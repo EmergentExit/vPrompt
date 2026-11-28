@@ -40,6 +40,9 @@ export function replyReducer(s: ReplyUi, a: ReplyAction): ReplyUi {
       return { ...s, stage: "analyzing", quote: a.quote, source: a.source };
     case "choices":
       return { ...s, stage: "choices", intent: a.intent, risk: a.risk, replies: a.replies, message: "" };
+    case "partial":
+      // Only while analysing (a late one after an early pick is ignored).
+      return s.stage === "analyzing" ? { ...s, intent: a.intent, risk: a.risk, replies: a.replies } : s;
     case "notice":
       return { ...s, stage: "notice", message: a.message };
     case "failed":
@@ -115,7 +118,8 @@ export default function ReplyOverlay({
 
   const pick = useCallback(
     (i: number) => {
-      if (s.stage !== "choices" || i >= s.replies.length) return;
+      // A finished reply can be picked while the rest is still being written.
+      if ((s.stage !== "choices" && s.stage !== "analyzing") || i >= s.replies.length) return;
       setError("");
       api
         .replyPick(i)
@@ -145,6 +149,7 @@ export default function ReplyOverlay({
     const onKey = (e: KeyboardEvent) => {
       switch (s.stage) {
         case "choices":
+        case "analyzing":
           if (/^[1-4]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
             e.preventDefault();
             pick(Number(e.key) - 1);
@@ -204,7 +209,7 @@ export default function ReplyOverlay({
               ? t.replyCopied
               : "";
   const hints =
-    s.stage === "choices"
+    s.stage === "choices" || (s.stage === "analyzing" && s.replies.length > 0)
       ? t.replyHintsChoices
       : s.stage === "editing"
         ? t.replyHintsEdit(keyLabel(hotkey))
@@ -243,7 +248,10 @@ export default function ReplyOverlay({
         <div className="rp-meta">
           <div className="rp-intent">
             <span className="rp-k">{t.replyIntent}</span>
-            <span className={s.intent ? "" : "rp-skel"}>{s.intent || " "}</span>
+            {/* Local models write intent and risk after the replies: a pick can come first. */}
+            <span className={s.intent || s.stage !== "analyzing" ? "" : "rp-skel"}>
+              {s.intent || (s.stage === "analyzing" ? " " : "—")}
+            </span>
           </div>
           <div className="rp-risk">
             <span className="rp-k">{t.replyRisk}</span>
@@ -252,8 +260,10 @@ export default function ReplyOverlay({
                 <span className={"rp-badge " + s.risk.level}>{t[`risk_${s.risk.level}` as "risk_low"]}</span>
                 <span>{s.risk.reason}</span>
               </>
-            ) : (
+            ) : s.stage === "analyzing" ? (
               <span className="rp-skel">{" "}</span>
+            ) : (
+              <span>—</span>
             )}
           </div>
         </div>
@@ -281,8 +291,12 @@ export default function ReplyOverlay({
                     <div className="rp-why">
                       <span className="rp-k">{t.replyReason}</span>
                       {r.reason}
-                      <span className="rp-k">{t.replyAnalysis}</span>
-                      {r.analysis}
+                      {r.analysis && (
+                        <>
+                          <span className="rp-k">{t.replyAnalysis}</span>
+                          {r.analysis}
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

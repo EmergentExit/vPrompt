@@ -195,7 +195,21 @@ impl Source {
     }
 }
 
-fn reply_item(stance: Value) -> Value {
+/// One reply of the analysis schema. `lean` (local models) leaves out the
+/// `analysis` sentence: at ~20 tokens/s on a CPU it costs several seconds.
+fn reply_item(stance: Value, lean: bool) -> Value {
+    if lean {
+        return json!({
+            "type": "object",
+            "properties": {
+                "stance": stance,
+                "text": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["stance", "text", "reason"],
+            "additionalProperties": false,
+        });
+    }
     json!({
         "type": "object",
         "properties": {
@@ -209,23 +223,27 @@ fn reply_item(stance: Value) -> Value {
     })
 }
 
-fn analysis_object(kind: Value, replies: Value) -> Value {
-    json!({
+fn analysis_object(kind: Value, replies: Value, replies_first: bool) -> Value {
+    let risk = json!({
         "type": "object",
         "properties": {
-            "intent": {"type": "string"},
-            "risk": {
-                "type": "object",
-                "properties": {
-                    "level": {"type": "string", "enum": RISK_LEVELS},
-                    "reason": {"type": "string"},
-                },
-                "required": ["level", "reason"],
-                "additionalProperties": false,
-            },
-            "kind": kind,
-            "replies": replies,
+            "level": {"type": "string", "enum": RISK_LEVELS},
+            "reason": {"type": "string"},
         },
+        "required": ["level", "reason"],
+        "additionalProperties": false,
+    });
+    if replies_first {
+        return json!({
+            "type": "object",
+            "properties": {"kind": kind, "replies": replies, "intent": {"type": "string"}, "risk": risk},
+            "required": ["kind", "replies", "intent", "risk"],
+            "additionalProperties": false,
+        });
+    }
+    json!({
+        "type": "object",
+        "properties": {"intent": {"type": "string"}, "risk": risk, "kind": kind, "replies": replies},
         "required": ["intent", "risk", "kind", "replies"],
         "additionalProperties": false,
     })
@@ -237,13 +255,16 @@ fn analysis_object(kind: Value, replies: Value) -> Value {
 ///   `stance` are enums; the parser and the quality pass check the rest.
 /// - `bounded == true` (llama-server grammar): one alternative per kind whose
 ///   `replies` is a tuple with the stances of `Kind::plan` as constants, so the
-///   model picks the kind and then fills the slots in order.
+///   model picks the kind and then fills the slots in order. Its replies are
+///   lean (no `analysis`, see `reply_item`) and come first, before `intent`
+///   and `risk`, so the first one can be shown after ~2 s on a CPU.
 /// `vague`: the message is a vague request (`Kind::plan_for`).
 pub fn analysis_schema(bounded: bool, vague: bool) -> Value {
     if !bounded {
         return analysis_object(
             json!({"type": "string", "enum": KINDS.map(Kind::as_str)}),
-            json!({"type": "array", "items": reply_item(json!({"type": "string", "enum": STANCES.map(Stance::as_str)}))}),
+            json!({"type": "array", "items": reply_item(json!({"type": "string", "enum": STANCES.map(Stance::as_str)}), false)}),
+            false,
         );
     }
     let alts: Vec<Value> = KINDS
@@ -251,10 +272,11 @@ pub fn analysis_schema(bounded: bool, vague: bool) -> Value {
         .map(|k| {
             let plan = k.plan_for(vague);
             let items: Vec<Value> =
-                plan.iter().map(|s| reply_item(json!({"type": "string", "const": s.as_str()}))).collect();
+                plan.iter().map(|s| reply_item(json!({"type": "string", "const": s.as_str()}), true)).collect();
             analysis_object(
                 json!({"type": "string", "const": k.as_str()}),
                 json!({"type": "array", "prefixItems": items, "minItems": plan.len(), "maxItems": plan.len()}),
+                true,
             )
         })
         .collect();
@@ -342,6 +364,110 @@ pub fn parse_analysis(raw: &str) -> Result<Analysis, String> {
     replies.truncate(MAX_REPLIES);
     let kind = v.get("kind").and_then(Value::as_str).and_then(Kind::parse);
     Ok(Analysis { intent, kind, risk, replies })
+}
+
+/// What a still-streaming analysis already holds: the fields that are
+/// complete so far and every reply object that is closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialAnalysis {
+    pub intent: Option<String>,
+    pub risk: Option<Risk>,
+    pub replies: Vec<ReplyOption>,
+}
+
+/// Reads a prefix of the analysis JSON (compact or pretty-printed). Strings
+/// may contain braces, brackets and escaped quotes; an unfinished field or
+/// reply is left out, so every value returned is final.
+pub fn partial_analysis(raw: &str) -> PartialAnalysis {
+    let mut out = PartialAnalysis::default();
+    let Some(start) = raw.find('{') else { return out };
+    let b = raw.as_bytes();
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    let mut str_start = 0;
+    let mut last_comma: Option<usize> = None; // last ',' at depth 1
+    let mut replies_key: Option<usize> = None;
+    let mut reply_start: Option<usize> = None;
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut closed_at: Option<usize> = None; // the top-level object's '}'
+
+    for i in start..b.len() {
+        let c = b[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+                // A depth-1 key: the string is followed by ':'.
+                if depth == 1 && replies_key.is_none() && &raw[str_start..=i] == "\"replies\"" {
+                    let rest = raw[i + 1..].trim_start();
+                    if rest.starts_with(':') {
+                        replies_key = Some(str_start);
+                    }
+                }
+            }
+            continue;
+        }
+        match c {
+            b'"' => {
+                in_str = true;
+                str_start = i;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                if c == b'{' && depth == 3 && replies_key.is_some() {
+                    reply_start = Some(i);
+                }
+            }
+            b'}' | b']' => {
+                if c == b'}'
+                    && depth == 3
+                    && let Some(s) = reply_start.take()
+                {
+                    spans.push((s, i));
+                }
+                if c == b'}' && depth == 1 && closed_at.is_none() {
+                    closed_at = Some(i);
+                }
+                depth = depth.saturating_sub(1);
+            }
+            b',' if depth == 1 => last_comma = Some(i),
+            _ => {}
+        }
+    }
+    // The top-level fields up to the last top-level comma, closed (with the
+    // replies-first order this includes the closed replies array).
+    let head = match (closed_at, last_comma.or(replies_key)) {
+        (Some(end), _) => Some(raw[start..=end].to_string()),
+        (None, Some(end)) => Some(format!("{}}}", raw[start..end].trim_end().trim_end_matches(','))),
+        (None, None) => None,
+    };
+    if let Some(head) = head
+        && let Ok(v) = serde_json::from_str::<Value>(&head)
+    {
+        let intent = str_field(&v, "intent");
+        out.intent = (!intent.is_empty()).then_some(intent);
+        out.risk = v.get("risk").and_then(|r| {
+            let level = r.get("level").and_then(Value::as_str).and_then(RiskLevel::parse)?;
+            Some(Risk { level, reason: str_field(r, "reason") })
+        });
+    }
+    for (s, e) in spans {
+        let Ok(it) = serde_json::from_str::<Value>(&raw[s..=e]) else { continue };
+        let text = str_field(&it, "text");
+        if text.is_empty() || out.replies.iter().any(|r| r.text == text) {
+            continue;
+        }
+        out.replies.push(ReplyOption {
+            stance: it.get("stance").and_then(Value::as_str).and_then(Stance::parse),
+            text,
+            reason: str_field(&it, "reason"),
+            analysis: str_field(&it, "analysis"),
+        });
+    }
+    out.replies.truncate(MAX_REPLIES);
+    out
 }
 
 /// A repaired option for `stance`; Err when the text is missing or empty.
@@ -524,7 +650,9 @@ mod tests {
         assert_eq!(alts.len(), KINDS.len());
         for (alt, k) in alts.iter().zip(KINDS) {
             assert_eq!(alt["additionalProperties"], json!(false));
-            assert_eq!(alt["required"], json!(["intent", "risk", "kind", "replies"]));
+            assert_eq!(alt["required"], json!(["kind", "replies", "intent", "risk"]), "replies first");
+            let order: Vec<&String> = alt["properties"].as_object().unwrap().keys().collect();
+            assert_eq!(order, ["kind", "replies", "intent", "risk"]);
             assert_eq!(alt["properties"]["kind"]["const"], json!(k.as_str()));
             let r = &alt["properties"]["replies"];
             let items = r["prefixItems"].as_array().unwrap();
@@ -532,7 +660,7 @@ mod tests {
             assert_eq!(stances, k.plan().iter().map(|s| s.as_str()).collect::<Vec<_>>());
             assert_eq!(r["minItems"], json!(k.plan().len()));
             assert_eq!(r["maxItems"], json!(k.plan().len()));
-            assert_eq!(items[0]["required"], json!(["stance", "text", "reason", "analysis"]));
+            assert_eq!(items[0]["required"], json!(["stance", "text", "reason"]), "local replies are lean");
             assert_eq!(items[0]["additionalProperties"], json!(false));
         }
     }
@@ -553,5 +681,71 @@ mod tests {
         let line = reply_line(Source::None, 0, None, 0, 5);
         assert_eq!(line, "reply_assist: source=none msgs=0 risk=na choices=0 ms=5");
         assert_eq!(reply_line(Source::Selection, 1, Some(RiskLevel::High), 3, 9), "reply_assist: source=selection msgs=1 risk=h choices=3 ms=9");
+    }
+    const FULL: &str = r#"{"intent":"问周五能否上线，括号{}和\"引号\"不算","risk":{"level":"high","reason":"对客户的承诺"},"kind":"ask","replies":[{"stance":"accept","text":"好的，周五前上线。","reason":"直接答应"},{"stance":"defer","text":"我确认一下[进度]，[时间]前回复你。","reason":"留余地"},{"stance":"pushback","text":"周五有困难，[原因]，能不能下周一？","reason":"换时间"}]}"#;
+
+    #[test]
+    fn a_partial_analysis_has_only_finished_fields_and_replies() {
+        let full = partial_analysis(FULL);
+        assert_eq!(full.intent.as_deref(), Some("问周五能否上线，括号{}和\"引号\"不算"));
+        assert_eq!(full.risk.as_ref().map(|r| r.level), Some(RiskLevel::High));
+        assert_eq!(full.replies.len(), 3);
+        assert_eq!(full.replies[1].stance, Some(Stance::Defer));
+        assert_eq!(full.replies[2].text, "周五有困难，[原因]，能不能下周一？");
+        // Every prefix: monotone, and never a value that is not final.
+        let mut seen = 0;
+        let mut had_intent = false;
+        for (i, _) in FULL.char_indices() {
+            let p = partial_analysis(&FULL[..i]);
+            assert!(p.replies.len() >= seen, "replies never shrink");
+            seen = p.replies.len();
+            for (k, r) in p.replies.iter().enumerate() {
+                assert_eq!(r, &full.replies[k]);
+            }
+            if let Some(t) = &p.intent {
+                assert_eq!(Some(t), full.intent.as_ref());
+                had_intent = true;
+            } else {
+                assert!(!had_intent, "intent never disappears");
+            }
+            if let Some(r) = &p.risk {
+                assert_eq!(Some(r), full.risk.as_ref(), "at {i}");
+            }
+        }
+        // Mid-way through the second reply: one reply, intent and risk known.
+        let cut = FULL.find("我确认一下").unwrap();
+        let p = partial_analysis(&FULL[..cut]);
+        assert_eq!(p.replies.len(), 1);
+        assert!(p.intent.is_some() && p.risk.is_some());
+        assert_eq!(partial_analysis(""), PartialAnalysis::default());
+        assert_eq!(partial_analysis("{\"intent\":\"问周五"), PartialAnalysis::default());
+    }
+
+    #[test]
+    fn a_replies_first_partial_analysis_is_read_too() {
+        let v: Value = serde_json::from_str(FULL).unwrap();
+        let first = json!({"kind": v["kind"], "replies": v["replies"], "intent": v["intent"], "risk": v["risk"]}).to_string();
+        let full = partial_analysis(&first);
+        assert_eq!(full, partial_analysis(FULL));
+        let cut = first.find("我确认一下").unwrap();
+        let p = partial_analysis(&first[..cut]);
+        assert_eq!((p.replies.len(), p.intent.is_none(), p.risk.is_none()), (1, true, true));
+        let cut = first.find("\"risk\"").unwrap();
+        let p = partial_analysis(&first[..cut]);
+        assert_eq!(p.replies.len(), 3);
+        assert_eq!(p.intent, full.intent);
+        assert!(p.risk.is_none());
+    }
+
+    #[test]
+    fn a_pretty_printed_partial_analysis_is_read_too() {
+        let v: Value = serde_json::from_str(FULL).unwrap();
+        let pretty = serde_json::to_string_pretty(&v).unwrap();
+        let cut = pretty.find("我确认一下").unwrap();
+        let p = partial_analysis(&pretty[..cut]);
+        assert_eq!(p.replies.len(), 1);
+        assert_eq!(p.replies[0].text, "好的，周五前上线。");
+        assert_eq!(p.risk.map(|r| r.reason), Some("对客户的承诺".to_string()));
+        assert_eq!(partial_analysis(&pretty), partial_analysis(FULL));
     }
 }

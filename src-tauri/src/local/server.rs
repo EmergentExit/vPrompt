@@ -73,6 +73,16 @@ pub fn asr_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
     a
 }
 
+/// Host-RAM prompt cache of the LLM server (MiB) on the Mac CPU tier: the
+/// dictation and reply-assistant prompts take turns on the one slot, and
+/// without it each switch re-reads a ~1300-token system prompt (~11 s on a
+/// CPU instead of ~0.3 s). Bounded, unlike the 8 GiB default (see `COMMON`).
+const MAC_CPU_LLM_CACHE_MIB: &str = "256";
+
+fn llm_cache_mib(tier: Tier) -> Option<&'static str> {
+    (cfg!(target_os = "macos") && tier == Tier::Cpu).then_some(MAC_CPU_LLM_CACHE_MIB)
+}
+
 pub fn llm_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
     let mut a = vec![
         s("-m"),
@@ -82,6 +92,10 @@ pub fn llm_args(set: &ModelSet, tier: Tier, port: u16) -> Vec<String> {
     ];
     a.extend([s("-c"), s(LLM_CTX)]);
     a.extend(COMMON.iter().map(|x| s(x)));
+    if let Some(mib) = llm_cache_mib(tier) {
+        let i = a.iter().position(|x| x == "--cache-ram").expect("--cache-ram in COMMON");
+        a[i + 1] = s(mib);
+    }
     a.push(s("--jinja"));
     a.extend([s("--port"), port.to_string()]);
     push_threads(&mut a, tier);
@@ -698,12 +712,17 @@ pub(crate) mod tests {
         assert_eq!(small[small.iter().position(|a| a == "-ngl").unwrap() + 1], "99");
         let llm = llm_args(&set(), Tier::GpuSmall, 9);
         assert_eq!(llm[llm.iter().position(|a| a == "-ngl").unwrap() + 1], "99");
-        // No host-RAM prompt cache (default 8 GiB): it grows per request until allocations fail.
+        // No unbounded host-RAM prompt cache (default 8 GiB): it grows per request until
+        // allocations fail. Only the Mac CPU LLM server gets a small bounded one.
+        let cache = |a: &[String]| {
+            let i = a.iter().position(|x| x == "--cache-ram").expect("--cache-ram");
+            assert_eq!(a.iter().filter(|x| *x == "--cache-ram").count(), 1);
+            a[i + 1].clone()
+        };
         for tier in [Tier::Gpu, Tier::GpuSmall, Tier::Cpu] {
-            for a in [asr_args(&set(), tier, 1), llm_args(&set(), tier, 1)] {
-                let i = a.iter().position(|x| x == "--cache-ram").expect("--cache-ram");
-                assert_eq!(a[i + 1], "0");
-            }
+            assert_eq!(cache(&asr_args(&set(), tier, 1)), "0");
+            let want = if cfg!(target_os = "macos") && tier == Tier::Cpu { MAC_CPU_LLM_CACHE_MIB } else { "0" };
+            assert_eq!(cache(&llm_args(&set(), tier, 1)), want, "{tier:?}");
         }
     }
 

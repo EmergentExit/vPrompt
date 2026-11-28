@@ -11,7 +11,7 @@ use crate::redact::redact;
 use crate::template::page_lang::spoken_lang;
 
 /// Bump on every reply prompt change.
-pub const REPLY_PROMPT_VERSION: &str = "r7";
+pub const REPLY_PROMPT_VERSION: &str = "r8";
 
 const ANALYZE_ZH: &str = include_str!("../prompt/reply/analyze_zh.md");
 const ANALYZE_EN: &str = include_str!("../prompt/reply/analyze_en.md");
@@ -106,6 +106,31 @@ pub fn problem_text(i: &Issue, lang: Lang) -> String {
     }
 }
 
+/// Local models: the replies carry no `analysis`, and the JSON is one short
+/// line (pretty-printing alone costs a third of the tokens).
+fn lean(sys: String, lang: Lang) -> String {
+    let rule = match lang {
+        Lang::Zh => "- 先写 kind 和 replies，再写 intent 和 risk；intent 和 risk.reason 都写短句，不超过 20 个字。\n- JSON 写在一行里，不换行，不缩进。\n\n只输出 JSON：",
+        Lang::En => "- Write kind and replies first, then intent and risk; keep intent and risk.reason short, at most 12 words each.\n- Write the JSON on one line, no line breaks or indentation.\n\nOutput only JSON: ",
+    };
+    let (head, tail) = match lang {
+        Lang::Zh => sys.rsplit_once("\n\n只输出 JSON：").unwrap_or((&sys, "")),
+        Lang::En => sys.rsplit_once("\n\nOutput only JSON: ").unwrap_or((&sys, "")),
+    };
+    let vague_note = match lang {
+        Lang::Zh => "  （对方要你做事、但看不出具体是什么时，ask 的最后一个立场换成 clarify。）",
+        Lang::En => "  (When the message wants something but it is unclear what, the last ask slot is clarify instead.)",
+    };
+    let mut head: Vec<&str> = head.lines().filter(|l| !l.trim_start().starts_with("- analysis")).collect();
+    if let Some(i) = head.iter().position(|l| l.trim_start().starts_with("- ask: ")) {
+        head.insert(i + 1, vague_note);
+    }
+    // Replies first (the grammar has this order too), so the first one shows early.
+    let example = r#"{"kind": "...", "replies": [{"stance": "...", "text": "...", "reason": "..."}], "intent": "...", "risk": {"level": "low|medium|high", "reason": "..."}}"#;
+    debug_assert!(tail.starts_with("{\"intent\""), "{tail}");
+    format!("{}\n{rule}{example}", head.join("\n"))
+}
+
 /// The analysis system prompt with the kind plans and stance rules filled in.
 fn analysis_system(lang: Lang, vague: bool) -> String {
     let (tpl, sep) = match lang {
@@ -184,7 +209,11 @@ pub fn build_analysis_messages(conv: &Conversation, lang: Lang, cloud: bool) -> 
     }
     user.push_str(&format!("<message{attrs}>{}</message>", guard(&conv.target_text(), cloud)));
     let vague = super::quality::is_vague(&conv.target_text());
-    vec![msg("system", analysis_system(lang, vague)), msg("user", user)]
+    // Local: the system prompt does not depend on the message (not even on
+    // `vague`: the grammar pins the clarify slot), so the server reuses its
+    // cached prefix for every analysis.
+    let sys = if cloud { analysis_system(lang, vague) } else { lean(analysis_system(lang, false), lang) };
+    vec![msg("system", sys), msg("user", user)]
 }
 
 /// Repair call: rewrite one failing option for its stance, given the other
@@ -273,6 +302,32 @@ mod tests {
         let en = build_analysis_messages(&conv("Can you join the call?"), Lang::En, false);
         assert!(en[0].content.contains("[time]"), "{}", en[0].content);
         assert_ne!(zh[0].content, en[0].content);
+    }
+
+    #[test]
+    fn the_local_analysis_prompt_is_lean_and_the_cloud_one_is_not() {
+        for lang in [Lang::Zh, Lang::En] {
+            let local = &build_analysis_messages(&conv("周五前能上线吗"), lang, false)[0].content;
+            let cloud = &build_analysis_messages(&conv("周五前能上线吗"), lang, true)[0].content;
+            assert!(cloud.contains("- analysis") && cloud.contains("\"analysis\""), "{lang:?}");
+            assert!(!local.contains("analysis"), "{lang:?}\n{local}");
+            assert!(local.contains("{\"kind\": \"...\", \"replies\": [{\"stance\": \"...\", \"text\": \"...\", \"reason\": \"...\"}], \"intent\""), "{local}");
+            assert!(local.contains("JSON 写在一行里") || local.contains("JSON on one line"), "{local}");
+            // Everything else of the prompt is kept.
+            assert!(local.contains("{{") == cloud.contains("{{"));
+            assert!(local.lines().count() + 1 >= cloud.lines().count(), "{lang:?}");
+            assert!(local.trim_end().ends_with('}'), "{local}");
+        }
+        // The message is not part of the system prompt (cached prefix), not even
+        // whether it is vague.
+        let a = &build_analysis_messages(&conv("周五前能上线吗"), Lang::Zh, false)[0].content;
+        let b = &build_analysis_messages(&conv("明天的会能来吗"), Lang::Zh, false)[0].content;
+        let v = &build_analysis_messages(&conv("那个东西你再弄一下吧，尽快"), Lang::Zh, false)[0].content;
+        assert_eq!(a, b);
+        assert_eq!(a, v);
+        assert!(a.contains("ask 的最后一个立场换成 clarify"), "{a}");
+        let en = &build_analysis_messages(&conv("x"), Lang::En, false)[0].content;
+        assert!(en.contains("the last ask slot is clarify instead"), "{en}");
     }
 
     #[test]
