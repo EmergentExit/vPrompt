@@ -1400,7 +1400,10 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     let close_dialog = argv.iter().any(|a| a == "--probe-close-dialog");
     let overlay_probe = argv.iter().any(|a| a == "--probe-overlay");
     let record = probe::flag_value(argv, "--probe-record");
-    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && !close_dialog && !overlay_probe {
+    // `--probe-reply <file>`: reply hotkey over the front window's selection;
+    // the choices go to <file> (dev only), the log keeps counts only.
+    let reply = argv.iter().position(|a| a == "--probe-reply").and_then(|i| argv.get(i + 1)).cloned();
+    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && reply.is_none() && !close_dialog && !overlay_probe {
         return;
     }
     let h = handle.clone();
@@ -1426,6 +1429,62 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
         if let Some(pid) = terminal {
             let (source, chars, marker) = probe::terminal(pid, terminal_script);
             crate::logging::info(&format!("probe-terminal: source={source} chars={chars} marker={marker}"));
+        }
+        if let Some(out) = reply {
+            use crate::flow::ReplyStage;
+            use std::time::{Duration, Instant};
+            let st = h.state::<AppState>();
+            // Local mode: wait for the preloaded models, so the time below is
+            // the reply itself and not the model start.
+            let wait = Instant::now();
+            while (st.local.starting() || !st.local.running()) && wait.elapsed() < Duration::from_secs(300) {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            crate::logging::info(&format!(
+                "probe-reply: models running={} after {:.0}s; pressing the reply hotkey",
+                st.local.running(),
+                wait.elapsed().as_secs_f32()
+            ));
+            let ready = probe::select_probe_document();
+            crate::logging::info(&format!("probe-reply: probe document selected and in front={ready}"));
+            let t0 = Instant::now();
+            let _ = st.hotkey_tx.send(HotkeyMsg::Reply);
+            let mut stage = ReplyStage::Reading;
+            while t0.elapsed() < Duration::from_secs(300) {
+                std::thread::sleep(Duration::from_millis(200));
+                stage = st.controller.reply_stage();
+                if matches!(stage, ReplyStage::Choices | ReplyStage::Notice | ReplyStage::Idle) {
+                    break;
+                }
+            }
+            let secs = t0.elapsed().as_secs_f32();
+            let overlay = probe::window_state(&h, overlay::OVERLAY_LABEL).unwrap_or_default();
+            crate::logging::info(&format!(
+                "probe-reply: stage={stage:?} after {secs:.1}s overlay shown={} key={}",
+                overlay.visible, overlay.key
+            ));
+            let choices = st.controller.reply_choices_json();
+            let n = choices.as_ref().and_then(|c| c["replies"].as_array().map(Vec::len)).unwrap_or(0);
+            let _ = std::fs::write(&out, choices.map(|c| serde_json::to_string_pretty(&c).unwrap_or_default()).unwrap_or_default());
+            if stage == ReplyStage::Choices && n > 0 {
+                std::thread::sleep(Duration::from_secs(2));
+                match st.controller.reply_pick(0) {
+                    Ok(text) => {
+                        let picked = st.controller.reply_stage();
+                        let copied = st.controller.reply_copy(text.clone());
+                        std::thread::sleep(Duration::from_millis(500));
+                        let clip = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+                        let (front, textedit) = probe::front_textedit();
+                        crate::logging::info(&format!(
+                            "probe-reply: choices={n} pick0 chars={} stage={picked:?} copy={copied:?} clipboard_matches={} front_textedit={textedit} front_pid={front:?}",
+                            text.chars().count(),
+                            clip == text.trim()
+                        ));
+                    }
+                    Err(e) => crate::logging::warn(&format!("probe-reply: pick failed: {e}")),
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
         }
         if close_dialog {
             if let Some(win) = h.get_webview_window(overlay::SETTINGS_LABEL) {

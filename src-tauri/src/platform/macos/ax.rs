@@ -143,3 +143,35 @@ pub fn string_list_attr(el: &AxElement, attr: &str) -> Vec<String> {
         .map(|s| s.to_string())
         .collect()
 }
+
+/// The app's focused UI element (debug probes only).
+#[cfg(debug_assertions)]
+pub fn focused_element(app: &AxElement) -> Option<AxElement> {
+    let v = attr_value(app, "AXFocusedUIElement")?;
+    let el = v.downcast::<AXUIElement>().ok()?;
+    Some(AxElement::new(el))
+}
+
+/// Selects all text of a text element through `AXSelectedTextRange` (debug
+/// probes only; posts no key events). True on success.
+#[cfg(debug_assertions)]
+pub fn select_all_text(el: &AxElement) -> bool {
+    #[repr(C)]
+    struct CfRange {
+        location: isize,
+        length: isize,
+    }
+    unsafe extern "C" {
+        fn AXValueCreate(the_type: u32, value: *const std::ffi::c_void) -> *mut CFType;
+    }
+    const AX_VALUE_CF_RANGE: u32 = 4;
+    let Some(text) = string_attr(el, "AXValue") else { return false };
+    let range = CfRange { location: 0, length: text.encode_utf16().count() as isize };
+    // SAFETY: AXValueCreate copies the CFRange; we own the returned reference.
+    let Some(v) = NonNull::new(unsafe { AXValueCreate(AX_VALUE_CF_RANGE, (&range as *const CfRange).cast()) }) else {
+        return false;
+    };
+    let v = unsafe { CFRetained::from_raw(v) };
+    let name = CFString::from_str("AXSelectedTextRange");
+    unsafe { el.0.set_attribute_value(&name, &v) == AXError::Success }
+}

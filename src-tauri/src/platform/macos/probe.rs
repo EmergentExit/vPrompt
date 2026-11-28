@@ -17,6 +17,7 @@
 //! active, then cancels through the controller and logs who is in front and
 //! whether vPrompt is hidden; repeats the press/cancel once (recovery from the
 //! hidden state), then opens Settings and logs its state.
+//! `--probe-reply <file>` (see app.rs) uses `select_probe_document` first.
 
 use std::time::Duration;
 
@@ -95,6 +96,31 @@ pub fn window_state<R: tauri::Runtime>(h: &tauri::AppHandle<R>, label: &str) -> 
     })
     .ok()?;
     rx.recv_timeout(Duration::from_secs(3)).ok().flatten()
+}
+
+/// Title of the only TextEdit document the reply probe may touch.
+pub const REPLY_PROBE_DOC: &str = "vprompt-reply-probe";
+
+/// Activates TextEdit and selects all text of its focused window, only when
+/// that window is the probe's own document (`REPLY_PROBE_DOC`). Uses AX only,
+/// no key events. Returns whether TextEdit is in front with the text selected.
+pub fn select_probe_document() -> bool {
+    use super::ax;
+    let Some(pid) = super::focus::pid_of_bundle("com.apple.TextEdit") else {
+        crate::logging::warn("probe-reply: TextEdit is not running");
+        return false;
+    };
+    MacFocus.restore(WindowHandle::mac(pid, 0));
+    std::thread::sleep(Duration::from_millis(800));
+    let app = ax::app_element(pid as i32);
+    let title = ax::focused_window(&app).and_then(|w| ax::string_attr(&w, "AXTitle")).unwrap_or_default();
+    if !title.starts_with(REPLY_PROBE_DOC) {
+        crate::logging::warn("probe-reply: TextEdit's front window is not the probe document");
+        return false;
+    }
+    let selected = ax::focused_element(&app).is_some_and(|el| ax::select_all_text(&el));
+    std::thread::sleep(Duration::from_millis(300));
+    selected && RealSys.frontmost_pid() == Some(pid)
 }
 
 /// The frontmost pid and whether it is TextEdit.

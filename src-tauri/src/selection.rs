@@ -41,11 +41,19 @@ pub fn copy_selection(
     // One snapshot -> copy -> read -> restore at a time, process-wide: an
     // overlapping run would snapshot the other's copy and "restore" it.
     let _one = COPY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::logging::debug("selection: copying");
     keys.release_modifiers(t.modifiers);
     let before = clip.sequence();
     // Never overwrite a clipboard that cannot be put back.
-    let snap = clip.snapshot().ok()?;
+    let snap = match clip.snapshot() {
+        Ok(s) => s,
+        Err(e) => {
+            crate::logging::debug(&format!("selection: clipboard snapshot failed: {e}"));
+            return None;
+        }
+    };
     if !is_target() {
+        crate::logging::debug("selection: target window no longer in front");
         return None;
     }
     keys.send_copy();
@@ -55,6 +63,7 @@ pub fn copy_selection(
         // Past `copy` there is most likely no selection, but a slow app may still
         // copy: keep watching through `grace` so a late copy is put back too.
         if Instant::now() >= last {
+            crate::logging::debug("selection: nothing was copied");
             return None; // nothing was copied: the clipboard is untouched
         }
         std::thread::sleep(t.poll);
@@ -68,6 +77,7 @@ pub fn copy_selection(
             crate::logging::warn(&format!("reply: clipboard restore failed: {e}"));
         }
     }
+    crate::logging::debug(&format!("selection: copied, text chars={:?}", text.as_ref().map(|t| t.chars().count())));
     let text = text?.replace("\r\n", "\n").trim().to_string();
     (!text.is_empty()).then_some(text)
 }

@@ -431,7 +431,7 @@ impl Controller {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     pub fn reply_stage(&self) -> Stage {
         lock(&self.st).reply.stage
     }
@@ -439,6 +439,12 @@ impl Controller {
     #[cfg(test)]
     pub fn reply_draft(&self) -> String {
         lock(&self.st).reply.draft.clone()
+    }
+
+    /// The choices on screen as the overlay gets them (debug probe only).
+    #[cfg(debug_assertions)]
+    pub fn reply_choices_json(&self) -> Option<Value> {
+        lock(&self.st).reply.analysis.as_ref().map(analysis_json)
     }
 
     #[cfg(test)]

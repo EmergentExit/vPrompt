@@ -157,6 +157,8 @@ pub trait SelectionSource: Send + Sync {
 #[path = "reply_flow.rs"]
 mod reply_flow;
 pub use reply_flow::ReplyState;
+#[cfg(debug_assertions)]
+pub use reply_flow::Stage as ReplyStage;
 
 // ---- state ----
 
