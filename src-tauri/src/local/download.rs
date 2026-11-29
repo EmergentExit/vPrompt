@@ -58,6 +58,30 @@ pub async fn download(
     tokio::fs::rename(&part, dest).await.map_err(|e| e.to_string())
 }
 
+/// The hf-mirror.com copy of a huggingface.co URL (same path), for networks
+/// where huggingface.co is slow or blocked.
+pub fn mirror_of(url: &str) -> Option<String> {
+    url.strip_prefix("https://huggingface.co/").map(|rest| format!("https://hf-mirror.com/{rest}"))
+}
+
+/// Tries each source in order until one downloads (and verifies); a partial
+/// `.part` file is resumed by the next source. Err joins every source's error.
+pub async fn download_first(
+    urls: &[String],
+    dest: &Path,
+    sha256: Option<&str>,
+    progress: impl Fn(u64, u64),
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for url in urls {
+        match download(url, dest, sha256, &progress).await {
+            Ok(()) => return Ok(()),
+            Err(e) => errors.push(format!("{url}: {e}")),
+        }
+    }
+    Err(errors.join("; "))
+}
+
 async fn copy_local(src: &Path, part: &Path, progress: &impl Fn(u64, u64)) -> Result<(), String> {
     let mut inp = tokio::fs::File::open(src)
         .await
@@ -83,7 +107,13 @@ async fn copy_local(src: &Path, part: &Path, progress: &impl Fn(u64, u64)) -> Re
 }
 
 async fn fetch_http(url: &str, part: &Path, progress: &impl Fn(u64, u64)) -> Result<(), String> {
-    let client = reqwest::Client::new();
+    // No overall timeout (files are GBs); a stalled connection must still fail
+    // so the next source is tried.
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
     let mut retried = false;
     let mut resp = loop {
@@ -174,5 +204,54 @@ mod tests {
         let r = download(src.to_str().unwrap(), &dest, Some("00"), |_, _| {}).await;
         assert!(r.is_err());
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn hugging_face_urls_have_a_mirror() {
+        assert_eq!(
+            mirror_of("https://huggingface.co/a/b/resolve/main/m.gguf").as_deref(),
+            Some("https://hf-mirror.com/a/b/resolve/main/m.gguf")
+        );
+        assert_eq!(mirror_of("https://github.com/x/y.zip"), None);
+        assert_eq!(mirror_of(r"E:\m.gguf"), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_source_falls_back_to_the_next() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("m.gguf");
+        let mut bad = mockito::Server::new_async().await;
+        let b = bad.mock("GET", "/m.gguf").with_status(503).create_async().await;
+        let mut good = mockito::Server::new_async().await;
+        let g = good.mock("GET", "/m.gguf").with_body("model").create_async().await;
+        let urls = [format!("{}/m.gguf", bad.url()), format!("{}/m.gguf", good.url())];
+        download_first(&urls, &dest, Some(&sha256_hex(b"model")), |_, _| {}).await.unwrap();
+        b.assert_async().await;
+        g.assert_async().await;
+        assert_eq!(std::fs::read(&dest).unwrap(), b"model");
+    }
+
+    #[tokio::test]
+    async fn the_first_working_source_is_the_only_one_used() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("m.gguf");
+        let mut one = mockito::Server::new_async().await;
+        let a = one.mock("GET", "/m.gguf").with_body("model").create_async().await;
+        let mut two = mockito::Server::new_async().await;
+        let b = two.mock("GET", "/m.gguf").expect(0).create_async().await;
+        let urls = [format!("{}/m.gguf", one.url()), format!("{}/m.gguf", two.url())];
+        download_first(&urls, &dest, None, |_, _| {}).await.unwrap();
+        a.assert_async().await;
+        b.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn all_sources_failing_reports_each() {
+        let d = tempfile::tempdir().unwrap();
+        let mut bad = mockito::Server::new_async().await;
+        let _m = bad.mock("GET", "/m.gguf").with_status(404).expect(2).create_async().await;
+        let u = format!("{}/m.gguf", bad.url());
+        let e = download_first(&[u.clone(), u], &d.path().join("m"), None, |_, _| {}).await.unwrap_err();
+        assert_eq!(e.matches("404").count(), 2, "{e}");
     }
 }
