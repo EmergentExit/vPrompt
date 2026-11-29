@@ -1,6 +1,6 @@
 # vPrompt macOS 测试指南
 
-按住热键说话，得到给编程 Agent 用的提示词。这是测试版，下面是安装和要测的内容。
+按热键打开窗口，选好模板，按住空格说话，得到给编程 Agent 用的提示词。这是测试版，下面是安装和要测的内容。
 
 ## 安装
 
@@ -13,7 +13,7 @@
 
 ## 测试清单
 
-- [ ] 热键：在「文本编辑」（TextEdit）里按住 `⌃⇧Space` 说话，松开后提示词被粘贴进文档。
+- [ ] 热键：在「文本编辑」（TextEdit）里按 `⌃⇧Space`，弹出窗口后用 ↑↓ 或数字选模板，按住空格说话，松开空格结束；按 `Enter` 后提示词被粘贴进文档。
 - [ ] 每个模板各试一次，确认输出符合模板的样子。
 - [ ] `⌘V` 粘贴：听写结束后，在别处按 `⌘V`，确认剪贴板里原来的内容没有被弄坏。
 - [ ] 安全输入：在密码框里按热键。预期不会往密码框里粘贴，并给出提示。
@@ -40,7 +40,7 @@
 
 # vPrompt macOS tester guide
 
-Hold a hotkey, speak, get a prompt for coding agents. This is a test build; below is how to install it and what to test.
+Press a hotkey, pick a template, hold Space and speak, get a prompt for coding agents. This is a test build; below is how to install it and what to test.
 
 ## Install
 
@@ -53,7 +53,7 @@ About signing: the test build is signed with a self-signed certificate called "v
 
 ## Test checklist
 
-- [ ] Hotkey: in TextEdit, hold `⌃⇧Space`, speak, release; the prompt is pasted into the document.
+- [ ] Hotkey: in TextEdit, press `⌃⇧Space`; in the window that opens pick a template with ↑↓ or a digit, hold Space and speak, release Space; press `Enter` and the prompt is pasted into the document.
 - [ ] Try each template once and check the output matches the template.
 - [ ] `⌘V` paste: after a dictation, press `⌘V` elsewhere and check that your previous clipboard content was not damaged.
 - [ ] Secure Input: press the hotkey in a password field. Expected: nothing is pasted into it, and you see a notice.
