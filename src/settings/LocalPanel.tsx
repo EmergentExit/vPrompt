@@ -38,13 +38,16 @@ export default function LocalPanel({
     return () => clearInterval(id);
   }, [refresh]);
 
-  // Only missing *models* can be downloaded; a missing llama-server is a setting.
+  // Missing models and the managed llama-server runtime are downloaded; a
+  // llama-server folder set in Settings that lacks it is reported instead.
   const needDownload = !!st && st.missing !== null;
+  // Asked once: a later download (another tier, the runtime) skips the license.
+  const askLicense = !!st && !st.license_accepted;
   useEffect(() => {
-    if (offerDownload && needDownload && license === null) {
+    if (offerDownload && needDownload && askLicense && license === null) {
       api.r2t2License().then(setLicense).catch((e) => setErr(errText(e)));
     }
-  }, [offerDownload, needDownload, license]);
+  }, [offerDownload, needDownload, askLicense, license]);
 
   useEvent("status", (s) => {
     setServerMsg(s);
@@ -69,7 +72,7 @@ export default function LocalPanel({
     if (beforeDownload && !(await beforeDownload())) return;
     setDl("running");
     try {
-      await api.startDownload(true);
+      await api.startDownload(askLicense);
     } catch (e) {
       setDl("");
       setErr(backendErrorText(e, t, t.hotkeyUnavailableSave));
@@ -77,7 +80,8 @@ export default function LocalPanel({
   };
 
   /** Functional labels: internal keys stay internal. */
-  const fileLabel = (key: string) => (key === "llm_gguf" ? t.modelCleanup : t.modelSpeech);
+  const fileLabel = (key: string) =>
+    key === "server" ? t.modelRuntime : key === "llm_gguf" ? t.modelCleanup : t.modelSpeech;
 
   if (!st) return <p className="muted">{t.loading}</p>;
 
@@ -120,7 +124,7 @@ export default function LocalPanel({
           )}
         </>
       )}
-      {/* A missing llama-server is not downloadable: always tell the user. */}
+      {/* A llama-server folder set in Settings without it: tell the user. */}
       {st.server_missing && (
         <div className="kv">
           <span />
@@ -139,16 +143,24 @@ export default function LocalPanel({
       )}
       {offerDownload && needDownload && (
         <div className="license">
-          <h3>{t.obLicenseTitle}</h3>
-          <p className="muted">{t.obLicenseHelp}</p>
-          {/* Collapsed by default: the legal body names the model and must not
-              be visible during normal use. Uncontrolled = session-only state. */}
-          <details className="license-details">
-            <summary>{t.licenseShow}</summary>
-            <pre className="license-text">{license ?? t.loading}</pre>
-          </details>
-          <button className="primary" disabled={!license || dl === "running" || st.downloading} onClick={accept}>
-            {t.obAccept}
+          {askLicense && (
+            <>
+              <h3>{t.obLicenseTitle}</h3>
+              <p className="muted">{t.obLicenseHelp}</p>
+              {/* Collapsed by default: the legal body names the model and must not
+                  be visible during normal use. Uncontrolled = session-only state. */}
+              <details className="license-details">
+                <summary>{t.licenseShow}</summary>
+                <pre className="license-text">{license ?? t.loading}</pre>
+              </details>
+            </>
+          )}
+          <button
+            className="primary"
+            disabled={(askLicense && !license) || dl === "running" || st.downloading}
+            onClick={accept}
+          >
+            {askLicense ? t.obAccept : t.obDownload}
           </button>
           {Object.entries(prog).map(([file, p]) => (
             <div key={file} className="progress-row">

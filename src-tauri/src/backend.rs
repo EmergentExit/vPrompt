@@ -14,9 +14,10 @@ use vprompt_core::client::openai_asr::OpenAiAsr;
 use vprompt_core::prompt::lang::{Lang, resolve_output_lang};
 
 use crate::flow::{Backend, Clients, Ui};
-use crate::local::download::download;
+use crate::local::download::{download_first, mirror_of};
 use crate::local::hardware::{Tier, current_tier};
-use crate::local::models::{LicenseAcceptance, ModelSet, ModelUrls, license_accepted, models_for};
+use crate::local::models::{LicenseAcceptance, ModelSet, ModelUrls, known_source, license_accepted, models_for};
+use crate::local::runtime::{Archive, Flavor, managed_dir, this_flavor};
 use crate::local::server::{LlamaServer, asr_args, llm_args, pick_free_port};
 use crate::overlay::{self, DownloadProgress, UiEvent};
 use crate::platform::{Credentials, ui_langid};
@@ -70,16 +71,35 @@ pub struct PlannedDownload {
     pub url: String,
     pub dest: PathBuf,
     pub r2t2: bool,
+    /// Pin of an official source (None for a source set by the user).
+    pub sha256: Option<String>,
+    /// The llama-server runtime archives (key "server"); `dest` is its folder.
+    pub runtime: Option<Vec<Archive>>,
 }
 
-/// The files still missing under `models_dir` for `tier`. Refuses (with
+impl PlannedDownload {
+    /// Where to fetch a model from, in order: the source, then its hf-mirror.com copy.
+    pub fn sources(&self) -> Vec<String> {
+        let mut v = vec![self.url.clone()];
+        if self.runtime.is_none()
+            && let Some(m) = mirror_of(&self.url)
+        {
+            v.push(m);
+        }
+        v
+    }
+}
+
+/// The files still missing under `models_dir` for `tier`, plus the llama-server
+/// runtime when `server` is the managed one and absent. Refuses (with
 /// "license_not_accepted") when an R2T2 file is needed and the current license
-/// text has not been accepted.
+/// text has not been accepted; the runtime alone needs no license.
 pub fn download_plan(
     tier: Tier,
     urls: &ModelUrls,
     models_dir: &Path,
     license: &Option<LicenseAcceptance>,
+    server: &ServerLookup,
 ) -> Result<Vec<PlannedDownload>, String> {
     let set = models_for(tier, Some(models_dir), None);
     let all = [
@@ -87,11 +107,27 @@ pub fn download_plan(
         ("asr_mmproj", urls.asr_mmproj.clone(), set.asr_mmproj, true),
         ("llm_gguf", urls.llm_for(tier).to_string(), set.llm_gguf, false),
     ];
-    let plan: Vec<PlannedDownload> = all
+    let mut plan: Vec<PlannedDownload> = all
         .into_iter()
         .filter(|(_, _, dest, _)| !dest.is_file())
-        .map(|(key, url, dest, r2t2)| PlannedDownload { key, url, dest, r2t2 })
+        .map(|(key, url, dest, r2t2)| {
+            let sha256 = known_source(&url).map(|p| p.sha256.to_string());
+            PlannedDownload { key, url, dest, r2t2, sha256, runtime: None }
+        })
         .collect();
+    if let Some(f) = server.flavor
+        && !server.exe.is_file()
+    {
+        let archives = f.archives();
+        plan.push(PlannedDownload {
+            key: "server",
+            url: archives[0].url.clone(),
+            dest: server.exe.parent().map(Path::to_path_buf).unwrap_or_default(),
+            r2t2: false,
+            sha256: None,
+            runtime: Some(archives),
+        });
+    }
     if plan.iter().any(|p| p.r2t2) && !license_accepted(license, R2T2_LICENSE_TEXT) {
         return Err("license_not_accepted".into());
     }
@@ -107,14 +143,16 @@ fn source_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(p))
 }
 
-/// What local mode still lacks. Model files can be downloaded; llama-server is
-/// not downloaded in this version, the user points `server_dir` at it.
+/// What local mode still lacks. Model files can be downloaded, and so can the
+/// managed llama-server runtime; a llama-server folder set in Settings cannot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MissingFiles {
     /// Model keys ("asr_gguf", "asr_mmproj", "llm_gguf").
     pub models: Vec<String>,
     /// The llama-server executable that was looked for, when it is not there.
     pub server: Option<PathBuf>,
+    /// The missing server is the managed runtime (a download fetches it).
+    pub server_downloadable: bool,
 }
 
 impl MissingFiles {
@@ -125,43 +163,90 @@ impl MissingFiles {
         (!self.models.is_empty()).then(|| self.models.join(", "))
     }
 
+    /// Files a download would fetch (models, plus the runtime when downloadable).
+    pub fn download_count(&self) -> usize {
+        self.models.len() + usize::from(self.server.is_some() && self.server_downloadable)
+    }
+
     /// User-facing text: counts only, never internal keys or file names.
     pub fn message(&self, lang: Lang) -> String {
         let mut parts = Vec::new();
-        if !self.models.is_empty() {
+        let n = self.download_count();
+        if n > 0 {
             let base = overlay::models_missing(lang);
             parts.push(match lang {
-                Lang::Zh => format!("{base}（{} 个）", self.models.len()),
-                Lang::En => format!("{base} ({})", self.models.len()),
+                Lang::Zh => format!("{base}（{n} 个）"),
+                Lang::En => format!("{base} ({n})"),
             });
         }
-        if let Some(exe) = &self.server {
+        if let Some(exe) = self.server.as_ref().filter(|_| !self.server_downloadable) {
             parts.push(format!("{} ({})", overlay::llama_server_missing(lang), exe.display()));
         }
         parts.join("\n")
     }
 }
 
-/// Path of llama-server. Windows: `server_dir` as set. macOS: the folder set in
-/// Settings if any, else Homebrew / `~/.local/bin` / PATH; when nothing is found
-/// the Homebrew path (what the hint is about).
-pub fn server_exe_path(urls: &ModelUrls) -> PathBuf {
+const SERVER_EXE: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+/// The llama-server to run, and whether it is the managed (downloadable) runtime.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerLookup {
+    pub exe: PathBuf,
+    /// Some = the managed runtime of this flavor (fetched by the model download).
+    pub flavor: Option<Flavor>,
+}
+
+/// A llama-server already on this machine: the dev folder (Windows) or
+/// Homebrew / `~/.local/bin` / PATH (macOS).
+fn system_server() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        use crate::local::models::{configured_server_dir, find_llama_server, server_candidates};
-        find_llama_server(configured_server_dir(urls), &server_candidates(), std::env::var_os("PATH"))
-            .unwrap_or_else(|| PathBuf::from("/opt/homebrew/bin/llama-server"))
+        use crate::local::models::{find_llama_server, server_candidates};
+        find_llama_server(None, &server_candidates(), std::env::var_os("PATH"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Path::new(&urls.server_dir).join(if cfg!(windows) { "llama-server.exe" } else { "llama-server" })
+        let p = Path::new(crate::local::models::DEV_SERVER_DIR).join(SERVER_EXE);
+        p.is_file().then_some(p)
     }
+}
+
+/// Which llama-server this machine uses for `tier` (see `server_lookup_in`).
+pub fn server_lookup(urls: &ModelUrls, tier: Tier) -> ServerLookup {
+    server_lookup_in(urls, tier, vprompt_core::paths::local_data_base().as_deref(), system_server())
+}
+
+/// First hit wins: the folder set in Settings (even when its file is missing,
+/// so the user sees what was looked for), a llama-server already installed
+/// (`found`), the managed runtime under `local_data_base`.
+pub fn server_lookup_in(
+    urls: &ModelUrls,
+    tier: Tier,
+    local_data_base: Option<&Path>,
+    found: Option<PathBuf>,
+) -> ServerLookup {
+    if let Some(dir) = crate::local::models::configured_server_dir(urls) {
+        return ServerLookup { exe: Path::new(dir.trim()).join(SERVER_EXE), flavor: None };
+    }
+    if let Some(exe) = found {
+        return ServerLookup { exe, flavor: None };
+    }
+    if let (Some(f), Some(base)) = (this_flavor(tier), local_data_base) {
+        return ServerLookup { exe: managed_dir(base, f).join(SERVER_EXE), flavor: Some(f) };
+    }
+    let exe = if cfg!(target_os = "macos") {
+        PathBuf::from("/opt/homebrew/bin/llama-server")
+    } else {
+        Path::new(crate::local::models::DEV_SERVER_DIR).join(SERVER_EXE)
+    };
+    ServerLookup { exe, flavor: None }
 }
 
 /// Files to run with: the downloaded copy under `models_dir`, else the source
 /// itself when it is a local file (dev setup). Err lists what is missing.
 pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Result<ModelSet, MissingFiles> {
-    let server_dir = server_exe_path(urls).parent().map(Path::to_path_buf).unwrap_or_default();
+    let lookup = server_lookup(urls, tier);
+    let server_dir = lookup.exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let dl = models_for(tier, Some(models_dir), Some(&server_dir));
     let mut missing = Vec::new();
     let mut pick = |key: &str, downloaded: PathBuf, url: &str| -> PathBuf {
@@ -183,12 +268,16 @@ pub fn resolve_model_set(tier: Tier, urls: &ModelUrls, models_dir: &Path) -> Res
         server_dir: dl.server_dir.clone(),
     };
     let server = Some(set.server_exe()).filter(|exe| !exe.is_file());
-    if missing.is_empty() && server.is_none() { Ok(set) } else { Err(MissingFiles { models: missing, server }) }
+    if missing.is_empty() && server.is_none() {
+        Ok(set)
+    } else {
+        Err(MissingFiles { models: missing, server, server_downloadable: lookup.flavor.is_some() })
+    }
 }
 
 /// Free space shown before a download: ASR + mmproj + the largest cleanup LLM
-/// (~6.3 GiB on disk), plus headroom for the `.part` file.
-pub const MODELS_REQUIRED_BYTES: u64 = 7 * 1024 * 1024 * 1024;
+/// (~6.3 GiB on disk) + the CUDA runtime (~0.6 GiB), plus headroom for `.part` files.
+pub const MODELS_REQUIRED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Approximate download size of each local setup (bytes), summed from the
 /// configured model sources. 0 when a source is a URL (size not known yet).
@@ -316,7 +405,11 @@ pub async fn run_downloads(plan: Vec<PlannedDownload>, ui: Arc<dyn Ui>) -> Resul
                 }));
             }
         };
-        if let Err(e) = download(&p.url, &p.dest, None, progress).await {
+        let r = match &p.runtime {
+            Some(archives) => crate::local::runtime::install(archives, &p.dest, progress).await,
+            None => download_first(&p.sources(), &p.dest, p.sha256.as_deref(), progress).await,
+        };
+        if let Err(e) = r {
             // URLs and source paths can name model files: keep them in the log,
             // show only a functional code in the UI.
             crate::logging::warn(&format!("download {key} failed: {e}"));
@@ -788,18 +881,18 @@ mod tests {
         let models = d.path().join("models");
         let u = urls(d.path());
         let mut lic = None;
-        let e = download_plan(Tier::Gpu, &u, &models, &lic).unwrap_err();
+        let e = download_plan(Tier::Gpu, &u, &models, &lic, &set_server()).unwrap_err();
         assert_eq!(e, "license_not_accepted");
         record_acceptance(&mut lic, "an old license text", 1);
-        assert_eq!(download_plan(Tier::Gpu, &u, &models, &lic).unwrap_err(), "license_not_accepted");
+        assert_eq!(download_plan(Tier::Gpu, &u, &models, &lic, &set_server()).unwrap_err(), "license_not_accepted");
         record_acceptance(&mut lic, R2T2_LICENSE_TEXT, 1);
-        let plan = download_plan(Tier::Gpu, &u, &models, &lic).unwrap();
+        let plan = download_plan(Tier::Gpu, &u, &models, &lic, &set_server()).unwrap();
         let keys: Vec<&str> = plan.iter().map(|p| p.key).collect();
         assert_eq!(keys, vec!["asr_gguf", "asr_mmproj", "llm_gguf"]);
         // GPU tier fetches Gemma, CPU tier Qwen.
         assert!(plan[2].url.contains("gemma"));
         assert!(plan[2].dest.to_string_lossy().contains("gemma-4-E4B"));
-        let cpu = download_plan(Tier::Cpu, &u, &models, &lic).unwrap();
+        let cpu = download_plan(Tier::Cpu, &u, &models, &lic, &set_server()).unwrap();
         assert!(cpu[2].url.contains("qwen"));
         assert!(cpu[2].dest.to_string_lossy().contains("Qwen3.5-2B"));
     }
@@ -811,7 +904,7 @@ mod tests {
         std::fs::create_dir_all(&models).unwrap();
         std::fs::write(models.join("r2t2-Q4_K_M.gguf"), b"x").unwrap();
         std::fs::write(models.join("mmproj-r2t2-f16.gguf"), b"x").unwrap();
-        let plan = download_plan(Tier::Cpu, &urls(d.path()), &models, &None).unwrap();
+        let plan = download_plan(Tier::Cpu, &urls(d.path()), &models, &None, &set_server()).unwrap();
         let keys: Vec<&str> = plan.iter().map(|p| p.key).collect();
         assert_eq!(keys, vec!["llm_gguf"]);
     }
@@ -950,7 +1043,7 @@ mod tests {
         let u = urls(d.path());
         let mut lic = None;
         record_acceptance(&mut lic, R2T2_LICENSE_TEXT, 1);
-        let plan = download_plan(Tier::Cpu, &u, &custom, &lic).unwrap();
+        let plan = download_plan(Tier::Cpu, &u, &custom, &lic, &set_server()).unwrap();
         assert!(!plan.is_empty());
         for p in &plan {
             assert!(p.dest.starts_with(&custom), "{:?} not under {custom:?}", p.dest);
@@ -960,7 +1053,100 @@ mod tests {
 
     #[test]
     fn required_free_space_is_stated() {
-        assert_eq!(MODELS_REQUIRED_BYTES, 7 * 1024 * 1024 * 1024);
+        // Largest tier (~6.3 GiB) + the CUDA runtime (~0.6 GiB) + a `.part` file.
+        assert_eq!(MODELS_REQUIRED_BYTES, 8 * 1024 * 1024 * 1024);
+    }
+
+    const EXE: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+    /// A llama-server folder set in Settings (never downloaded).
+    fn set_server() -> ServerLookup {
+        ServerLookup { exe: Path::new("configured").join(EXE), flavor: None }
+    }
+
+    #[test]
+    fn server_lookup_order_is_setting_then_system_then_managed() {
+        let base = Path::new("/data");
+        let mut u = ModelUrls::default();
+        let found = PathBuf::from("/opt/homebrew/bin/llama-server");
+        // Nothing set or installed: the managed runtime for this machine (downloadable).
+        let flavor = crate::local::runtime::this_flavor(Tier::Cpu);
+        let m = server_lookup_in(&u, Tier::Cpu, Some(base), None);
+        if let Some(f) = flavor {
+            assert_eq!(m.flavor, Some(f));
+            assert_eq!(m.exe, crate::local::runtime::managed_dir(base, f).join(EXE));
+        }
+        // A system llama-server (dev folder / Homebrew) wins over the managed one.
+        let s = server_lookup_in(&u, Tier::Cpu, Some(base), Some(found.clone()));
+        assert_eq!((s.exe, s.flavor), (found.clone(), None));
+        // A folder set in Settings wins over both, even when its file is missing.
+        u.server_dir = "/my/llama".into();
+        let c = server_lookup_in(&u, Tier::Cpu, Some(base), Some(found));
+        assert_eq!((c.exe, c.flavor), (Path::new("/my/llama").join(EXE), None));
+        // The old dev default in Settings counts as not set.
+        u.server_dir = crate::local::models::DEV_SERVER_DIR.into();
+        assert_eq!(server_lookup_in(&u, Tier::Cpu, Some(base), None).flavor, flavor);
+    }
+
+    fn managed(d: &Path) -> ServerLookup {
+        let f = crate::local::runtime::Flavor::WinCpu;
+        ServerLookup { exe: d.join("rt").join(EXE), flavor: Some(f) }
+    }
+
+    #[test]
+    fn a_missing_managed_runtime_is_downloaded_without_the_license() {
+        let d = tempfile::tempdir().unwrap();
+        let models = d.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        for f in ["r2t2-Q4_K_M.gguf", "mmproj-r2t2-f16.gguf", "Qwen3.5-2B-Q4_K_M.gguf"] {
+            std::fs::write(models.join(f), b"x").unwrap();
+        }
+        let srv = managed(d.path());
+        let plan = download_plan(Tier::Cpu, &urls(d.path()), &models, &None, &srv).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].key, "server");
+        assert_eq!(plan[0].dest, d.path().join("rt"));
+        assert_eq!(plan[0].runtime, Some(crate::local::runtime::Flavor::WinCpu.archives()));
+        // Present: nothing to fetch. Not managed (a setting): never downloaded.
+        std::fs::create_dir_all(d.path().join("rt")).unwrap();
+        std::fs::write(&srv.exe, b"x").unwrap();
+        assert!(download_plan(Tier::Cpu, &urls(d.path()), &models, &None, &srv).unwrap().is_empty());
+        let set = ServerLookup { exe: d.path().join("nope").join(EXE), flavor: None };
+        assert!(download_plan(Tier::Cpu, &urls(d.path()), &models, &None, &set).unwrap().is_empty());
+    }
+
+    #[test]
+    fn official_sources_are_pinned_and_mirrored_in_the_plan() {
+        let d = tempfile::tempdir().unwrap();
+        let mut lic = None;
+        record_acceptance(&mut lic, R2T2_LICENSE_TEXT, 1);
+        let srv = ServerLookup { exe: d.path().join(EXE), flavor: None };
+        let plan = download_plan(Tier::Cpu, &ModelUrls::default(), &d.path().join("m"), &lic, &srv).unwrap();
+        assert_eq!(plan.len(), 3);
+        for p in &plan {
+            let pin = crate::local::models::known_source(&p.url).unwrap();
+            assert_eq!(p.sha256.as_deref(), Some(pin.sha256));
+            assert_eq!(p.sources(), vec![p.url.clone(), crate::local::download::mirror_of(&p.url).unwrap()]);
+        }
+        // A user-set source: no pin, no mirror.
+        let own = download_plan(Tier::Cpu, &urls(d.path()), &d.path().join("m"), &lic, &srv).unwrap();
+        assert!(own.iter().all(|p| p.sha256.is_none() && p.sources() == vec![p.url.clone()]));
+    }
+
+    #[test]
+    fn a_downloadable_runtime_is_counted_not_reported_as_not_found() {
+        let m = MissingFiles {
+            models: vec!["llm_gguf".into()],
+            server: Some(PathBuf::from("/data/rt").join(EXE)),
+            server_downloadable: true,
+        };
+        assert_eq!(m.download_count(), 2);
+        let en = m.message(Lang::En);
+        assert!(en.contains("(2)"), "{en}");
+        assert!(!en.contains(overlay::llama_server_missing(Lang::En)), "{en}");
+        let set = MissingFiles { server_downloadable: false, ..m };
+        assert_eq!(set.download_count(), 1);
+        assert!(set.message(Lang::En).contains(overlay::llama_server_missing(Lang::En)));
     }
 
     #[test]
@@ -988,6 +1174,7 @@ mod tests {
         let e = MissingFiles {
             models: vec!["asr_gguf".into(), "llm_gguf".into()],
             server: Some(PathBuf::from(r"E:\tools\llama-server.exe")),
+            server_downloadable: false,
         };
         for lang in [Lang::En, Lang::Zh] {
             let m = e.message(lang);
@@ -1009,6 +1196,8 @@ mod tests {
             url: d.path().join("secret-gemma-Q4.gguf").to_string_lossy().into(),
             dest: d.path().join("dest.gguf"),
             r2t2: false,
+            sha256: None,
+            runtime: None,
         }];
         let ui = Arc::new(crate::flow::tests::FakeUi::default());
         let e = run_downloads(plan, ui).await.unwrap_err();
