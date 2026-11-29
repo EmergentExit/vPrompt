@@ -410,4 +410,25 @@ mod tests {
         assert!(!dir.exists());
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "temp folders are removed");
     }
+
+    /// Live: downloads the real runtime of `VPROMPT_RUNTIME_FLAVOR` (win-cuda,
+    /// win-cpu, macos-arm64, macos-x64) into `VPROMPT_RUNTIME_DIR` and runs
+    /// `llama-server --version`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_install_from_env() {
+        let slug = std::env::var("VPROMPT_RUNTIME_FLAVOR").expect("VPROMPT_RUNTIME_FLAVOR");
+        let root = PathBuf::from(std::env::var("VPROMPT_RUNTIME_DIR").expect("VPROMPT_RUNTIME_DIR"));
+        let f = [Flavor::WinCuda, Flavor::WinCpu, Flavor::MacArm64, Flavor::MacX64]
+            .into_iter()
+            .find(|f| f.slug() == slug)
+            .expect("unknown flavor");
+        let dir = root.join(format!("{LLAMA_BUILD}-{slug}"));
+        install(&f.archives(), &dir, |_, _| {}).await.unwrap();
+        let exe = dir.join(if cfg!(windows) { "llama-server.exe" } else { "llama-server" });
+        let out = std::process::Command::new(&exe).arg("--version").output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        println!("{}: {text}", exe.display());
+        assert!(text.contains("12129"), "{text}");
+    }
 }
