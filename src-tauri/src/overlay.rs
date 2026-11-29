@@ -307,8 +307,8 @@ pub fn local_starting(lang: Lang) -> &'static str {
 
 pub fn models_missing(lang: Lang) -> &'static str {
     match lang {
-        Lang::Zh => "缺少本地模型文件",
-        Lang::En => "Missing local model files",
+        Lang::Zh => "缺少本地模式需要的文件",
+        Lang::En => "Missing files for local mode",
     }
 }
 

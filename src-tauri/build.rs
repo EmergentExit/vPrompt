@@ -15,24 +15,8 @@ fn ensure_hook_sidecar() {
     }
 }
 
-/// macOS bundles llama-server from `llama/` (`bundle.resources` in
-/// tauri.macos.conf.json), which `tools/macos/fetch-llama.sh` fills. Plain cargo
-/// builds get a placeholder so tauri-build finds the folder; the app then looks
-/// for llama-server elsewhere (Homebrew, PATH).
-fn ensure_llama_resources() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
-        return;
-    }
-    let dir = Path::new("llama");
-    if !dir.exists() {
-        std::fs::create_dir_all(dir).expect("create llama dir");
-        std::fs::write(dir.join("README.txt"), "Filled by tools/macos/fetch-llama.sh.\n").expect("write llama placeholder");
-    }
-}
-
 fn main() {
     ensure_hook_sidecar();
-    ensure_llama_resources();
     // Every binary (app and test harnesses) needs the Common-Controls v6
     // activation dependency: muda/rfd import TaskDialogIndirect at load time.
     // tauri-build's resource manifest only reaches bins and would duplicate the

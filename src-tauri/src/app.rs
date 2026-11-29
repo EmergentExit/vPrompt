@@ -913,10 +913,10 @@ pub struct LocalStatus {
     pub models_required_bytes: u64,
     /// All files available (downloaded, or local dev sources) and llama-server found.
     pub ready: bool,
-    /// How many model files a download would fetch (no names in the UI).
+    /// How many files a download would fetch: models and the runtime (no names in the UI).
     pub missing: Option<usize>,
-    /// llama-server(.exe) path looked for, when it is not there (not downloadable:
-    /// the user sets `server_dir`).
+    /// llama-server(.exe) path looked for, when a folder set in Settings lacks it
+    /// (the managed runtime is counted in `missing` and downloaded instead).
     pub server_missing: Option<String>,
     /// The llama-server in use, when it exists.
     pub server_path: Option<String>,
@@ -938,7 +938,8 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
         let (models_dir, source) = resolved_models(&s);
         let resolved = resolve_model_set(tier, &s.model_urls, &models_dir);
         let missing = resolved.as_ref().err();
-        let server_exe = crate::backend::server_exe_path(&s.model_urls);
+        let lookup = crate::backend::server_lookup(&s.model_urls, tier);
+        let server_exe = lookup.exe.clone();
         let server_found = server_exe.is_file();
         LocalStatus {
             tier: match tier {
@@ -950,12 +951,18 @@ pub async fn local_status(state: tauri::State<'_, AppState>) -> Result<LocalStat
             models_dir_source: source.as_str(),
             models_required_bytes: MODELS_REQUIRED_BYTES,
             ready: resolved.is_ok(),
-            missing: missing.map(|m| m.models.len()).filter(|n| *n > 0),
-            server_missing: missing.and_then(|m| m.server.as_ref()).map(|p| p.display().to_string()),
+            missing: missing.map(|m| m.download_count()).filter(|n| *n > 0),
+            // Only a folder set in Settings can be "not found"; the managed
+            // runtime is fetched by the download instead.
+            server_missing: missing
+                .filter(|m| !m.server_downloadable)
+                .and_then(|m| m.server.as_ref())
+                .map(|p| p.display().to_string()),
             // macOS only, so the Windows Settings page shows no new row.
             server_path: (cfg!(target_os = "macos") && server_found).then(|| server_exe.display().to_string()),
             server_install_hint: cfg!(target_os = "macos")
                 && !server_found
+                && lookup.flavor.is_none()
                 && crate::local::models::configured_server_dir(&s.model_urls).is_none(),
             license_accepted: crate::local::models::license_accepted(&s.license, R2T2_LICENSE_TEXT),
             running: local.running(),
@@ -1035,7 +1042,8 @@ async fn prepare_download(
     let s = state.snapshot();
     let tier = effective_tier(s.local_tier_pref, detected_vram(state));
     let (models_dir, _) = resolved_models(&s);
-    download_plan(tier, &s.model_urls, &models_dir, &s.license)
+    let server = crate::backend::server_lookup(&s.model_urls, tier);
+    download_plan(tier, &s.model_urls, &models_dir, &s.license, &server)
 }
 
 // ---- lifecycle ----
@@ -1276,7 +1284,6 @@ pub fn setup<R: Runtime>(
         let vram = app.state::<AppState>().vram_mib.clone();
         let local2 = app.state::<AppState>().local.clone();
         let pref = app.state::<AppState>().snapshot().local_tier_pref;
-        #[cfg(target_os = "macos")]
         let urls = app.state::<AppState>().snapshot().model_urls;
         // macOS: in local mode, load (and warm) the models at startup instead of at the
         // first hotkey press, so dictation never waits for a model load.
@@ -1289,12 +1296,14 @@ pub fn setup<R: Runtime>(
             crate::local::server::reap_stale_servers();
             let mib = vram_mib_now();
             let _ = vram.set(mib);
-            #[cfg(target_os = "macos")]
-            {
-                let exe = crate::backend::server_exe_path(&urls);
-                crate::logging::info(&format!("local setup: llama-server found={} path={}", exe.is_file(), exe.display()));
-            }
             let (tier, fell_back) = choose_tier(pref, mib);
+            let server = crate::backend::server_lookup(&urls, tier);
+            crate::logging::info(&format!(
+                "local setup: llama-server found={} managed={} path={}",
+                server.exe.is_file(),
+                server.flavor.is_some(),
+                server.exe.display()
+            ));
             crate::logging::info(&format!(
                 "local setup: detected vram={mib} MiB pref={pref:?} tier={tier:?} fell_back={fell_back}"
             ));
@@ -1432,11 +1441,14 @@ fn start_autosetup_probe(h: AppHandle) {
         };
         let st = h.state::<AppState>();
         let s0 = st.snapshot();
+        let tier = effective_tier(s0.local_tier_pref, detected_vram(&st));
+        let server = crate::backend::server_lookup(&s0.model_urls, tier);
         crate::logging::info(&format!(
-            "probe-autosetup: mode={:?} onboarded={} server={}",
+            "probe-autosetup: mode={:?} onboarded={} tier={tier:?} server={} managed={}",
             s0.mode,
             s0.onboarded,
-            crate::backend::server_exe_path(&s0.model_urls).display()
+            server.exe.display(),
+            server.flavor.is_some()
         ));
         crate::logging::info(&format!("probe-autosetup: save local mode: {:?}", save(false)));
         let t0 = Instant::now();

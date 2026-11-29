@@ -4,4 +4,3 @@ dist/
 *.gguf
 .env
 /src-tauri/binaries/
-/src-tauri/llama/

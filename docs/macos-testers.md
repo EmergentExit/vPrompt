@@ -1,6 +1,6 @@
 # vPrompt macOS 测试指南
 
-按住热键说话，得到给编程 Agent 用的提示词。这是测试版，下面是安装和要测的内容。
+按热键打开窗口，选好模板，按住空格说话，得到给编程 Agent 用的提示词。这是测试版，下面是安装和要测的内容。
 
 ## 安装
 
@@ -13,12 +13,12 @@
 
 ## 测试清单
 
-- [ ] 热键：在「文本编辑」（TextEdit）里按住 `⌃⇧Space` 说话，松开后提示词被粘贴进文档。
+- [ ] 热键：在「文本编辑」（TextEdit）里按 `⌃⇧Space`，弹出窗口后用 ↑↓ 或数字选模板，按住空格说话，松开空格结束；按 `Enter` 后提示词被粘贴进文档。
 - [ ] 每个模板各试一次，确认输出符合模板的样子。
 - [ ] `⌘V` 粘贴：听写结束后，在别处按 `⌘V`，确认剪贴板里原来的内容没有被弄坏。
 - [ ] 安全输入：在密码框里按热键。预期不会往密码框里粘贴，并给出提示。
 - [ ] 回复助手：在聊天窗口里选中一条消息，按 `⌃⌥R`，确认生成了回复草稿。
-- [ ] 本地模式：首次引导默认选本地，最后一步点「同意并下载」（不需要装 llama.cpp，它已打包在 app 里）。下载完等 1 到 2 分钟，记下设置里显示的档位，并试一次听写。
+- [ ] 本地模式：首次引导默认就是本地模式，最后一步点「同意并下载」（模型和运行组件，不用另装任何东西）；下载完会自动启动。记下设置里显示的档位，并试一次听写。
 
 ## 反馈
 
@@ -40,7 +40,7 @@
 
 # vPrompt macOS tester guide
 
-Hold a hotkey, speak, get a prompt for coding agents. This is a test build; below is how to install it and what to test.
+Press a hotkey, pick a template, hold Space and speak, get a prompt for coding agents. This is a test build; below is how to install it and what to test.
 
 ## Install
 
@@ -53,12 +53,12 @@ About signing: the test build is signed with a self-signed certificate called "v
 
 ## Test checklist
 
-- [ ] Hotkey: in TextEdit, hold `⌃⇧Space`, speak, release; the prompt is pasted into the document.
+- [ ] Hotkey: in TextEdit, press `⌃⇧Space`; in the window that opens pick a template with ↑↓ or a digit, hold Space and speak, release Space; press `Enter` and the prompt is pasted into the document.
 - [ ] Try each template once and check the output matches the template.
 - [ ] `⌘V` paste: after a dictation, press `⌘V` elsewhere and check that your previous clipboard content was not damaged.
 - [ ] Secure Input: press the hotkey in a password field. Expected: nothing is pasted into it, and you see a notice.
 - [ ] Reply assistant: select a message in a chat window, press `⌃⌥R`, and check that a reply draft appears.
-- [ ] Local mode: onboarding selects local by default; click "Accept and download" on the last step (no llama.cpp install needed, it ships inside the app). Wait 1–2 minutes after the download, note the tier shown in Settings, and try one dictation.
+- [ ] Local mode: onboarding picks local mode by default; click "Accept and download" on the last step (models and the runtime, nothing else to install); it starts by itself when done. Note the tier shown in Settings and try one dictation.
 
 ## Feedback
 

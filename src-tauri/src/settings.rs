@@ -385,10 +385,16 @@ impl Settings {
     /// the original is copied to `settings.json.bad-<ms>` (newest 3 kept), so a
     /// later save never destroys the only copy. A UTF-8 BOM is accepted.
     pub fn load_from(path: &Path) -> Settings {
+        Self::load_from_with(path, |p| p.exists())
+    }
+
+    /// `load_from`, with model sources still at a v0.1.0 dev path that `exists`
+    /// says is absent replaced by the official sources (see `repair_stale_dev`).
+    pub fn load_from_with(path: &Path, exists: impl Fn(&Path) -> bool) -> Settings {
         let mut s = Self::load_raw(path);
-        // macOS: sources saved by a build that defaulted to Windows dev paths.
-        if crate::local::models::replace_dev_defaults(&mut s.model_urls) {
-            crate::logging::info("settings: replaced dev model sources with the public defaults");
+        let fixed = s.model_urls.repair_stale_dev(exists);
+        if !fixed.is_empty() {
+            crate::logging::info(&format!("settings: old dev model paths replaced by official sources: {}", fixed.join(", ")));
         }
         s
     }
@@ -490,6 +496,19 @@ mod tests {
     use super::*;
     use crate::local::hardware::Tier;
     use crate::local::models::{ModelUrls, record_acceptance};
+
+    #[test]
+    fn v010_dev_paths_are_repaired_on_load_where_the_files_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let mut old = Settings::default();
+        old.model_urls = ModelUrls::dev();
+        old.save_to(&p).unwrap();
+        // A teammate's machine: none of the dev files exist.
+        assert_eq!(Settings::load_from_with(&p, |_| false).model_urls, ModelUrls::default());
+        // The developer PC: kept as saved.
+        assert_eq!(Settings::load_from_with(&p, |_| true).model_urls, ModelUrls::dev());
+    }
 
     #[test]
     fn settings_roundtrip_and_defaults() {

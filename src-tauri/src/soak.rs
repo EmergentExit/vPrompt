@@ -70,7 +70,7 @@ async fn soak_real_servers() {
                 rt.kill_llm_for_test();
             }
             let t0 = Instant::now();
-            let urls = rt.ensure(ModelUrls::default(), ui.clone(), Lang::Zh).await;
+            let urls = rt.ensure(ModelUrls::dev(), ui.clone(), Lang::Zh).await;
             let t_ready = t0.elapsed().as_secs_f64();
             let mut row = json!({"n": n, "pass": pass + 1, "clip": clip, "killed": kill_now, "kill_during": kill_during && kill_now, "t_ready": t_ready});
             match urls {

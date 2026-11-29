@@ -55,27 +55,12 @@ pub fn find_llama_server(
         .find(|p| is_executable_file(p))
 }
 
-/// Folder name of the bundled llama-server build for this CPU.
-pub const BUNDLED_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
-
-/// The llama-server shipped with the app (`tools/macos/fetch-llama.sh`):
-/// `Contents/Resources/llama/<arch>/` next to `Contents/MacOS/<exe>` in the
-/// bundle, `llama/<arch>/` next to the executable in a dev build.
-pub fn bundled_server_candidates(exe: &Path) -> Vec<PathBuf> {
-    let Some(dir) = exe.parent() else { return Vec::new() };
-    let rel = Path::new("llama").join(BUNDLED_ARCH).join(SERVER_EXE);
-    let mut v: Vec<PathBuf> = dir.parent().map(|contents| contents.join("Resources").join(&rel)).into_iter().collect();
-    v.push(dir.join(&rel));
-    v
-}
-
-/// llama-server locations on macOS, in order: the copy inside the app, then
-/// Homebrew (Apple Silicon, Intel) and a user-local bin; empty elsewhere.
+/// Well-known llama-server locations on macOS (Homebrew on Apple Silicon and
+/// Intel, a user-local bin); empty elsewhere.
 pub fn server_candidates() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let mut v = std::env::current_exe().map(|e| bundled_server_candidates(&e)).unwrap_or_default();
-        v.extend([PathBuf::from("/opt/homebrew/bin/llama-server"), PathBuf::from("/usr/local/bin/llama-server")]);
+        let mut v = vec![PathBuf::from("/opt/homebrew/bin/llama-server"), PathBuf::from("/usr/local/bin/llama-server")];
         if let Some(home) = std::env::var_os("HOME") {
             v.push(PathBuf::from(home).join(".local/bin/llama-server"));
         }
@@ -101,40 +86,62 @@ pub struct ModelUrls {
     pub llm_gguf_gpu: String,
     pub llm_gguf_gpu_small: String,
     pub llm_gguf_cpu: String,
-    /// Directory holding `llama-server(.exe)` and its DLLs (not downloaded yet).
+    /// Folder holding `llama-server(.exe)` chosen in Settings; empty = resolved
+    /// (dev folder, Homebrew, or the downloaded runtime; see `backend::server_exe_path`).
     pub server_dir: String,
 }
 
-/// Defaults. macOS: the public download sources (a fresh install downloads
-/// everything; llama-server ships inside the app). Elsewhere: the locally
-/// validated dev files.
+/// The official download sources (see `known_source` for their pins).
 impl Default for ModelUrls {
-    #[cfg(target_os = "macos")]
     fn default() -> Self {
         Self {
-            asr_gguf: R2T2_GGUF_URL.into(),
-            asr_mmproj: R2T2_MMPROJ_URL.into(),
+            asr_gguf: HF_R2T2_ASR.into(),
+            asr_mmproj: HF_R2T2_MMPROJ.into(),
             llm_gguf_gpu: HF_GEMMA_GPU_LLM.into(),
             llm_gguf_gpu_small: HF_GEMMA_GPU_SMALL_LLM.into(),
             llm_gguf_cpu: HF_QWEN_CPU_LLM.into(),
             server_dir: String::new(),
         }
     }
-
-    #[cfg(not(target_os = "macos"))]
-    fn default() -> Self {
-        Self {
-            asr_gguf: r"E:\项目\工具\models\r2t2-gguf\r2t2-Q4_K_M.gguf".into(),
-            asr_mmproj: r"E:\项目\工具\models\r2t2-gguf\mmproj-r2t2-f16.gguf".into(),
-            llm_gguf_gpu: DEV_GEMMA.into(),
-            llm_gguf_gpu_small: DEV_GEMMA_E2B.into(),
-            llm_gguf_cpu: r"E:\项目\工具\models\unsloth__Qwen3.5-2B-GGUF\Qwen3.5-2B-Q4_K_M.gguf".into(),
-            server_dir: DEV_SERVER_DIR.into(),
-        }
-    }
 }
 
 impl ModelUrls {
+    /// The locally validated files on the developer PC (what v0.1.0 used as defaults).
+    pub fn dev() -> Self {
+        Self {
+            asr_gguf: DEV_ASR.into(),
+            asr_mmproj: DEV_MMPROJ.into(),
+            llm_gguf_gpu: DEV_GEMMA.into(),
+            llm_gguf_gpu_small: DEV_GEMMA_E2B.into(),
+            llm_gguf_cpu: DEV_QWEN.into(),
+            server_dir: DEV_SERVER_DIR.into(),
+        }
+    }
+
+    /// Settings saved by v0.1.0 stored the dev paths as values. A field still
+    /// equal to its dev path whose file (folder for `server_dir`) does not exist
+    /// here takes the official default. Returns the repaired field names.
+    pub fn repair_stale_dev(&mut self, exists: impl Fn(&Path) -> bool) -> Vec<&'static str> {
+        let def = ModelUrls::default();
+        let dev = ModelUrls::dev();
+        let mut fixed = Vec::new();
+        let fields: [(&'static str, &mut String, String, String); 6] = [
+            ("asr_gguf", &mut self.asr_gguf, dev.asr_gguf, def.asr_gguf),
+            ("asr_mmproj", &mut self.asr_mmproj, dev.asr_mmproj, def.asr_mmproj),
+            ("llm_gguf_gpu", &mut self.llm_gguf_gpu, dev.llm_gguf_gpu, def.llm_gguf_gpu),
+            ("llm_gguf_gpu_small", &mut self.llm_gguf_gpu_small, dev.llm_gguf_gpu_small, def.llm_gguf_gpu_small),
+            ("llm_gguf_cpu", &mut self.llm_gguf_cpu, dev.llm_gguf_cpu, def.llm_gguf_cpu),
+            ("server_dir", &mut self.server_dir, dev.server_dir, def.server_dir),
+        ];
+        for (name, value, dev_value, default) in fields {
+            if *value == dev_value && !exists(Path::new(&dev_value)) {
+                *value = default;
+                fixed.push(name);
+            }
+        }
+        fixed
+    }
+
     /// Source of the cleanup LLM for `tier`.
     pub fn llm_for(&self, tier: Tier) -> &str {
         match tier {
@@ -145,12 +152,12 @@ impl ModelUrls {
     }
 }
 
-/// Public download sources (the macOS defaults). The R2T2 GGUF conversion is
-/// attached to a release of the public vPrompt-models repository.
-pub const R2T2_GGUF_URL: &str =
-    "https://github.com/EmergentExit/vPrompt-models/releases/download/r2t2-gguf-v1/r2t2-Q4_K_M.gguf";
-pub const R2T2_MMPROJ_URL: &str =
-    "https://github.com/EmergentExit/vPrompt-models/releases/download/r2t2-gguf-v1/mmproj-r2t2-f16.gguf";
+/// Official download sources. R2T2: NetEase Youdao's own GGUF release (checked
+/// 2026-11-29 against our conversion on the 12 test clips: 10/12 identical).
+pub const HF_R2T2_ASR: &str =
+    "https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/Confucius4-R2T2-Q4_K_M.gguf";
+pub const HF_R2T2_MMPROJ: &str =
+    "https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/mmproj-Confucius4-R2T2-f16.gguf";
 pub const HF_GEMMA_GPU_LLM: &str =
     "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf";
 pub const HF_GEMMA_GPU_SMALL_LLM: &str =
@@ -158,57 +165,31 @@ pub const HF_GEMMA_GPU_SMALL_LLM: &str =
 pub const HF_QWEN_CPU_LLM: &str =
     "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf";
 
-/// SHA-256 of the files behind the public sources, by file name. A download of
-/// one of these names is verified; other sources (dev paths) are not.
-const KNOWN_SHA256: [(&str, &str); 5] = [
-    ("r2t2-Q4_K_M.gguf", "f8c645af52035f72312546098b002d0a1503f2b420f2b3ca2c46a8886c5a80f4"),
-    ("mmproj-r2t2-f16.gguf", "243ce90f428784e7f786eb50c1631fdcd11e09c9d357053dd4535565956a9b6d"),
-    ("gemma-4-E4B-it-Q4_K_M.gguf", "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"),
-    ("gemma-4-E2B-it-Q4_K_M.gguf", "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"),
-    ("Qwen3.5-2B-Q4_K_M.gguf", "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
+/// A pinned download: its sha256 (hex) and size in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pin {
+    pub sha256: &'static str,
+    pub size: u64,
+}
+
+/// sha256 = the Hugging Face LFS oid / GitHub asset digest, read 2026-11-29.
+const PINS: [(&str, Pin); 5] = [
+    (HF_R2T2_ASR, Pin { sha256: "fa3cb46c8c3a66a58812b9098ba6e96a0266d4e8c9b3cf5ba34432fd2f9f6466", size: 1_107_404_736 }),
+    (HF_R2T2_MMPROJ, Pin { sha256: "0057b28b8814e431a28e3d1002343eef2d1676bbf8b0625351ae4550ac4e595d", size: 641_773_984 }),
+    (HF_GEMMA_GPU_LLM, Pin { sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87", size: 4_977_171_584 }),
+    (HF_GEMMA_GPU_SMALL_LLM, Pin { sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8", size: 3_106_738_272 }),
+    (HF_QWEN_CPU_LLM, Pin { sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", size: 1_280_835_840 }),
 ];
 
-/// Expected SHA-256 for an http(s) source whose file name is a known model.
-pub fn known_sha256(url: &str) -> Option<&'static str> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return None;
-    }
-    let name = url.rsplit('/').next()?;
-    KNOWN_SHA256.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
-}
-
-/// Hugging Face sources also have a mirror (huggingface.co is often blocked in
-/// mainland China); the same path on hf-mirror.com serves the same bytes.
-pub fn mirror_url(url: &str) -> Option<String> {
-    url.strip_prefix("https://huggingface.co/").map(|rest| format!("https://hf-mirror.com/{rest}"))
-}
-
-/// macOS: a saved source that is a Windows dev default (settings written by an
-/// earlier build) is replaced by the public default. True when changed.
-pub fn replace_dev_defaults(u: &mut ModelUrls) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let def = ModelUrls::default();
-    let dev = |v: &str| v.starts_with(r"E:\");
-    let mut changed = false;
-    for (cur, d) in [
-        (&mut u.asr_gguf, &def.asr_gguf),
-        (&mut u.asr_mmproj, &def.asr_mmproj),
-        (&mut u.llm_gguf_gpu, &def.llm_gguf_gpu),
-        (&mut u.llm_gguf_gpu_small, &def.llm_gguf_gpu_small),
-        (&mut u.llm_gguf_cpu, &def.llm_gguf_cpu),
-        (&mut u.server_dir, &def.server_dir),
-    ] {
-        if dev(cur) {
-            *cur = d.clone();
-            changed = true;
-        }
-    }
-    changed
+/// The pin of an official model source; None for other (user-set) sources.
+pub fn known_source(url: &str) -> Option<Pin> {
+    PINS.iter().find(|(u, _)| *u == url).map(|(_, p)| *p)
 }
 
 pub const DEV_SERVER_DIR: &str = r"E:\项目\工具\bin\llama-b12129";
+pub const DEV_ASR: &str = r"E:\项目\工具\models\r2t2-gguf\r2t2-Q4_K_M.gguf";
+pub const DEV_MMPROJ: &str = r"E:\项目\工具\models\r2t2-gguf\mmproj-r2t2-f16.gguf";
+pub const DEV_QWEN: &str = r"E:\项目\工具\models\unsloth__Qwen3.5-2B-GGUF\Qwen3.5-2B-Q4_K_M.gguf";
 /// Dev model root; used as a display/fallback folder when the per-user default
 /// does not exist yet (see `backend::resolve_models_dir`).
 pub const DEV_MODELS_DIR: &str = r"E:\项目\工具\models";
@@ -224,7 +205,7 @@ pub fn models_for(tier: Tier, models_dir: Option<&Path>, server_dir: Option<&Pat
     let server_dir = server_dir.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(DEV_SERVER_DIR));
     match models_dir {
         None => {
-            let u = ModelUrls::default();
+            let u = ModelUrls::dev();
             ModelSet {
                 asr_gguf: PathBuf::from(&u.asr_gguf),
                 asr_mmproj: PathBuf::from(&u.asr_mmproj),
@@ -271,82 +252,6 @@ pub fn record_acceptance(rec: &mut Option<LicenseAcceptance>, license_text: &str
 mod tests {
     use super::*;
     #[test]
-    fn bundled_server_is_looked_for_in_the_app_resources_first() {
-        let exe = Path::new("/Applications/vPrompt.app/Contents/MacOS/vprompt");
-        let v = bundled_server_candidates(exe);
-        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
-        assert_eq!(v[0], Path::new("/Applications/vPrompt.app/Contents/Resources/llama").join(arch).join(SERVER_EXE));
-        assert_eq!(v[1], Path::new("/Applications/vPrompt.app/Contents/MacOS/llama").join(arch).join(SERVER_EXE));
-    }
-
-    #[test]
-    fn bundled_server_wins_over_homebrew_but_not_over_the_configured_folder() {
-        let d = tempfile::tempdir().unwrap();
-        let mk = |rel: &str| {
-            let p = d.path().join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, b"x").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            p
-        };
-        let bundled = mk(&format!("app/Contents/Resources/llama/{BUNDLED_ARCH}/{SERVER_EXE}"));
-        let brew = mk(&format!("brew/{SERVER_EXE}"));
-        let mut c = bundled_server_candidates(&d.path().join("app/Contents/MacOS/vprompt"));
-        c.push(brew.clone());
-        assert_eq!(find_llama_server(None, &c, None), Some(bundled.clone()));
-        // A placeholder (not executable) is skipped.
-        let ph = d.path().join("ph/llama-server");
-        std::fs::create_dir_all(ph.parent().unwrap()).unwrap();
-        std::fs::write(&ph, b"").unwrap();
-        #[cfg(unix)]
-        assert_eq!(find_llama_server(None, &[ph, brew.clone()], None), Some(brew));
-        let conf = d.path().join("mine");
-        assert_eq!(find_llama_server(Some(conf.to_str().unwrap()), &c, None), Some(conf.join(SERVER_EXE)));
-    }
-
-    #[test]
-    fn known_hashes_and_mirror() {
-        assert_eq!(known_sha256(R2T2_GGUF_URL).map(str::len), Some(64));
-        assert!(known_sha256(R2T2_MMPROJ_URL).is_some());
-        for u in [HF_GEMMA_GPU_LLM, HF_GEMMA_GPU_SMALL_LLM, HF_QWEN_CPU_LLM] {
-            assert!(known_sha256(u).is_some(), "{u}");
-        }
-        // Local paths are never checked (dev files may differ).
-        assert_eq!(known_sha256(r"E:\m\Qwen3.5-2B-Q4_K_M.gguf"), None);
-        assert_eq!(known_sha256("https://example.com/other.gguf"), None);
-        assert_eq!(
-            mirror_url(HF_QWEN_CPU_LLM).as_deref(),
-            Some("https://hf-mirror.com/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf")
-        );
-        assert_eq!(mirror_url(R2T2_GGUF_URL), None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_defaults_are_public_sources_and_old_dev_paths_are_replaced() {
-        let d = ModelUrls::default();
-        for u in [&d.asr_gguf, &d.asr_mmproj, &d.llm_gguf_gpu, &d.llm_gguf_gpu_small, &d.llm_gguf_cpu] {
-            assert!(u.starts_with("https://"), "{u}");
-        }
-        assert_eq!(d.server_dir, "");
-        let mut old = ModelUrls {
-            asr_gguf: r"E:\项目\工具\models\r2t2-gguf\r2t2-Q4_K_M.gguf".into(),
-            server_dir: DEV_SERVER_DIR.into(),
-            llm_gguf_cpu: "/Users/me/q.gguf".into(),
-            ..ModelUrls::default()
-        };
-        assert!(replace_dev_defaults(&mut old));
-        assert_eq!(old.asr_gguf, d.asr_gguf);
-        assert_eq!(old.server_dir, "");
-        assert_eq!(old.llm_gguf_cpu, "/Users/me/q.gguf", "a user's own source stays");
-        assert!(!replace_dev_defaults(&mut old));
-    }
-
-    #[test]
     fn models_for_tiers() {
         let g = models_for(Tier::Gpu, None, None);
         assert!(g.llm_gguf.to_string_lossy().contains("gemma"));
@@ -365,6 +270,54 @@ mod tests {
         // Settings saved before the field existed get the default.
         let old: ModelUrls = serde_json::from_str(r#"{"llm_gguf_cpu": "x"}"#).unwrap();
         assert_eq!(old.llm_gguf_gpu_small, ModelUrls::default().llm_gguf_gpu_small);
+    }
+
+    #[test]
+    fn default_sources_are_official_https_with_pins() {
+        let u = ModelUrls::default();
+        let all = [&u.asr_gguf, &u.asr_mmproj, &u.llm_gguf_gpu, &u.llm_gguf_gpu_small, &u.llm_gguf_cpu];
+        for url in all {
+            assert!(url.starts_with("https://huggingface.co/"), "{url}");
+            let pin = known_source(url).unwrap_or_else(|| panic!("no pin for {url}"));
+            assert_eq!(pin.sha256.len(), 64, "{url}");
+            assert!(pin.size > 100_000_000, "{url}");
+        }
+        assert!(u.asr_gguf.contains("netease-youdao/Confucius4-R2T2-GGUF"));
+        // llama-server is resolved, not configured, by default.
+        assert_eq!(u.server_dir, "");
+        assert!(known_source("https://example.com/x.gguf").is_none());
+    }
+
+    #[test]
+    fn dev_set_keeps_the_local_files() {
+        let d = ModelUrls::dev();
+        assert_eq!(d.asr_gguf, DEV_ASR);
+        assert_eq!(d.llm_gguf_gpu_small, DEV_GEMMA_E2B);
+        assert_eq!(d.server_dir, DEV_SERVER_DIR);
+        let g = models_for(Tier::Gpu, None, None);
+        assert_eq!(g.asr_gguf, Path::new(DEV_ASR));
+    }
+
+    #[test]
+    fn stale_dev_paths_become_the_official_sources() {
+        // Settings saved by v0.1.0 hold the dev paths; on a machine without them
+        // each field falls back to the official source.
+        let mut u = ModelUrls::dev();
+        u.llm_gguf_cpu = r"D:\mine\qwen.gguf".into(); // the user's own choice: kept
+        let fixed = u.repair_stale_dev(|_| false);
+        let def = ModelUrls::default();
+        assert_eq!(u.asr_gguf, def.asr_gguf);
+        assert_eq!(u.asr_mmproj, def.asr_mmproj);
+        assert_eq!(u.llm_gguf_gpu, def.llm_gguf_gpu);
+        assert_eq!(u.llm_gguf_gpu_small, def.llm_gguf_gpu_small);
+        assert_eq!(u.llm_gguf_cpu, r"D:\mine\qwen.gguf");
+        assert_eq!(u.server_dir, "");
+        assert_eq!(fixed, vec!["asr_gguf", "asr_mmproj", "llm_gguf_gpu", "llm_gguf_gpu_small", "server_dir"]);
+
+        // On the developer PC the files exist: nothing changes.
+        let mut u = ModelUrls::dev();
+        assert!(u.repair_stale_dev(|_| true).is_empty());
+        assert_eq!(u, ModelUrls::dev());
     }
 
     #[test]
