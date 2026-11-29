@@ -317,12 +317,21 @@ pub async fn run_downloads(plan: Vec<PlannedDownload>, ui: Arc<dyn Ui>) -> Resul
                 }));
             }
         };
-        if let Err(e) = download(&p.url, &p.dest, None, progress).await {
+        let sha = crate::local::models::known_sha256(&p.url);
+        let mut r = download(&p.url, &p.dest, sha, &progress).await;
+        // huggingface.co unreachable (e.g. mainland China): the same file from
+        // its mirror; a partial file resumes (same bytes).
+        if let (Err(e), Some(mirror)) = (&r, crate::local::models::mirror_url(&p.url)) {
+            crate::logging::warn(&format!("download {key} failed: {e}; trying the mirror"));
+            r = download(&mirror, &p.dest, sha, &progress).await;
+        }
+        if let Err(e) = r {
             // URLs and source paths can name model files: keep them in the log,
             // show only a functional code in the UI.
             crate::logging::warn(&format!("download {key} failed: {e}"));
             return Err("download_failed".into());
         }
+        crate::logging::info(&format!("download {key} done (sha256 checked={})", sha.is_some()));
     }
     Ok(())
 }

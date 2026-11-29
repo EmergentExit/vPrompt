@@ -83,7 +83,13 @@ async fn copy_local(src: &Path, part: &Path, progress: &impl Fn(u64, u64)) -> Re
 }
 
 async fn fetch_http(url: &str, part: &Path, progress: &impl Fn(u64, u64)) -> Result<(), String> {
-    let client = reqwest::Client::new();
+    // No overall timeout (files are gigabytes); a blocked host or a stalled
+    // connection fails instead of hanging (then the mirror is tried).
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
     let mut retried = false;
     let mut resp = loop {

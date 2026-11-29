@@ -385,6 +385,15 @@ impl Settings {
     /// the original is copied to `settings.json.bad-<ms>` (newest 3 kept), so a
     /// later save never destroys the only copy. A UTF-8 BOM is accepted.
     pub fn load_from(path: &Path) -> Settings {
+        let mut s = Self::load_raw(path);
+        // macOS: sources saved by a build that defaulted to Windows dev paths.
+        if crate::local::models::replace_dev_defaults(&mut s.model_urls) {
+            crate::logging::info("settings: replaced dev model sources with the public defaults");
+        }
+        s
+    }
+
+    fn load_raw(path: &Path) -> Settings {
         let bytes = match read_settings_file(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),

@@ -517,6 +517,17 @@ async fn save_settings_inner(
     // A different local setup restarts the servers lazily.
     state.local.set_tier(tier);
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = new.clone();
+    // macOS: onboarding finished or local mode chosen with all files present:
+    // load the models now (the startup preload only runs on later launches).
+    #[cfg(target_os = "macos")]
+    if new.onboarded
+        && new.mode == Mode::Local
+        && (!old.onboarded || old.mode != Mode::Local)
+        && crate::backend::resolve_model_set(tier, &new.model_urls, &new_models).is_ok()
+    {
+        crate::logging::info("local setup: local mode ready, preloading models");
+        state.backend.warm_up(state.ui.clone());
+    }
     tray::set_tooltip(&app, &new.hotkey, new.mode, state.lang());
     if new.output_lang != old.output_lang {
         tray::set_lang(&app, state.lang());
@@ -989,9 +1000,19 @@ async fn start_download_inner(
     };
     let ui = state.ui.clone();
     let flag = state.downloading.clone();
+    let backend = state.backend.clone();
     tauri::async_runtime::spawn(async move {
         let r = run_downloads(plan, ui.clone()).await;
         flag.store(false, Ordering::SeqCst);
+        // macOS: start (and warm) the models right away in local mode, so the
+        // first dictation after a fresh install does not wait for a load.
+        #[cfg(target_os = "macos")]
+        if r.is_ok() {
+            crate::logging::info("local setup: download done, preloading models");
+            backend.warm_up(ui.clone());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = &backend;
         let (st, message) = match r {
             Ok(()) => ("done", String::new()),
             Err(e) => ("failed", e),
@@ -1384,7 +1405,59 @@ pub fn setup<R: Runtime>(
     }
     #[cfg(all(target_os = "macos", debug_assertions))]
     start_debug_probes(&handle, &argv);
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if argv.iter().any(|a| a == "--probe-autosetup")
+        && let Some(h) = (&handle as &dyn std::any::Any).downcast_ref::<AppHandle<tauri::Wry>>()
+    {
+        start_autosetup_probe(h.clone());
+    }
     Ok(())
+}
+
+/// Debug-only `--probe-autosetup`: what a new user does in onboarding, through
+/// the same commands the UI calls: save local mode (step 3), "Accept and
+/// download" (step 4), Finish; then wait for the models to start by themselves.
+/// Logs timings only.
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn start_autosetup_probe(h: AppHandle) {
+    use std::time::{Duration, Instant};
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let save = |onboarded: bool| {
+            let mut s = h.state::<AppState>().snapshot();
+            s.mode = Mode::Local;
+            s.onboarded = onboarded;
+            tauri::async_runtime::block_on(save_settings_inner(h.clone(), h.state::<AppState>(), s, None))
+                .map(|_| ())
+        };
+        let st = h.state::<AppState>();
+        let s0 = st.snapshot();
+        crate::logging::info(&format!(
+            "probe-autosetup: mode={:?} onboarded={} server={}",
+            s0.mode,
+            s0.onboarded,
+            crate::backend::server_exe_path(&s0.model_urls).display()
+        ));
+        crate::logging::info(&format!("probe-autosetup: save local mode: {:?}", save(false)));
+        let t0 = Instant::now();
+        let r = tauri::async_runtime::block_on(start_download_inner(&st, Some(true)));
+        crate::logging::info(&format!("probe-autosetup: start_download: {r:?}"));
+        while st.downloading.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(1800) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        crate::logging::info(&format!("probe-autosetup: download finished after {:.0}s", t0.elapsed().as_secs_f32()));
+        crate::logging::info(&format!("probe-autosetup: finish onboarding: {:?}", save(true)));
+        let t1 = Instant::now();
+        std::thread::sleep(Duration::from_secs(1));
+        while (st.local.starting() || !st.local.running()) && t1.elapsed() < Duration::from_secs(600) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        crate::logging::info(&format!(
+            "probe-autosetup: models running={} {:.0}s after the download",
+            st.local.running(),
+            t1.elapsed().as_secs_f32()
+        ));
+    });
 }
 
 /// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`, `--probe-overlay`, `--probe-record <secs>`); run on a

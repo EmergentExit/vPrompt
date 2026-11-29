@@ -506,6 +506,8 @@ const zhMac: Partial<Strings> = {
   obKeyHelp: "输入 OpenAI API Key，会安全保存在钥匙串中。",
   obDirsHelp: "模型默认放在 ~/Library/Application Support/vPrompt，下载前可以改。",
   obAutostart: "vPrompt 会在登录时启动并常驻菜单栏。",
+  obModeLocalHelp: "本地（离线）：语音识别和整理都在本机完成。vPrompt 会按这台 Mac 的配置选好模型，最后一步一键下载（约 3 到 7 GB），之后自动启动。",
+  obDownloadDone: "下载完成，正在后台启动本地模型，1 到 2 分钟后就能用。",
   replyHotkeyInvalid: "回复助手热键无效：请用 ⌃/⌥/⇧/⌘ 加一个键，或单独使用 F 键。",
 };
 const enMac: Partial<Strings> = {
@@ -521,6 +523,9 @@ const enMac: Partial<Strings> = {
   obKeyHelp: "Enter your OpenAI API key. It is stored in your Keychain.",
   obDirsHelp: "Models default to ~/Library/Application Support/vPrompt; change it before downloading.",
   obAutostart: "vPrompt opens at login and lives in the menu bar.",
+  obModeLocalHelp:
+    "Local (offline): speech recognition and cleanup run on this Mac. vPrompt picks the models for this Mac; the last step downloads them in one click (about 3–7 GB) and then starts them.",
+  obDownloadDone: "Download complete. The local models are starting in the background; ready in 1–2 minutes.",
   replyHotkeyInvalid: "Invalid reply assistant hotkey: use ⌃/⌥/⇧/⌘ plus a key, or an F-key on its own.",
 };
 

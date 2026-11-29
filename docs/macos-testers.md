@@ -18,7 +18,7 @@
 - [ ] `⌘V` 粘贴：听写结束后，在别处按 `⌘V`，确认剪贴板里原来的内容没有被弄坏。
 - [ ] 安全输入：在密码框里按热键。预期不会往密码框里粘贴，并给出提示。
 - [ ] 回复助手：在聊天窗口里选中一条消息，按 `⌃⌥R`，确认生成了回复草稿。
-- [ ] 本地模式：先在终端运行 `brew install llama.cpp`，然后在设置里切到本地模式，记下设置里显示的档位，并试一次听写。
+- [ ] 本地模式：首次引导默认选本地，最后一步点「同意并下载」（不需要装 llama.cpp，它已打包在 app 里）。下载完等 1 到 2 分钟，记下设置里显示的档位，并试一次听写。
 
 ## 反馈
 
@@ -58,7 +58,7 @@ About signing: the test build is signed with a self-signed certificate called "v
 - [ ] `⌘V` paste: after a dictation, press `⌘V` elsewhere and check that your previous clipboard content was not damaged.
 - [ ] Secure Input: press the hotkey in a password field. Expected: nothing is pasted into it, and you see a notice.
 - [ ] Reply assistant: select a message in a chat window, press `⌃⌥R`, and check that a reply draft appears.
-- [ ] Local mode: run `brew install llama.cpp` in a terminal, switch to local mode in Settings, note the tier shown in Settings, and try one dictation.
+- [ ] Local mode: onboarding selects local by default; click "Accept and download" on the last step (no llama.cpp install needed, it ships inside the app). Wait 1–2 minutes after the download, note the tier shown in Settings, and try one dictation.
 
 ## Feedback
 

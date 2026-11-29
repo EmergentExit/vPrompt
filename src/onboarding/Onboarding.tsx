@@ -19,7 +19,8 @@ export default function Onboarding({ view, onDone }: { view: SettingsView; onDon
   const [step, setStep] = useState(1);
   const [cur, setCur] = useState(view); // latest backend view
   const [hotkey, setHotkey] = useState(view.hotkey);
-  const [mode, setMode] = useState<Mode>(view.mode);
+  // macOS first run: local by default (everything it needs ships or downloads).
+  const [mode, setMode] = useState<Mode>(isMac() && !view.onboarded ? "local" : view.mode);
   const [modelsDir, setModelsDir] = useState(view.models_dir);
   const [projectDir, setProjectDir] = useState(view.project_dir);
   const [tierPref, setTierPref] = useState<LocalTierPref>(view.local_tier_pref);

@@ -18,6 +18,9 @@ for a in "$@"; do
   esac
 done
 
+# llama-server ships inside the app (Contents/Resources/llama/<arch>).
+tools/macos/fetch-llama.sh
+
 npm run tauri build -- ${DEBUG[@]+"${DEBUG[@]}"} "${ARGS[@]}"
 
 TD="${CARGO_TARGET_DIR:-target}"
@@ -26,4 +29,8 @@ echo "App: $PWD/$APP"
 codesign -dv --verbose=4 "$APP" 2>&1 | grep -E "Identifier|Authority|Signature|TeamIdentifier" || true
 lipo -info "$APP/Contents/MacOS/vprompt"
 lipo -info "$APP/Contents/MacOS/vprompt-claude-hook"
+for a in arm64 x86_64; do
+  lipo -info "$APP/Contents/Resources/llama/$a/llama-server"
+done
+codesign --verify --deep --strict "$APP" && echo "codesign: deep verify ok"
 ls "$TD/${TARGET:+$TARGET/}$SUB/bundle/dmg/" 2>/dev/null || true

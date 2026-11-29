@@ -24,6 +24,8 @@ MSVC Build Tools are at `E:\BuildTools` (cargo finds them automatically). Use np
 
 - Rust via rustup in `~/.cargo` (`. ~/.cargo/env`); `gh`, node and `llama-server` live in `~/.local/bin` (add it to `PATH`). No Homebrew on the Intel dev Mac.
 - Run `tools/macos/create-dev-cert.sh` once per machine to create the "vPrompt Dev" signing identity (keeps Accessibility/Microphone grants across rebuilds).
+- llama-server ships in the app: `tools/macos/fetch-llama.sh` (run by `build-app.sh`) puts the pinned official llama.cpp build into `src-tauri/llama/{arm64,x86_64}` (gitignored, signed). Lookup: Settings folder > bundled > Homebrew/PATH.
+- Model defaults on macOS are public URLs: R2T2 from the `EmergentExit/vPrompt-models` release `r2t2-gguf-v1`, LLMs from Hugging Face (hf-mirror.com fallback), SHA-256 checked.
 - Build: `tools/macos/build-app.sh [--universal] [--release]` (universal = x86_64 + arm64 `.app` and `.dmg`). Manual CI: `.github/workflows/macos.yml` (Apple Silicon tests + `--smoke-exit`). Tester guide: `docs/macos-testers.md`.
 - Live runs set both `CLAUDE_CONFIG_DIR` and `VPROMPT_SETTINGS` to temp paths.
 

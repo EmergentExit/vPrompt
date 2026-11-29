@@ -54,7 +54,7 @@
     "macOS": {
       "signingIdentity": "vPrompt Dev",
       "hardenedRuntime": false,
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "13.3"
     }
   }
 }
