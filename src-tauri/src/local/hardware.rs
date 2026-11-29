@@ -166,6 +166,13 @@ pub fn vram_from_metal(info: Option<MetalInfo>) -> u64 {
     }
 }
 
+/// "VRAM" for tiering on a Mac with CPU architecture `arch`: only Apple Silicon
+/// counts. Intel integrated GPUs report unified memory as well, but the x64
+/// llama-server runtime has no Metal backend, so an Intel Mac is always CPU.
+pub fn mac_vram(arch: &str, info: Option<MetalInfo>) -> u64 {
+    if arch == "aarch64" { vram_from_metal(info) } else { 0 }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn current_tier() -> Tier {
     detect_tier(query_nvidia_smi().as_deref())
@@ -185,7 +192,7 @@ pub fn current_tier() -> Tier {
 /// Detected "VRAM" in MiB from Metal (0 without Metal).
 #[cfg(target_os = "macos")]
 pub fn vram_mib_now() -> u64 {
-    vram_from_metal(crate::platform::macos::metal::metal_info())
+    mac_vram(std::env::consts::ARCH, crate::platform::macos::metal::metal_info())
 }
 
 #[cfg(test)]
@@ -219,6 +226,18 @@ mod tests {
     #[test]
     fn no_metal_is_cpu() {
         assert_eq!(best_tier(vram_from_metal(None)), Tier::Cpu);
+    }
+
+    #[test]
+    fn intel_mac_is_cpu_even_with_unified_memory() {
+        // Intel integrated GPUs report unified memory too, but the x64
+        // llama-server runtime has no Metal backend: a GPU tier would only
+        // download a bigger model and run it on the CPU.
+        let info = unified(GIB * 107 / 10);
+        assert_eq!(mac_vram("x86_64", info), 0);
+        assert_eq!(best_tier(mac_vram("x86_64", info)), Tier::Cpu);
+        assert_eq!(mac_vram("aarch64", info), vram_from_metal(info));
+        assert_eq!(best_tier(mac_vram("aarch64", info)), Tier::Gpu);
     }
 
     #[test]
