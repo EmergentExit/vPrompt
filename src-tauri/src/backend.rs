@@ -259,8 +259,7 @@ pub fn dev_models_dir() -> PathBuf {
 
 /// Whether the validated dev model files are present on this machine.
 pub fn dev_models_present() -> bool {
-    let u = ModelUrls::default();
-    source_path(&u.asr_gguf).is_some_and(|p| p.is_file())
+    Path::new(crate::local::models::DEV_ASR).is_file()
 }
 
 /// Where downloaded models go, and why. A chosen folder always wins; without
@@ -752,15 +751,15 @@ mod tests {
             }),
         );
         let ui = Arc::new(crate::flow::tests::FakeUi::default());
-        let first = rt.ensure(ModelUrls::default(), ui.clone(), Lang::En).await.unwrap();
+        let first = rt.ensure(ModelUrls::dev(), ui.clone(), Lang::En).await.unwrap();
         assert!(rt.running());
         // Same servers while they live.
-        assert_eq!(rt.ensure(ModelUrls::default(), ui.clone(), Lang::En).await.unwrap(), first);
+        assert_eq!(rt.ensure(ModelUrls::dev(), ui.clone(), Lang::En).await.unwrap(), first);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
 
         rt.kill_asr_for_test();
         assert!(!rt.running(), "a dead server must not look ready");
-        let second = rt.ensure(ModelUrls::default(), ui.clone(), Lang::En).await.unwrap();
+        let second = rt.ensure(ModelUrls::dev(), ui.clone(), Lang::En).await.unwrap();
         assert_eq!(starts.load(Ordering::SeqCst), 2);
         assert_ne!(second.asr, first.asr);
         assert!(rt.running());
