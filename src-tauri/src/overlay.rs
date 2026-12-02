@@ -336,6 +336,7 @@ pub fn local_died(lang: Lang) -> &'static str {
 
 /// Top-left corner that puts a `win` (w, h) window at the bottom center of
 /// `area` (x, y, w, h), `margin` above its bottom edge. All physical px.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS places the overlay in points
 pub fn bottom_center(area: (i32, i32, u32, u32), win: (u32, u32), margin: i32) -> (i32, i32) {
     let (ax, ay, aw, ah) = area;
     let x = ax + (aw as i32 - win.0 as i32) / 2;
@@ -363,16 +364,21 @@ pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: b
     if w.inner_size().ok() != Some(want) {
         let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
     }
-    let monitor = app
-        .cursor_position()
-        .ok()
-        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten());
-    if let (Some(m), Ok(size)) = (monitor, w.outer_size()) {
-        let a = m.work_area();
-        let margin = (BOTTOM_MARGIN * m.scale_factor()) as i32;
-        let (x, y) = bottom_center((a.position.x, a.position.y, a.size.width, a.size.height), (size.width, size.height), margin);
-        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    // macOS places the window itself, in points (see `platform::macos::window`).
+    #[cfg(not(target_os = "macos"))]
+    {
+        let monitor = app
+            .cursor_position()
+            .ok()
+            .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+            .or_else(|| app.primary_monitor().ok().flatten());
+        if let (Some(m), Ok(size)) = (monitor, w.outer_size()) {
+            let a = m.work_area();
+            let margin = (BOTTOM_MARGIN * m.scale_factor()) as i32;
+            let (x, y) =
+                bottom_center((a.position.x, a.position.y, a.size.width, a.size.height), (size.width, size.height), margin);
+            let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        }
     }
     let _ = w.set_focusable(focus);
     let _ = w.set_always_on_top(true);
@@ -382,7 +388,7 @@ pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: b
     #[cfg(target_os = "macos")]
     {
         let win = w.clone();
-        let _ = w.run_on_main_thread(move || crate::platform::macos::window::show_overlay(&win, focus));
+        let _ = w.run_on_main_thread(move || crate::platform::macos::window::show_overlay(&win, focus, size, BOTTOM_MARGIN));
     }
     #[cfg(not(target_os = "macos"))]
     {

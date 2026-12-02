@@ -27,6 +27,53 @@ pub fn overlay_collection_behavior() -> NSWindowCollectionBehavior {
         | NSWindowCollectionBehavior::Stationary
 }
 
+/// A screen in Cocoa global coordinates (points, bottom-left origin, y up):
+/// its whole frame and the part not covered by the menu bar and Dock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    /// (x, y, width, height).
+    pub frame: (f64, f64, f64, f64),
+    pub visible: (f64, f64, f64, f64),
+}
+
+/// Bottom-left origin (Cocoa) that puts a `win` (width, height) window at the
+/// bottom center of the visible area of the screen under `mouse`, `margin`
+/// above its bottom edge. The first screen (the main one) when the mouse is on
+/// none; None without screens. Everything is in points, so screens with
+/// different scale factors need no conversion.
+pub fn overlay_origin(mouse: (f64, f64), screens: &[ScreenRect], win: (f64, f64), margin: f64) -> Option<(f64, f64)> {
+    let contains = |s: &&ScreenRect| {
+        let (x, y, w, h) = s.frame;
+        mouse.0 >= x && mouse.0 <= x + w && mouse.1 >= y && mouse.1 <= y + h
+    };
+    let s = screens.iter().find(contains).or_else(|| screens.first())?;
+    let (vx, vy, vw, _) = s.visible;
+    Some((vx + (vw - win.0) / 2.0, vy + margin))
+}
+
+/// The screens as Cocoa reports them (main thread).
+fn screens(mtm: MainThreadMarker) -> Vec<ScreenRect> {
+    let rect = |r: objc2_foundation::NSRect| (r.origin.x, r.origin.y, r.size.width, r.size.height);
+    objc2_app_kit::NSScreen::screens(mtm)
+        .iter()
+        .map(|s| ScreenRect { frame: rect(s.frame()), visible: rect(s.visibleFrame()) })
+        .collect()
+}
+
+/// Moves the overlay (`size` in points) to the bottom center of the screen
+/// under the mouse (main thread). Done here in Cocoa points rather than with
+/// tauri's monitor API: on macOS its cursor position is scaled by the main
+/// screen's factor while monitor bounds are in points, and a physical window
+/// position is converted with the scale of the screen the window is on now,
+/// so with a Retina screen and a second display the overlay landed on the
+/// main screen.
+fn place_overlay(ns: &NSWindow, mtm: MainThreadMarker, size: (f64, f64), margin: f64) {
+    let mouse = objc2_app_kit::NSEvent::mouseLocation();
+    if let Some((x, y)) = overlay_origin((mouse.x, mouse.y), &screens(mtm), size, margin) {
+        ns.setFrameOrigin(objc2_foundation::NSPoint::new(x, y));
+    }
+}
+
 fn ns_window<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<&NSWindow> {
     let p = w.ns_window().ok()?;
     // SAFETY: tauri returns the window's live NSWindow; `w` keeps it alive for
@@ -137,10 +184,12 @@ fn ensure_panel(ns: &NSWindow) -> bool {
     true
 }
 
-/// Shows the overlay (main thread). With `focus`, the overlay becomes the key
-/// window so it receives Space / Esc, without taking activation from the app
-/// the user is in (which also keeps a full-screen app's Space on screen).
-pub fn show_overlay<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) {
+/// Shows the overlay (main thread) at the bottom center of the screen under
+/// the mouse (`size` in points, `margin` above the bottom). With `focus`, the
+/// overlay becomes the key window so it receives Space / Esc, without taking
+/// activation from the app the user is in (which also keeps a full-screen
+/// app's Space on screen).
+pub fn show_overlay<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, focus: bool, size: (f64, f64), margin: f64) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
     // `hide_app_if_idle` may have hidden us; a hidden app's windows stay invisible.
@@ -153,6 +202,7 @@ pub fn show_overlay<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, focus: bool)
         // Idempotent; re-applied on every show so nothing can reset it.
         ns.setCollectionBehavior(overlay_collection_behavior());
         ns.setLevel(NSFloatingWindowLevel);
+        place_overlay(ns, mtm, size, margin);
         panel
     });
     let _ = w.show();
@@ -221,6 +271,8 @@ pub struct ProbeState {
     pub occlusion_visible: bool,
     pub level: isize,
     pub behavior: usize,
+    /// The window's screen is the one under the mouse.
+    pub on_mouse_screen: bool,
 }
 
 #[cfg(debug_assertions)]
@@ -237,6 +289,15 @@ pub fn probe_state<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<Pro
         occlusion_visible: ns.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible),
         level: ns.level(),
         behavior: ns.collectionBehavior().bits(),
+        on_mouse_screen: {
+            let m = objc2_app_kit::NSEvent::mouseLocation();
+            let under = screens(mtm).into_iter().find(|s| {
+                let (x, y, w, h) = s.frame;
+                m.x >= x && m.x <= x + w && m.y >= y && m.y <= y + h
+            });
+            let f = ns.screen().map(|s| s.frame());
+            matches!((under, f), (Some(u), Some(f)) if u.frame == (f.origin.x, f.origin.y, f.size.width, f.size.height))
+        },
     })
 }
 
@@ -251,6 +312,41 @@ mod tests {
         assert!(b.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
         assert!(b.contains(NSWindowCollectionBehavior::Stationary));
         assert!(!b.contains(NSWindowCollectionBehavior::MoveToActiveSpace), "exclusive with CanJoinAllSpaces");
+    }
+
+    // Built-in Retina screen (main, 1440x900 points, menu bar 25 pt) and an
+    // external screen to its right; Cocoa coordinates (bottom-left origin).
+    fn two_screens() -> Vec<ScreenRect> {
+        vec![
+            ScreenRect { frame: (0.0, 0.0, 1440.0, 900.0), visible: (0.0, 0.0, 1440.0, 875.0) },
+            ScreenRect { frame: (1440.0, -180.0, 1920.0, 1080.0), visible: (1440.0, -180.0, 1920.0, 1055.0) },
+        ]
+    }
+
+    #[test]
+    fn overlay_goes_to_the_screen_under_the_mouse() {
+        let s = two_screens();
+        // Mouse on the external screen: bottom center of that screen.
+        assert_eq!(overlay_origin((2000.0, 300.0), &s, (640.0, 300.0), 48.0), Some((2080.0, -132.0)));
+        // Mouse on the built-in screen.
+        assert_eq!(overlay_origin((700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((400.0, 48.0)));
+    }
+
+    #[test]
+    fn overlay_falls_back_to_the_main_screen() {
+        let s = two_screens();
+        // Mouse outside every screen (between rounding edges): the first (main) screen.
+        assert_eq!(overlay_origin((-50.0, 400.0), &s, (640.0, 300.0), 48.0), Some((400.0, 48.0)));
+        assert_eq!(overlay_origin((10.0, 10.0), &[], (640.0, 300.0), 48.0), None);
+    }
+
+    #[test]
+    fn overlay_on_a_screen_left_of_and_below_the_main_one() {
+        let s = vec![
+            ScreenRect { frame: (0.0, 0.0, 1440.0, 900.0), visible: (0.0, 0.0, 1440.0, 875.0) },
+            ScreenRect { frame: (-2560.0, -1440.0, 2560.0, 1440.0), visible: (-2560.0, -1440.0, 2560.0, 1415.0) },
+        ];
+        assert_eq!(overlay_origin((-100.0, -1.0), &s, (760.0, 560.0), 48.0), Some((-1660.0, -1392.0)));
     }
 
     #[test]

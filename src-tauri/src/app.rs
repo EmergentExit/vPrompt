@@ -1484,6 +1484,9 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     let terminal_script = argv.iter().any(|a| a == "--probe-terminal-script");
     let close_dialog = argv.iter().any(|a| a == "--probe-close-dialog");
     let overlay_probe = argv.iter().any(|a| a == "--probe-overlay");
+    // `--probe-overlay-wait <secs>`: wait before the first press (switch to another Space meanwhile).
+    let overlay_wait = u64::from(probe::flag_value(argv, "--probe-overlay-wait").unwrap_or(0));
+    let argv_settings_first = argv.iter().any(|a| a == "--probe-overlay-settings");
     let record = probe::flag_value(argv, "--probe-record");
     // `--probe-reply <file>`: reply hotkey over the front window's selection;
     // the choices go to <file> (dev only), the log keeps counts only.
@@ -1588,15 +1591,26 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
             use std::time::Duration;
             let st = h.state::<AppState>();
             let pid = |p: Option<u32>| p.map_or("none".to_string(), |p| p.to_string());
+            // `--probe-overlay-settings`: Settings open (on this Space) before the wait.
+            if argv_settings_first {
+                overlay::show_settings(&h);
+                crate::logging::info("probe-overlay: settings shown first");
+            }
+            if overlay_wait > 0 {
+                crate::logging::info(&format!("probe-overlay: waiting {overlay_wait}s"));
+                std::thread::sleep(Duration::from_secs(overlay_wait));
+            }
             for round in 1..=2 {
+                crate::logging::info(&format!("probe-overlay[{round}]: pressing on space {}", probe::active_space()));
                 // The global-shortcut handler's own message: same path as a real press.
                 let _ = st.hotkey_tx.send(HotkeyMsg::Press);
                 std::thread::sleep(Duration::from_secs(1));
                 let s = probe::window_state(&h, overlay::OVERLAY_LABEL).unwrap_or_default();
                 let (front, _) = probe::front_textedit();
+                crate::logging::info(&format!("probe-overlay[{round}]: space now {}", probe::active_space()));
                 crate::logging::info(&format!(
-                    "probe-overlay[{round}]: shown={} key={} app_active={} front_pid={} on_active_space={} occlusion_visible={} level={} behavior={:#x}",
-                    s.visible, s.key, s.app_active, pid(front), s.on_active_space, s.occlusion_visible, s.level, s.behavior
+                    "probe-overlay[{round}]: shown={} key={} app_active={} front_pid={} on_active_space={} occlusion_visible={} on_mouse_screen={} level={} behavior={:#x}",
+                    s.visible, s.key, s.app_active, pid(front), s.on_active_space, s.occlusion_visible, s.on_mouse_screen, s.level, s.behavior
                 ));
                 // Esc calls the `cancel` command, which runs `cancel` on a worker thread.
                 st.controller.cancel();

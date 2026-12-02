@@ -189,3 +189,25 @@ mod tests {
         assert_eq!(flag_value(&argv, "--probe-paste"), None);
     }
 }
+
+/// ID of the Space on screen (private CGS call, debug probes only; 0 when unavailable).
+pub fn active_space() -> u64 {
+    type MainConn = unsafe extern "C" fn() -> i32;
+    type ActiveSpace = unsafe extern "C" fn(i32) -> u64;
+    // SAFETY: looked up by name in CoreGraphics; both are long-standing private
+    // functions with these C signatures, called only when found.
+    unsafe {
+        let lib = libc::dlopen(c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".as_ptr(), libc::RTLD_NOW);
+        if lib.is_null() {
+            return 0;
+        }
+        let conn = libc::dlsym(lib, c"CGSMainConnectionID".as_ptr());
+        let act = libc::dlsym(lib, c"CGSGetActiveSpace".as_ptr());
+        if conn.is_null() || act.is_null() {
+            return 0;
+        }
+        let conn: MainConn = std::mem::transmute(conn);
+        let act: ActiveSpace = std::mem::transmute(act);
+        act(conn())
+    }
+}
