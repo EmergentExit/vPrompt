@@ -1472,6 +1472,95 @@ fn start_autosetup_probe(h: AppHandle) {
     });
 }
 
+/// Debug-only `--probe-ui-shots <dir>`: onboarding steps (Next / local mode /
+/// Finish) when not onboarded, then each settings page, and the Models page in
+/// cloud and local mode (not saved). Logs layout facts per screen.
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn ui_shots_probe<R: Runtime>(h: &AppHandle<R>, dir: &std::path::Path) {
+    use crate::platform::macos::probe;
+    use std::time::Duration;
+    const FACTS: &str = r#"(() => {
+  const m = document.querySelector('main.page') || document.querySelector('.page');
+  const side = document.querySelector('nav.side');
+  const cur = side && side.querySelector('button.current');
+  const primary = document.querySelector('.actions button.primary');
+  const boxes = [...document.querySelectorAll('input[type=checkbox]')].map(b => Math.round(b.getBoundingClientRect().width));
+  return {
+    page: cur ? cur.textContent : null,
+    step: (document.querySelector('.page > p.muted') || {}).textContent || null,
+    h2: [...document.querySelectorAll('h2')].map(e => e.textContent),
+    scroll: m ? [m.scrollHeight, m.clientHeight, getComputedStyle(m).overflowY] : null,
+    side_width: side ? Math.round(side.getBoundingClientRect().width) : null,
+    viewport: [innerWidth, innerHeight],
+    windows_text: document.body.innerText.includes('Windows'),
+    radios: [...document.querySelectorAll('input[type=radio]')].map(r => r.checked),
+    checkbox_widths: boxes,
+    primary: primary ? primary.textContent : null,
+    placeholders: [...document.querySelectorAll('input')].map(i => i.placeholder).filter(Boolean),
+    labels: [...document.querySelectorAll('label, h1, h3')].map(e => e.textContent.trim()).filter(Boolean),
+  };
+})()"#;
+    let Some(w) = h.get_webview_window(overlay::SETTINGS_LABEL) else { return };
+    overlay::show_settings(h);
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = std::fs::create_dir_all(dir);
+    let mut n = 0;
+    let mut shot = |name: &str| {
+        n += 1;
+        std::thread::sleep(Duration::from_millis(900));
+        let number = probe::window_state(h, overlay::SETTINGS_LABEL).unwrap_or_default().number;
+        let path = dir.join(format!("{n:02}-{name}.png"));
+        let facts = probe::eval_json(&w, FACTS).unwrap_or_default();
+        // The app has no Screen Recording grant: the caller's shell takes the
+        // shot (`screencapture -l <window>`) and creates `<path>` when done.
+        crate::logging::info(&format!("probe-ui-shots: ready window={number} path={} {facts}", path.display()));
+        let t = std::time::Instant::now();
+        while !path.exists() && t.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let click = |js: &str| {
+        let _ = w.eval(js);
+    };
+    if !h.state::<AppState>().snapshot().onboarded {
+        for i in 0..8 {
+            let facts = probe::eval_json(&w, FACTS).unwrap_or_default();
+            // The settings sidebar is up: onboarding is over.
+            if facts.contains("\"page\":\"") {
+                break;
+            }
+            shot(&format!("onboarding-{i}"));
+            // Mode step: local mode (no API key needed), then Next.
+            if facts.contains("\"radios\":[true,false]") {
+                click("document.querySelectorAll('input[type=radio]')[1].click()");
+                shot(&format!("onboarding-{i}-local"));
+            }
+            click("document.querySelector('.actions button.primary')?.click()");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        crate::logging::info(&format!("probe-ui-shots: onboarded={}", h.state::<AppState>().snapshot().onboarded));
+    }
+    for (i, name) in ["general", "templates", "models", "advanced"].iter().enumerate() {
+        click(&format!("document.querySelectorAll('nav.side button')[{i}].click()"));
+        shot(name);
+        if *name == "templates" {
+            // The add form only; nothing is saved until its own Save.
+            click("[...document.querySelectorAll('main.page button')].pop().click()");
+            shot("templates-new");
+        }
+        if *name == "models" {
+            click("document.querySelectorAll('main.page input[type=radio]')[0].click()");
+            shot("models-cloud");
+            click("document.querySelectorAll('main.page input[type=radio]')[1].click()");
+            shot("models-local");
+        }
+        if *name == "advanced" || *name == "general" {
+            click("document.querySelector('main.page').scrollTop = 1e6");
+            shot(&format!("{name}-bottom"));
+        }
+    }
+}
+
 /// Debug-only live probes (`--probe-paste <pid>`, `--probe-front <secs>`, `--probe-copy <pid>`, `--probe-terminal <pid>`, `--probe-close-dialog`, `--probe-overlay`, `--probe-record <secs>`); run on a
 /// worker thread while the main run loop is live, like the real paste, then quit.
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -1491,13 +1580,28 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     // `--probe-reply <file>`: reply hotkey over the front window's selection;
     // the choices go to <file> (dev only), the log keeps counts only.
     let reply = argv.iter().position(|a| a == "--probe-reply").and_then(|i| argv.get(i + 1)).cloned();
-    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && reply.is_none() && !close_dialog && !overlay_probe {
+    // `--probe-ui-shots <dir>`: walk onboarding (when not finished) and the
+    // settings pages by clicking in the page; one screenshot per screen.
+    let ui_shots = argv.iter().position(|a| a == "--probe-ui-shots").and_then(|i| argv.get(i + 1)).cloned();
+    if paste.is_none()
+        && front.is_none()
+        && copy.is_none()
+        && terminal.is_none()
+        && record.is_none()
+        && reply.is_none()
+        && ui_shots.is_none()
+        && !close_dialog
+        && !overlay_probe
+    {
         return;
     }
     let h = handle.clone();
     std::thread::spawn(move || {
         // Let startup (and any window it shows) settle first.
         std::thread::sleep(std::time::Duration::from_millis(1500));
+        if let Some(dir) = &ui_shots {
+            ui_shots_probe(&h, std::path::Path::new(dir));
+        }
         if let Some(secs) = record {
             crate::logging::info("probe-record: recording, speak now");
             let out = probe::record(secs);

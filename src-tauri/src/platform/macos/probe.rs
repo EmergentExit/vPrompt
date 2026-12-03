@@ -86,6 +86,16 @@ pub fn front(secs: u32) {
 }
 
 /// State of the window `label` and of the app, read on the main thread.
+/// Runs `js` in the window; its result as a JSON string.
+pub fn eval_json<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, js: &str) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    w.eval_with_callback(js, move |out| {
+        let _ = tx.send(out);
+    })
+    .ok()?;
+    rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
 pub fn window_state<R: tauri::Runtime>(h: &tauri::AppHandle<R>, label: &str) -> Option<super::window::ProbeState> {
     use tauri::Manager;
     let w = h.get_webview_window(label)?;

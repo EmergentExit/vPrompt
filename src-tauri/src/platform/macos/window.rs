@@ -278,6 +278,8 @@ pub struct ProbeState {
     pub on_mouse_screen: bool,
     /// Actual frame (x, y, width, height), points.
     pub frame: (f64, f64, f64, f64),
+    /// Window server number (`screencapture -l`).
+    pub number: isize,
     /// Where `overlay_origin` puts a window of this size now.
     pub expected_origin: Option<(f64, f64)>,
 }
@@ -296,6 +298,7 @@ pub fn probe_state<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<Pro
         occlusion_visible: ns.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible),
         level: ns.level(),
         behavior: ns.collectionBehavior().bits(),
+        number: ns.windowNumber(),
         frame: {
             let f = ns.frame();
             (f.origin.x, f.origin.y, f.size.width, f.size.height)
