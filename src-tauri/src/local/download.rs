@@ -546,4 +546,21 @@ mod tests {
         let e = download_first(&[u.clone(), u], &d.path().join("m"), None, |_, _| {}).await.unwrap_err();
         assert_eq!(e.matches("404").count(), 2, "{e}");
     }
+
+    /// Live: fetches the pinned R2T2 mmproj (642 MB) from Hugging Face with
+    /// the mirror as fallback into `VPROMPT_LIVE_DIR`, and prints the rate.
+    #[tokio::test]
+    #[ignore]
+    async fn live_download_pinned_file() {
+        use crate::local::models::{HF_R2T2_MMPROJ, known_source};
+        let dir = std::path::PathBuf::from(std::env::var("VPROMPT_LIVE_DIR").expect("VPROMPT_LIVE_DIR"));
+        let pin = known_source(HF_R2T2_MMPROJ).unwrap();
+        let urls = [HF_R2T2_MMPROJ.to_string(), mirror_of(HF_R2T2_MMPROJ).unwrap()];
+        let dest = dir.join("mmproj.gguf");
+        let t = std::time::Instant::now();
+        download_first(&urls, &dest, Some(pin.sha256), |_, _| {}).await.unwrap();
+        let s = t.elapsed().as_secs_f64();
+        println!("{} bytes in {s:.0} s = {:.1} MiB/s", pin.size, pin.size as f64 / s / 1048576.0);
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), pin.size);
+    }
 }
