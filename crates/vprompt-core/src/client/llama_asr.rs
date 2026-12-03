@@ -46,7 +46,7 @@ impl Asr for LlamaAsr {
             "temperature": 0,
             "max_tokens": 512,
         });
-        let client = reqwest::Client::builder()
+        let client = super::client_builder(&self.base_url)
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| net_err(e, ""))?;

@@ -45,7 +45,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `GET {base}/v1/models` with the key. Errors: "invalid_key", "http_<code>",
 /// "network: ...". The key never appears in an error.
 pub async fn validate_key(base: &str, key: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder()
+    let client = vprompt_core::client::client_builder(base)
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| format!("network: {}", e.without_url()))?;

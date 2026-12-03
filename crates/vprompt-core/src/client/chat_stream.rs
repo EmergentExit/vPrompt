@@ -146,7 +146,8 @@ struct State {
 /// POST `body`; an empty `key` sends no Authorization header.
 async fn post_stream(base_url: &str, key: &str, body: &Value) -> Result<BoxStream<'static, Result<String>>> {
     let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
-    let mut req = reqwest::Client::new().post(url).json(body);
+    let client = super::client_builder(&url).build().map_err(|e| net_err(e, key))?;
+    let mut req = client.post(url).json(body);
     if !key.is_empty() {
         req = req.bearer_auth(key);
     }
