@@ -4,7 +4,7 @@
 //! `<local data>/vPrompt/llama-server/b12129-<flavor>/` via a `.part` folder.
 use std::path::{Component, Path, PathBuf};
 
-use super::download::download_first;
+use super::download::{download_first, sha256_file};
 use super::hardware::Tier;
 
 pub const LLAMA_BUILD: &str = "b12129";
@@ -204,14 +204,17 @@ fn sibling(dir: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Downloads and unpacks `archives` into `dir`. Nothing is left at `dir` unless
-/// every archive downloaded, verified and unpacked. `progress(done, total)` runs
-/// over all archives together.
+/// every archive downloaded, verified and unpacked. After a failure the
+/// downloads stay in `<dir>.dl` (finished archives and `.part` files), so the
+/// next try skips or resumes them. `progress(done, total)` runs over all
+/// archives together.
 pub async fn install(archives: &[Archive], dir: &Path, progress: impl Fn(u64, u64)) -> Result<(), String> {
     let part = sibling(dir, ".part");
     let dl = sibling(dir, ".dl");
     let r = install_inner(archives, dir, &part, &dl, &progress).await;
-    let _ = std::fs::remove_dir_all(&dl);
-    if r.is_err() {
+    if r.is_ok() {
+        let _ = std::fs::remove_dir_all(&dl);
+    } else {
         let _ = std::fs::remove_dir_all(&part);
     }
     r
@@ -231,8 +234,13 @@ async fn install_inner(
     for a in archives {
         let name = a.url.rsplit('/').next().unwrap_or("archive");
         let file = dl.join(name);
-        download_first(std::slice::from_ref(&a.url), &file, Some(&a.sha256), |d, _| progress(base + d, total)).await?;
+        // Finished by an earlier, failed install: keep it.
+        let have = matches!(sha256_file(&file).await, Ok(h) if h.eq_ignore_ascii_case(&a.sha256));
+        if !have {
+            download_first(std::slice::from_ref(&a.url), &file, Some(&a.sha256), |d, _| progress(base + d, total)).await?;
+        }
         base += a.size;
+        progress(base, total);
         files.push((file, a.kind, a.strip.clone()));
     }
     let (part2, dir2) = (part.to_path_buf(), dir.to_path_buf());
@@ -396,19 +404,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn install_leaves_nothing_when_an_archive_fails() {
+    async fn a_failed_install_keeps_finished_archives_for_the_next_try() {
         let d = tempfile::tempdir().unwrap();
         let one = zip_with(&[("llama-server.exe", b"exe")]);
+        let two = zip_with(&[("cudart64_12.dll", b"rt")]);
         let mut srv = mockito::Server::new_async().await;
-        let _a = srv.mock("GET", "/one.zip").with_body(one.clone()).create_async().await;
-        let _b = srv.mock("GET", "/two.zip").with_body("not what was pinned").create_async().await;
-        let mut bad = archive_at(format!("{}/two.zip", srv.url()), b"zzz");
-        bad.size = 3;
-        let archives = [archive_at(format!("{}/one.zip", srv.url()), &one), bad];
+        let a = srv.mock("GET", "/one.zip").with_body(one.clone()).expect(1).create_async().await;
+        let bad = srv.mock("GET", "/two.zip").with_body("not what was pinned").create_async().await;
+        let archives = [archive_at(format!("{}/one.zip", srv.url()), &one), archive_at(format!("{}/two.zip", srv.url()), &two)];
         let dir = d.path().join("rt");
         assert!(install(&archives, &dir, |_, _| {}).await.is_err());
         assert!(!dir.exists());
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "temp folders are removed");
+        assert!(!sibling(&dir, ".part").exists(), "no half-unpacked folder");
+
+        bad.remove_async().await;
+        let _good = srv.mock("GET", "/two.zip").with_body(two.clone()).create_async().await;
+        install(&archives, &dir, |_, _| {}).await.unwrap();
+        a.assert_async().await; // one.zip came from the first try
+        assert!(dir.join("llama-server.exe").is_file() && dir.join("cudart64_12.dll").is_file());
+        let names: Vec<_> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("rt")], "downloads are removed once installed");
     }
 
     /// Live: downloads the real runtime of `VPROMPT_RUNTIME_FLAVOR` (win-cuda,
