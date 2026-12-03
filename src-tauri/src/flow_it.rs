@@ -4,6 +4,7 @@
 //! Cloud: `OPENAI_API_KEY` in the environment (read by a test-only credential
 //! store; nothing is written to Credential Manager). Local: dev model paths.
 //! WAV: `VPROMPT_IT_WAV`, default `E:\项目\vText\test-audio\s05.wav`.
+//! Local models folder: `VPROMPT_IT_MODELS` (else the dev fallback paths).
 //!
 //! cargo test -p vprompt --lib flow_it -- --ignored --nocapture --test-threads 1
 
@@ -106,7 +107,10 @@ async fn drive(mode: Mode, timeout: Duration) {
     let rec = Arc::new(WavRecorder::open(&wav_path()));
     let mut s = Settings::default();
     s.mode = mode;
-    let local = Arc::new(LocalRuntime::new(std::env::temp_dir().join("vprompt-it-models-unused")));
+    let models = std::env::var_os("VPROMPT_IT_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("vprompt-it-models-unused"));
+    let local = Arc::new(LocalRuntime::new(models));
     let backend = Arc::new(AppBackend {
         settings: Arc::new(RwLock::new(s)),
         creds: Arc::new(EnvCredentials),
@@ -134,6 +138,8 @@ async fn drive(mode: Mode, timeout: Duration) {
         },
         tokio::runtime::Handle::current(),
     );
+    // The app turns the hotkey on once onboarding is finished.
+    c.set_hotkey_enabled(true);
     println!("wav {} ({:.1}s), mode {mode:?}", wav_path().display(), rec.secs());
 
     let c2 = c.clone();
