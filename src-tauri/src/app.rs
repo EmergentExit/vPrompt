@@ -1622,6 +1622,18 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
                     pid(front)
                 ));
             }
+            // Placement after a size change: reply size, dictation size, twice.
+            for size in [overlay::REPLY_SIZE, overlay::DICTATION_SIZE, overlay::REPLY_SIZE, overlay::DICTATION_SIZE] {
+                overlay::show_overlay_sized(&h, true, size);
+                std::thread::sleep(Duration::from_millis(700));
+                let s = probe::window_state(&h, overlay::OVERLAY_LABEL).unwrap_or_default();
+                crate::logging::info(&format!(
+                    "probe-overlay: want size={size:?} frame={:?} expected_origin={:?}",
+                    s.frame, s.expected_origin
+                ));
+                overlay::hide_overlay(&h);
+                std::thread::sleep(Duration::from_millis(300));
+            }
             // Settings after the overlay closed (menu bar / second launch path).
             overlay::show_settings(&h);
             std::thread::sleep(Duration::from_secs(1));

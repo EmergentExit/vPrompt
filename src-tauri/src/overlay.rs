@@ -9,7 +9,7 @@ use vprompt_core::prompt::lang::Lang;
 pub const OVERLAY_LABEL: &str = "overlay";
 pub const SETTINGS_LABEL: &str = "settings";
 /// Gap between the overlay and the bottom of the work area (logical px).
-const BOTTOM_MARGIN: f64 = 48.0;
+pub const BOTTOM_MARGIN: f64 = 48.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -359,14 +359,14 @@ pub const REPLY_SIZE: (f64, f64) = (760.0, 560.0);
 pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: bool, size: (f64, f64)) {
     use tauri::Manager;
     let Some(w) = app.get_webview_window(OVERLAY_LABEL) else { return };
-    let scale = w.scale_factor().unwrap_or(1.0);
-    let want = tauri::PhysicalSize::new((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
-    if w.inner_size().ok() != Some(want) {
-        let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
-    }
-    // macOS places the window itself, in points (see `platform::macos::window`).
+    // macOS sizes and places the window itself, in points (see `platform::macos::window`).
     #[cfg(not(target_os = "macos"))]
     {
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let want = tauri::PhysicalSize::new((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
+        if w.inner_size().ok() != Some(want) {
+            let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
+        }
         let monitor = app
             .cursor_position()
             .ok()

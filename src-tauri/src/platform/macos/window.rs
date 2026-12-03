@@ -70,7 +70,10 @@ fn screens(mtm: MainThreadMarker) -> Vec<ScreenRect> {
 fn place_overlay(ns: &NSWindow, mtm: MainThreadMarker, size: (f64, f64), margin: f64) {
     let mouse = objc2_app_kit::NSEvent::mouseLocation();
     if let Some((x, y)) = overlay_origin((mouse.x, mouse.y), &screens(mtm), size, margin) {
-        ns.setFrameOrigin(objc2_foundation::NSPoint::new(x, y));
+        // Size and origin together: tauri's `set_size` runs later on the main queue and
+        // grows the window downwards, off the screen. The overlay has no title bar.
+        let size = objc2_foundation::NSSize::new(size.0, size.1);
+        ns.setFrame_display(objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(x, y), size), true);
     }
 }
 
@@ -273,6 +276,10 @@ pub struct ProbeState {
     pub behavior: usize,
     /// The window's screen is the one under the mouse.
     pub on_mouse_screen: bool,
+    /// Actual frame (x, y, width, height), points.
+    pub frame: (f64, f64, f64, f64),
+    /// Where `overlay_origin` puts a window of this size now.
+    pub expected_origin: Option<(f64, f64)>,
 }
 
 #[cfg(debug_assertions)]
@@ -289,6 +296,14 @@ pub fn probe_state<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<Pro
         occlusion_visible: ns.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible),
         level: ns.level(),
         behavior: ns.collectionBehavior().bits(),
+        frame: {
+            let f = ns.frame();
+            (f.origin.x, f.origin.y, f.size.width, f.size.height)
+        },
+        expected_origin: {
+            let (m, f) = (objc2_app_kit::NSEvent::mouseLocation(), ns.frame());
+            overlay_origin((m.x, m.y), &screens(mtm), (f.size.width, f.size.height), crate::overlay::BOTTOM_MARGIN)
+        },
         on_mouse_screen: {
             let m = objc2_app_kit::NSEvent::mouseLocation();
             let under = screens(mtm).into_iter().find(|s| {
