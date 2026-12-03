@@ -30,12 +30,15 @@ function toData(v: SettingsView): SettingsData {
   return rest;
 }
 
+type Page = "general" | "templates" | "models" | "advanced";
+
 export default function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<SettingsData | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [loadErr, setLoadErr] = useState("");
+  const [page, setPage] = useState<Page>("general");
 
   const apply = (v: SettingsView) => {
     setView(v);
@@ -73,6 +76,8 @@ export default function Settings() {
     } catch (e) {
       if (errText(e) === "models_dir_has_files") {
         setConflict(true);
+        // The choice is shown next to the models folder.
+        setPage("models");
         return null;
       }
       // Reload the authoritative state (e.g. an autostart toggle that did not
@@ -105,73 +110,15 @@ export default function Settings() {
         ? t.modelsSource_configured
         : t.modelsSource_default;
 
-  return (
-    <div className="page">
-      <h1>{t.settingsTitle}</h1>
-      <HotkeyBanner t={t} registered={view.hotkey_registered} error={view.hotkey_error} />
-      <PermissionBanner t={t} />
+  const pages: { id: Page; label: string }[] = [
+    { id: "general", label: t.navGeneral },
+    { id: "templates", label: t.navTemplates },
+    { id: "models", label: t.navModels },
+    { id: "advanced", label: t.navAdvanced },
+  ];
 
-      <section>
-        <label>{t.mode}</label>
-        <div className="row">
-          <label className="radio">
-            <input type="radio" checked={draft.mode === "cloud"} onChange={() => set("mode", "cloud")} />
-            {t.modeCloud}
-          </label>
-          <label className="radio">
-            <input type="radio" checked={draft.mode === "local"} onChange={() => set("mode", "local")} />
-            {t.modeLocal}
-          </label>
-        </div>
-        {draft.mode === "local" && (
-          <>
-            <TierPicker
-              t={t}
-              vramMib={view.vram_mib}
-              sizes={view.tier_sizes}
-              value={draft.local_tier_pref}
-              onChange={(v) => set("local_tier_pref", v)}
-            />
-            <LocalPanel
-              t={t}
-              offerDownload
-              beforeDownload={async () => (await persist(undefined, true)) !== null}
-            />
-          </>
-        )}
-      </section>
-
-      <section>
-        <label>{t.apiKey}</label>
-        <ApiKeyForm t={t} />
-      </section>
-
-      <section>
-        <label>{t.outputLang}</label>
-        <select value={draft.output_lang} onChange={(e) => set("output_lang", e.target.value as SettingsData["output_lang"])}>
-          <option value="auto">{t.langAuto}</option>
-          <option value="zh">{t.langZh}</option>
-          <option value="en">{t.langEn}</option>
-        </select>
-      </section>
-
-      <TemplatesSection
-        t={t}
-        templates={view.templates}
-        onSave={async (list) => {
-          // Only the template list is saved here; other unsaved edits stay in the draft.
-          try {
-            const v = await api.saveSettings({ ...toData(view), templates: list });
-            setView(v);
-            // Functional update: edits made while the save was in flight are kept.
-            setDraft((d) => (d ? { ...d, templates: v.templates } : d));
-            return "";
-          } catch (e) {
-            return backendErrorText(e, t, t.hotkeyUnavailableSave);
-          }
-        }}
-      />
-
+  const general = (
+    <>
       <section>
         <label>{t.hotkey}</label>
         <div className="row">
@@ -212,6 +159,78 @@ export default function Settings() {
       </section>
 
       <section>
+        <label>{t.outputLang}</label>
+        <select value={draft.output_lang} onChange={(e) => set("output_lang", e.target.value as SettingsData["output_lang"])}>
+          <option value="auto">{t.langAuto}</option>
+          <option value="zh">{t.langZh}</option>
+          <option value="en">{t.langEn}</option>
+        </select>
+      </section>
+    </>
+  );
+
+  const templates = (
+    <TemplatesSection
+      t={t}
+      templates={view.templates}
+      onSave={async (list) => {
+        // Only the template list is saved here; other unsaved edits stay in the draft.
+        try {
+          const v = await api.saveSettings({ ...toData(view), templates: list });
+          setView(v);
+          // Functional update: edits made while the save was in flight are kept.
+          setDraft((d) => (d ? { ...d, templates: v.templates } : d));
+          return "";
+        } catch (e) {
+          return backendErrorText(e, t, t.hotkeyUnavailableSave);
+        }
+      }}
+    />
+  );
+
+  const models = (
+    <>
+      <section>
+        <label>{t.mode}</label>
+        <div className="row">
+          <label className="radio">
+            <input type="radio" checked={draft.mode === "cloud"} onChange={() => set("mode", "cloud")} />
+            {t.modeCloud}
+          </label>
+          <label className="radio">
+            <input type="radio" checked={draft.mode === "local"} onChange={() => set("mode", "local")} />
+            {t.modeLocal}
+          </label>
+        </div>
+        {draft.mode === "local" && (
+          <>
+            <TierPicker
+              t={t}
+              vramMib={view.vram_mib}
+              sizes={view.tier_sizes}
+              value={draft.local_tier_pref}
+              onChange={(v) => set("local_tier_pref", v)}
+            />
+            <LocalPanel
+              t={t}
+              offerDownload
+              beforeDownload={async () => (await persist(undefined, true)) !== null}
+            />
+          </>
+        )}
+      </section>
+
+      {/* Only cloud mode uses the key. */}
+      {draft.mode === "cloud" && (
+        <section>
+          <label>{t.apiKey}</label>
+          <ApiKeyForm t={t} />
+        </section>
+      )}
+
+      {/* Local models only; a pending folder conflict stays visible either way. */}
+      {(draft.mode === "local" || conflict) && (
+      <section>
         <label>{t.modelsLocation}</label>
         <FolderField
           t={t}
@@ -220,14 +239,6 @@ export default function Settings() {
           resolved={view.models_dir_resolved}
           hint={`${t.modelsSpace(gb(view.models_required_bytes))} · ${sourceLabel}`}
           onChange={(v) => set("models_dir", v)}
-        />
-        <FolderField
-          t={t}
-          label={t.projectDir}
-          value={draft.project_dir}
-          resolved={draft.project_dir || t.projectDirAuto}
-          hint={t.projectDirHelp}
-          onChange={(v) => set("project_dir", v)}
         />
         {conflict && (
           <div className="license">
@@ -243,7 +254,12 @@ export default function Settings() {
           </div>
         )}
       </section>
+      )}
+    </>
+  );
 
+  const advanced = (
+    <>
       <section>
         <label className="row">
           <input type="checkbox" checked={draft.autostart} onChange={(e) => set("autostart", e.target.checked)} />
@@ -267,17 +283,25 @@ export default function Settings() {
         <p className="muted small">{t.closeActionHelp}</p>
       </section>
 
-      <details>
-        <summary>{t.advanced}</summary>
+      <section>
+        <FolderField
+          t={t}
+          label={t.projectDir}
+          value={draft.project_dir}
+          resolved={draft.project_dir || t.projectDirAuto}
+          hint={t.projectDirHelp}
+          onChange={(v) => set("project_dir", v)}
+        />
+      </section>
+
+      <section>
+        <label>{t.advanced}</label>
         {/* Model source paths stay internal: users only see functional text. */}
         <div className="url-row">
           <span className="muted small">{t.serverDirLabel}</span>
-          <input
-            value={draft.model_urls.server_dir}
-            onChange={(e) => setUrl("server_dir", e.target.value)}
-          />
+          <input value={draft.model_urls.server_dir} onChange={(e) => setUrl("server_dir", e.target.value)} />
         </div>
-      </details>
+      </section>
 
       <section>
         <button
@@ -293,13 +317,41 @@ export default function Settings() {
           {t.openLogFolder}
         </button>
       </section>
+    </>
+  );
 
-      <div className="actions">
-        <button className="primary" onClick={() => persist()}>
-          {t.save}
-        </button>
-        {msg && <span className={"pre-line " + (msg.ok ? "good" : "bad")}>{msg.text}</span>}
-      </div>
+  const content = { general, templates, models, advanced }[page];
+
+  return (
+    <div className="shell">
+      <nav className="side">
+        {pages.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className={p.id === page ? "current" : ""}
+            aria-current={p.id === page ? "page" : undefined}
+            onClick={() => setPage(p.id)}
+          >
+            {p.label}
+          </button>
+        ))}
+      </nav>
+      <main className="page">
+        <h1>{pages.find((p) => p.id === page)?.label}</h1>
+        <HotkeyBanner t={t} registered={view.hotkey_registered} error={view.hotkey_error} />
+        <PermissionBanner t={t} />
+        {content}
+        {/* Templates save on their own; every other page shares one draft and one Save. */}
+        {page !== "templates" && (
+          <div className="actions">
+            <button className="primary" onClick={() => persist()}>
+              {t.save}
+            </button>
+            {msg && <span className={"pre-line " + (msg.ok ? "good" : "bad")}>{msg.text}</span>}
+          </div>
+        )}
+      </main>
     </div>
   );
 }

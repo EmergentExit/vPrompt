@@ -78,6 +78,10 @@ const zh = {
   tplDone: "确定",
   // settings
   settingsTitle: "vPrompt 设置",
+  navGeneral: "通用",
+  navTemplates: "模板",
+  navModels: "模型",
+  navAdvanced: "高级",
   hotkeyProblem: "热键不可用",
   hotkeyProblemHelp:
     "当前热键无法注册（可能被其他程序占用）。请在下面的热键框里换一个并保存；在此之前其他设置无法保存。",
@@ -320,6 +324,10 @@ const en: typeof zh = {
   tplNoRules: "No match rules: pick it by hand in the overlay",
   tplDone: "OK",
   settingsTitle: "vPrompt Settings",
+  navGeneral: "General",
+  navTemplates: "Templates",
+  navModels: "Models",
+  navAdvanced: "Advanced",
   hotkeyProblem: "Hotkey unavailable",
   hotkeyProblemHelp:
     "The current hotkey could not be registered (another program may be using it). Pick a different one in the hotkey field below and save. Other settings cannot be saved until then.",

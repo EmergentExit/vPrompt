@@ -14,6 +14,15 @@ body[data-view="overlay"] { background: transparent; overflow: hidden; color: #e
 .pre-line { white-space: pre-line; }
 
 /* ---------- settings / onboarding ---------- */
+.shell { display: flex; height: 100%; }
+.side {
+  flex: none; width: 150px; display: flex; flex-direction: column; gap: 2px; padding: 20px 10px;
+  background: #eceef2; border-right: 1px solid #dde1e6;
+}
+.side button { text-align: left; border: 0; background: transparent; padding: 8px 12px; border-radius: 6px; color: #374151; }
+.side button:hover { background: #e1e4e9; }
+.side button.current { background: #fff; color: #1d4ed8; font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+.shell > .page { flex: 1; min-width: 0; max-width: none; margin: 0; overflow: auto; }
 .page { max-width: 720px; margin: 0 auto; padding: 20px 28px 40px; }
 .page h1 { font-size: 20px; margin: 0 0 12px; }
 .page h2 { font-size: 16px; margin: 8px 0; }
@@ -22,7 +31,7 @@ section { margin: 0 0 18px; }
 section > label { display: block; font-weight: 600; margin-bottom: 6px; }
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .radio { display: flex; gap: 6px; align-items: center; font-weight: normal; }
-input:not([type="radio"]), select {
+input:not([type="radio"]):not([type="checkbox"]), select {
   padding: 6px 8px; border: 1px solid #c7ccd4; border-radius: 6px; font: inherit; background: #fff; min-width: 260px;
 }
 .hotkey-input { cursor: pointer; font-weight: 600; }

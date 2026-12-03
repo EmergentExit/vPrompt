@@ -140,7 +140,6 @@ export default function TemplatesSection({
 
   return (
     <section>
-      <label>{t.templates}</label>
       <p className="muted small">{t.templatesHelp}</p>
       <ul className="tpl-list">
         {BUILTIN_TEMPLATES.map((id) => (
