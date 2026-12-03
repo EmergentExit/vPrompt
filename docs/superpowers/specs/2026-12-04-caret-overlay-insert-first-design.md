@@ -58,7 +58,16 @@ all of these hold:
   — the same condition replacement needs, so "picking a version replaces it" is
   promised only where it can be kept;
 - it is not a password field (`IsPassword`);
-- the app is not a terminal (the list already used to decide terminal context).
+- the app is not a terminal. Terminals are `windowsterminal`, `openconsole`,
+  `conhost`, `cmd`, `powershell`, `pwsh`, `mintty`, `wezterm-gui`, `alacritty`,
+  `warp`, `tabby`, `hyper` — a new list next to `AGENT_PROCESSES` in
+  `crates/vprompt-core/src/template/detect.rs`, because `AGENT_PROCESSES` also
+  holds editors (VS Code, JetBrains, Zed, Sublime) and Claude/Codex desktop,
+  which do get insertion.
+
+The field text is read whole to find the inserted span; fields longer than
+200 000 characters are treated as unreadable (no insert-first), so a huge
+document falls back to the two-version overlay instead of a slow read.
 
 Otherwise the current behaviour stands: the overlay shows both versions,
 Enter/Shift+Enter paste.
