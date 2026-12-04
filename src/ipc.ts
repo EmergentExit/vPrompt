@@ -196,6 +196,8 @@ export interface EventMap {
   pipeline: PipelineEvent;
   status: { key: string; message: string };
   copied: { version: "structured" | "clean"; pasted: PasteOutcome };
+  /** The structured version was typed into the user's field. */
+  inserted: { inserted: boolean };
   error: { message: string };
   download: DownloadEvent;
   /** Template of the shown utterance; lang null until known (follows the speech). */

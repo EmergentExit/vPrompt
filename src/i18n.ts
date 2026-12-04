@@ -55,6 +55,7 @@ const zh = {
   langToggleTitle: "切换输出语言（只影响这一次）",
   hintsTemplate: "Enter 模板版 · Shift+Enter 清洗版 · 点击编辑 · 每栏可复制 · Esc 放弃",
   hintsSingle: "Enter 清洗版 · 点击编辑 · 可选模板 · Esc 放弃",
+  hintsInserted: "已填进输入框 · Enter 确认 · 换模板会替换 · Esc 删掉刚填的",
   templates: "模板",
   templatesHelp: "按热键时，vPrompt 按当前窗口预选模板；你的模板先匹配，然后是内置模板。浮窗里可以换模板。",
   builtinTag: "内置",
@@ -301,6 +302,7 @@ const en: typeof zh = {
   langToggleTitle: "Switch the output language (this input only)",
   hintsTemplate: "Enter template version · Shift+Enter clean · click to edit · Copy per pane · Esc discard",
   hintsSingle: "Enter clean · click to edit · pick a template · Esc discard",
+  hintsInserted: "Typed into your field · Enter keeps it · another template replaces it · Esc removes it",
   templates: "Templates",
   templatesHelp:
     "When you hold the hotkey, vPrompt picks a template for the current window; your templates match first, then the built-ins. You can also switch it in the overlay.",

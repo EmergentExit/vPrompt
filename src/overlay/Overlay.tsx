@@ -40,6 +40,8 @@ export default function Overlay() {
   const [out, setOut] = useState<PipelineOut | null>(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  // The structured version already went into the user's field.
+  const [inserted, setInserted] = useState(false);
   const [pasted, setPasted] = useState<PasteOutcome | "">("");
   // Space is down and we asked the backend to record (keyup must stop it). The
   // stop is sent only after the start settled: the two commands run on
@@ -93,6 +95,7 @@ export default function Overlay() {
     setOut(null);
     setError("");
     setCopied("");
+    setInserted(false);
     setPasted("");
     setMenu(null);
     setEditing(null);
@@ -100,6 +103,8 @@ export default function Overlay() {
     setCleanNote("");
     setGenerating(null);
   };
+
+  useEvent("inserted", ({ inserted }) => setInserted(inserted));
 
   useEvent("phase", ({ phase }) => {
     setPhase(phase);
@@ -356,10 +361,13 @@ export default function Overlay() {
   const fallback = !!out?.fallback;
   // Plain, short agent inputs (template "none") and fallbacks only have the clean
   // version; while a switch generates, the target decides.
+  // With the text already in the field there is nothing to choose on the left:
+  // the clean version and the template list are all that is left.
   const single =
-    generating !== null
+    inserted ||
+    (generating !== null
       ? generating === "plain"
-      : fallback || (out ? out.template === "none" : tplId === "plain");
+      : fallback || (out ? out.template === "none" : tplId === "plain"));
   const suspect = !!out?.suspect && !fallback && !single;
   const agentIcon = session?.agent === "codex" ? "⌘" : session?.agent === "claude" ? "✺" : "○";
   const listening = phase === "listening";
@@ -520,7 +528,9 @@ export default function Overlay() {
     ? t.hintsPicking
     : listening
       ? t.hintListening
-      : suspect
+      : inserted
+        ? t.hintsInserted
+        : suspect
         ? t.hintsSuspect
         : single
           ? t.hintsSingle
