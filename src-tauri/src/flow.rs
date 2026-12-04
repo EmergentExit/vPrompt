@@ -1083,6 +1083,12 @@ impl Controller {
             };
             (st.seq, text, st.focus, st.lang, v)
         };
+        // Insert-first: the version chosen now replaces what vPrompt typed, or is
+        // only copied when the field no longer holds it unchanged.
+        let inserted = lock(&self.st).inserted.clone();
+        if let Inserted::Done { target, text: old, span } = inserted {
+            return self.replace_in_field(seq, v, target, old, span, text, lang);
+        }
         if let Err(e) = self.d.clipboard.set_text(&text) {
             crate::logging::warn(&format!("clipboard: {e}"));
             let msg = overlay::copy_failed(lang);
@@ -1105,15 +1111,96 @@ impl Controller {
         Ok(())
     }
 
+    /// Replaces the text vPrompt typed with `new`, after checking the field still
+    /// holds it unchanged. Anything else only copies: the field is never edited
+    /// on a guess.
+    fn replace_in_field(
+        self: &Arc<Self>,
+        seq: u64,
+        v: Version,
+        target: WindowHandle,
+        old: String,
+        span: (usize, usize),
+        new: String,
+        lang: Lang,
+    ) -> Result<(), String> {
+        // The overlay has focus: give it back so the field can be read and typed into.
+        self.d.focus.restore(target);
+        let Some((s, e)) = self.d.field.read(target).and_then(|f| crate::insert::locate(&f.text, &old, span.0)) else {
+            return self.copy_only(new, lang);
+        };
+        if !self.d.field.select(target, s, e) {
+            return self.copy_only(new, lang);
+        }
+        if let Err(err) = self.d.clipboard.set_text(&new) {
+            crate::logging::warn(&format!("clipboard: {err}"));
+            let msg = overlay::copy_failed(lang);
+            self.d.ui.emit(UiEvent::Error { message: msg.to_string() });
+            return Err(msg.into());
+        }
+        let outcome = self.d.focus.paste_into(target);
+        if outcome != PasteOutcome::Pasted {
+            crate::logging::info(&format!("replace: {outcome:?}"));
+            return self.copy_only(new, lang);
+        }
+        let landed = self
+            .d
+            .field
+            .read(target)
+            .map(|f| {
+                crate::insert::locate(&f.text, &new, s).is_some()
+                    && (old == new || crate::insert::locate(&f.text, &old, s).is_none())
+            })
+            .unwrap_or(false);
+        if !landed {
+            crate::logging::info("replace: the new text did not land");
+            return self.copy_only(new, lang);
+        }
+        let end = s + crate::insert::utf16_len(&new);
+        {
+            let mut st = lock(&self.st);
+            if st.seq == seq {
+                st.inserted = Inserted::Done { target, text: new, span: (s, end) };
+            }
+        }
+        if let Some(t) = lock(&self.st).task.take() {
+            t.abort();
+        }
+        crate::logging::info(&format!("replace: {outcome:?}"));
+        self.d.ui.emit(UiEvent::Copied { version: v, pasted: outcome });
+        self.hide_after_copy(seq);
+        Ok(())
+    }
+
+    /// Puts `text` on the clipboard and says the field was left alone.
+    fn copy_only(self: &Arc<Self>, text: String, lang: Lang) -> Result<(), String> {
+        if let Err(e) = self.d.clipboard.set_text(&text) {
+            crate::logging::warn(&format!("clipboard: {e}"));
+            let msg = overlay::copy_failed(lang);
+            self.d.ui.emit(UiEvent::Error { message: msg.to_string() });
+            return Err(msg.into());
+        }
+        self.d.ui.emit(UiEvent::Status { key: "copy_only".into(), message: overlay::copy_only(lang) });
+        Ok(())
+    }
+
+    fn hide_after_copy(self: &Arc<Self>, seq: u64) {
+        let me = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(HIDE_AFTER_COPY).await;
+            me.to_idle(seq);
+        });
+    }
+
     /// Esc / give up: stop everything, hide, give focus back.
     pub fn cancel(self: &Arc<Self>) {
         let _op = lock(&self.ops);
         if self.reply_discard_locked() {
             return;
         }
-        let (seq, phase, focus, taken) = {
+        let (seq, phase, focus, taken, inserted, lang) = {
             let st = lock(&self.st);
-            (st.seq, st.phase, st.focus, st.focus_taken)
+            (st.seq, st.phase, st.focus, st.focus_taken, st.inserted.clone(), st.lang)
         };
         match phase {
             Phase::Idle => return,
@@ -1121,6 +1208,15 @@ impl Controller {
                 let _ = self.d.recorder.stop();
             }
             Phase::Picking | Phase::Processing => {}
+        }
+        // Esc after an insertion takes it back out, when the field still holds it.
+        if let Inserted::Done { target, span, .. } = inserted {
+            self.d.focus.restore(target);
+            if !self.d.field.delete_range(target, span.0, span.1) {
+                let lang = lang;
+                self.d.ui.emit(UiEvent::Status { key: "kept".into(), message: overlay::kept_in_place(lang) });
+            }
+            lock(&self.st).inserted = Inserted::None;
         }
         self.to_idle(seq);
         if taken {
@@ -1606,6 +1702,17 @@ pub(crate) mod tests {
         }
         pub fn has_done(&self) -> bool {
             self.events.lock().unwrap().iter().any(|e| matches!(e, UiEvent::Pipeline(PipelineEvent::Done(_))))
+        }
+        pub fn status_keys(&self) -> Vec<String> {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    UiEvent::Status { key, .. } => Some(key.clone()),
+                    _ => None,
+                })
+                .collect()
         }
         pub fn done_count(&self) -> usize {
             self.events
@@ -3311,5 +3418,37 @@ mod insert_tests {
         speak(&r).await;
         assert!(r.focus.pasted.lock().unwrap().is_empty());
         assert!(r.c.inserted_span().is_none());
+    }  #[tokio::test(flavor = "multi_thread")]
+    async fn choosing_the_clean_version_replaces_the_inserted_text() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello "));
+        speak(&r).await;
+        let clean = r.c.last_result().unwrap().clean;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert_eq!(r.field.text.lock().unwrap().clone(), format!("Hello {clean}"));
+        assert_eq!(r.field.selected.lock().unwrap().len(), 1, "the inserted span was selected");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edited_field_is_not_touched() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello "));
+        speak(&r).await;
+        *r.field.text.lock().unwrap() = "完全换了内容".into();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.choose(Version::Clean)).await.unwrap().unwrap();
+        assert!(r.field.selected.lock().unwrap().is_empty(), "nothing is selected");
+        assert_eq!(r.field.text.lock().unwrap().clone(), "完全换了内容");
+        assert!(r.clip.text.lock().unwrap().is_some());
+        assert!(r.ui.status_keys().contains(&"copy_only".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn esc_removes_the_inserted_text() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello "));
+        speak(&r).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.cancel()).await.unwrap();
+        assert_eq!(r.field.text.lock().unwrap().clone(), "Hello ");
+        assert_eq!(r.field.deleted.lock().unwrap().len(), 1);
     }
 }

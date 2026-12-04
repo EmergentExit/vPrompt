@@ -340,6 +340,21 @@ pub fn local_died(lang: Lang) -> &'static str {
 
 // ---- window placement ----
 
+/// "Copied, but the field still has the earlier version" and its Esc twin.
+pub fn copy_only(lang: Lang) -> String {
+    match lang {
+        Lang::Zh => "已复制；请输入框里还是有刚才那版".into(),
+        Lang::En => "Copied; the field still has the inserted version".into(),
+    }
+}
+
+pub fn kept_in_place(lang: Lang) -> String {
+    match lang {
+        Lang::Zh => "没能删掉刚填进去的文字".into(),
+        Lang::En => "The inserted text was left in place".into(),
+    }
+}
+
 /// Top-left for the overlay: at `anchor`, else at `remembered` when that is on a
 /// connected screen, else bottom centre of `work`.
 pub fn choose_position(
