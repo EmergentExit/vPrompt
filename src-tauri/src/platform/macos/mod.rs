@@ -20,6 +20,7 @@ pub mod probe;
 #[cfg(test)]
 mod smoke;
 pub mod terminal_ax;
+pub mod text_field;
 pub mod ui_lang;
 pub mod watchdog;
 pub mod window;
@@ -49,6 +50,7 @@ pub fn default_platform() -> Platform {
         clipboard_store: Box::new(clipboard_store::MacClipboardStore),
         keys: Box::new(keys::MacKeys),
         anchor: Box::new(anchor::MacAnchor),
+        field: Box::new(text_field::MacTextField),
     }
 }
 

@@ -314,6 +314,26 @@ pub fn pos_on_screens(pos: (i32, i32), screens: &[ScreenRect]) -> bool {
 }
 
 /// Bundle of platform implementations, constructed in one place.
+/// The focused field's text, for finding what vPrompt typed into it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldText {
+    pub text: String,
+}
+
+/// Reading and selecting in the focused text field. Offsets are UTF-16, as UI
+/// Automation and AppKit count them.
+pub trait TextField: Send + Sync {
+    /// Full text of `h`'s focused, editable, non-password text field; None when
+    /// `h` is not foreground, has no such field, or the text is too long to read.
+    fn read(&self, h: WindowHandle) -> Option<FieldText>;
+    /// The current selection (the caret when it is empty), in UTF-16 offsets.
+    fn selection(&self, h: WindowHandle) -> Option<(usize, usize)>;
+    /// Selects [start, end) so that a following paste replaces it.
+    fn select(&self, h: WindowHandle, start: usize, end: usize) -> bool;
+    /// Selects [start, end) and deletes it.
+    fn delete_range(&self, h: WindowHandle, start: usize, end: usize) -> bool;
+}
+
 /// Where the overlay should sit for the foreground window.
 pub trait InputAnchor: Send + Sync {
     /// The text caret, else the focused input's bounds; None when neither is usable.
@@ -331,6 +351,7 @@ pub struct Platform {
     pub clipboard_store: Box<dyn ClipboardStore + Send + Sync>,
     pub keys: Box<dyn Keys + Send + Sync>,
     pub anchor: Box<dyn InputAnchor + Send + Sync>,
+    pub field: Box<dyn TextField + Send + Sync>,
 }
 
 /// The autostart entry named `name` (the product name): its command line, if

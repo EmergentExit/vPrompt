@@ -8,6 +8,7 @@ mod flow_it;
 mod hookbin;
 mod hotkey;
 mod local;
+mod insert;
 mod logging;
 // Used by the Windows-only vText migration.
 #[cfg_attr(not(windows), allow(dead_code))]

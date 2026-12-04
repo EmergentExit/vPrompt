@@ -8,6 +8,8 @@ pub mod dialog;
 pub mod focus;
 pub mod job;
 pub mod terminal_uia;
+pub mod text_field;
+pub mod uia;
 pub mod ui_lang;
 
 use super::Platform;
@@ -25,6 +27,7 @@ pub fn default_platform() -> Platform {
         clipboard_store: Box::new(clipboard_store::WinClipboardStore),
         keys: Box::new(clipboard_store::WinKeys),
         anchor: Box::new(anchor::WinAnchor),
+        field: Box::new(text_field::WinTextField),
     }
 }
 

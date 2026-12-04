@@ -1,9 +1,8 @@
 //! Where the text caret or the focused input is, via UI Automation. None on
 //! any error: the overlay then falls back to the remembered position.
 
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+
 use windows::Win32::System::Ole::{
     SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData,
 };
@@ -13,19 +12,10 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::Interface;
 
+use crate::platform::windows::uia::com;
 use crate::platform::{Anchor, InputAnchor, ScreenRect};
 
 pub struct WinAnchor;
-
-/// Runs `f` inside an STA that was initialized here (and only then uninitialized).
-fn com<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
-    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten();
-    if init.is_ok() {
-        unsafe { CoUninitialize() };
-    }
-    r
-}
 
 /// The first rectangle of a text range (x, y, w, h), unless it is empty.
 fn first_rect(range: &IUIAutomationTextRange) -> Option<(i32, i32, u32, u32)> {
