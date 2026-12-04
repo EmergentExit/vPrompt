@@ -63,6 +63,11 @@ export default function Overlay() {
   const [reply, dispatchReply] = useReplyState();
   const [hotkey, setHotkey] = useState("");
   const replyActive = reply.stage !== "idle";
+  const onTopPointerDown = (e: React.PointerEvent) => {
+    const el = e.target as HTMLElement;
+    if (el.closest("button, select, input, textarea")) return;
+    api.beginOverlayDrag(replyActive ? "reply" : "dictation").catch(() => {});
+  };
   const t = tr(lang);
   // macOS: microphone access while picking / listening (no call elsewhere).
   const perms = usePermissions(2000, !replyActive && (phase === "picking" || phase === "listening"));
@@ -525,7 +530,9 @@ export default function Overlay() {
 
   return (
     <div className="ov">
-      <div className="ov-top">
+      {/* The top strip drags the window (where it is let go is remembered); its
+          controls keep their own clicks. */}
+      <div className="ov-top" onPointerDown={onTopPointerDown}>
         <span className={"ov-agent " + (session?.agent ?? "none")}>{agentIcon}</span>
         <span className="ov-label">{session?.id ? session.label : tplId === "agent" ? t.noSession : tplName(tplId)}</span>
         <button className="ov-switch" title={t.switchSession} onClick={toggleMenu} disabled={listening}>

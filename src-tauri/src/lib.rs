@@ -75,6 +75,8 @@ pub fn run() {
             app::list_sessions,
             app::pick_session,
             app::choose,
+            app::save_overlay_pos,
+            app::begin_overlay_drag,
             app::apply_edit,
             app::switch_template,
             app::reply_pick,

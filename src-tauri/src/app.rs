@@ -125,6 +125,56 @@ fn logged<T>(cmd: &str, r: Result<T, String>) -> Result<T, String> {
     r
 }
 
+/// Saves the overlay's dragged position without touching the rest of Settings.
+#[tauri::command]
+pub async fn save_overlay_pos(state: tauri::State<'_, AppState>, kind: String, x: i32, y: i32) -> Result<(), String> {
+    let kind = match kind.as_str() {
+        "reply" => crate::overlay::OverlayKind::Reply,
+        _ => crate::overlay::OverlayKind::Dictation,
+    };
+    let r = {
+        let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
+        s.set_overlay_pos(kind, Some((x, y)));
+        s.save_to(&state.settings_path).map_err(|e| e.to_string())
+    };
+    logged("save_overlay_pos", r)
+}
+
+/// Starts a drag of the overlay and saves where it was let go. Moves made by
+/// the placement code never come through here, so they are never remembered.
+#[tauri::command]
+pub async fn begin_overlay_drag(app: tauri::AppHandle, state: tauri::State<'_, AppState>, kind: String) -> Result<(), String> {
+    let kind = match kind.as_str() {
+        "reply" => crate::overlay::OverlayKind::Reply,
+        _ => crate::overlay::OverlayKind::Dictation,
+    };
+    let Some(w) = app.get_webview_window(crate::overlay::OVERLAY_LABEL) else { return Ok(()) };
+    w.start_dragging().map_err(|e| e.to_string())?;
+    let settings = state.settings.clone();
+    let path = state.settings_path.clone();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (mut last, mut still) = (None, 0u32);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let Some(w) = app.get_webview_window(crate::overlay::OVERLAY_LABEL) else { return };
+            let Ok(p) = w.outer_position() else { return };
+            let cur = (p.x, p.y);
+            let (n, done) = crate::overlay::drag_step(last, cur, still);
+            (last, still) = (Some(cur), n);
+            if done {
+                let mut s = settings.write().unwrap_or_else(|e| e.into_inner());
+                s.set_overlay_pos(kind, Some(cur));
+                if let Err(e) = s.save_to(&path) {
+                    crate::logging::warn(&format!("overlay position: {e}"));
+                }
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
 /// Opens the folder holding the lifecycle log (support).
 #[tauri::command]
 pub fn open_log_folder(app: AppHandle) -> Result<String, String> {

@@ -96,6 +96,10 @@ pub struct Settings {
     pub autostart: bool,
     /// What the window close button does.
     pub close_action: CloseAction,
+    /// Where the user last dragged the dictation overlay (physical screen px).
+    pub overlay_pos: Option<(i32, i32)>,
+    /// Same for the reply assistant overlay.
+    pub reply_overlay_pos: Option<(i32, i32)>,
     /// User templates; matched before the built-ins.
     pub templates: Vec<CustomTemplate>,
 }
@@ -160,6 +164,8 @@ impl Default for Settings {
             onboarded: false,
             autostart: true,
             close_action: CloseAction::Ask,
+            overlay_pos: None,
+            reply_overlay_pos: None,
             templates: Vec::new(),
         }
     }
@@ -912,5 +918,41 @@ mod tests {
         // A path under a file cannot be created.
         let bad = file.join("sub");
         assert!(ensure_dir_writable(&bad).unwrap_err().starts_with("folder_create_failed"));
+    }
+}
+
+#[cfg(test)]
+mod overlay_pos_tests {
+    use super::*;
+    use crate::overlay::OverlayKind;
+
+    #[test]
+    fn old_settings_without_overlay_positions_still_load() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, r#"{"mode":"local","hotkey":"Ctrl+Shift+Space"}"#).unwrap();
+        let s = Settings::load_from(&p);
+        assert_eq!(s.overlay_pos, None);
+        assert_eq!(s.reply_overlay_pos, None);
+    }
+
+    #[test]
+    fn set_overlay_pos_only_touches_its_own_slot() {
+        let mut s = Settings::default();
+        s.set_overlay_pos(OverlayKind::Reply, Some((10, 20)));
+        assert_eq!(s.reply_overlay_pos, Some((10, 20)));
+        assert_eq!(s.overlay_pos, None);
+        s.set_overlay_pos(OverlayKind::Dictation, Some((1, 2)));
+        assert_eq!(s.overlay_pos, Some((1, 2)));
+    }
+}
+
+/// The overlay slot of an `OverlayKind`.
+impl Settings {
+    pub fn set_overlay_pos(&mut self, kind: crate::overlay::OverlayKind, pos: Option<(i32, i32)>) {
+        match kind {
+            crate::overlay::OverlayKind::Dictation => self.overlay_pos = pos,
+            crate::overlay::OverlayKind::Reply => self.reply_overlay_pos = pos,
+        }
     }
 }

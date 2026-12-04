@@ -88,7 +88,7 @@ details { margin: 12px 0; }
 .ov-agent { width: 20px; text-align: center; color: #9aa0a6; }
 .ov-agent.claude { color: #d97757; }
 .ov-agent.codex { color: #10a37f; }
-.ov-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.ov-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px;  cursor: grab;}
 .ov-switch { padding: 0 6px; background: transparent; border: 1px solid #3a3f48; color: #e8eaed; border-radius: 4px; }
 .ov-state { margin-left: auto; color: #9aa0a6; font-size: 12px; }
 .ov-discard { flex: none; padding: 1px 10px; font-size: 12px; background: transparent; border: 1px solid #5f6368; color: #e8eaed; border-radius: 4px; }

@@ -607,3 +607,35 @@ mod tests {
         assert!(!should_hide_app(&[OVERLAY_LABEL, SETTINGS_LABEL]));
     }
 }
+
+/// Which overlay a dragged position belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayKind {
+    Dictation,
+    Reply,
+}
+
+/// One 100 ms poll of a drag: counts polls in which the window did not move.
+/// Returns the new count, and whether to save (three still polls in a row).
+pub fn drag_step(last: Option<(i32, i32)>, cur: (i32, i32), still: u32) -> (u32, bool) {
+    if last == Some(cur) {
+        let n = still + 1;
+        (n, n >= 3)
+    } else {
+        (0, false)
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_saves_after_three_still_polls() {
+        assert_eq!(drag_step(Some((10, 20)), (30, 40), 0), (0, false));
+        assert_eq!(drag_step(Some((30, 40)), (30, 40), 0), (1, false));
+        assert_eq!(drag_step(Some((30, 40)), (30, 40), 1), (2, false));
+        assert_eq!(drag_step(Some((30, 40)), (30, 40), 2), (3, true));
+        assert_eq!(drag_step(Some((30, 40)), (30, 41), 2), (0, false));
+    }
+}

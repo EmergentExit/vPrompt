@@ -225,6 +225,8 @@ export const api = {
   listSessions: () => invoke<SessionInfo[]>("list_sessions"),
   pickSession: (id: string) => invoke<null>("pick_session", { id }),
   choose: (version: "structured" | "clean" | "preferred") => invoke<null>("choose", { version }),
+  /** Drag handle of the overlay: remembers where it is let go. */
+  beginOverlayDrag: (kind: "dictation" | "reply") => invoke<null>("begin_overlay_drag", { kind }),
   applyEdit: (pane: "clean" | "structured", text: string) =>
     invoke<EditResult>("apply_edit", { pane, text }),
   switchTemplate: (template: string, lang?: Lang) =>
