@@ -229,6 +229,90 @@ pub fn child_tied_to_app(child: &std::process::Child) -> bool {
     }
 }
 
+/// A screen rectangle in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl ScreenRect {
+    /// Half-open: x in [x, x + w), y in [y, y + h).
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w as i32 && y >= self.y && y < self.y + self.h as i32
+    }
+
+    pub fn area(&self) -> u64 {
+        self.w as u64 * self.h as u64
+    }
+}
+
+/// What the overlay can be pinned to, in physical screen px.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// The text caret: its top-left and the height of its line.
+    Caret { x: i32, y: i32, h: u32 },
+    /// The focused input's bounds.
+    Field(ScreenRect),
+}
+
+impl Anchor {
+    pub fn left(&self) -> i32 {
+        match self {
+            Anchor::Caret { x, .. } => *x,
+            Anchor::Field(r) => r.x,
+        }
+    }
+
+    pub fn top(&self) -> i32 {
+        match self {
+            Anchor::Caret { y, .. } => *y,
+            Anchor::Field(r) => r.y,
+        }
+    }
+
+    pub fn bottom(&self) -> i32 {
+        match self {
+            Anchor::Caret { y, h, .. } => y + *h as i32,
+            Anchor::Field(r) => r.y + r.h as i32,
+        }
+    }
+}
+
+/// Distance between the anchor and the overlay, and the screen edge.
+pub const ANCHOR_GAP: i32 = 8;
+
+/// A field is a useful anchor only when it is clearly smaller than its monitor;
+/// an editor filling the screen says nothing about where the user is typing.
+pub fn field_is_useful(field: ScreenRect, work: ScreenRect) -> bool {
+    field.area() * 10 < work.area() * 7 && field.w < work.w && field.h < work.h
+}
+
+/// Top-left corner for an overlay of `win` next to `anchor`, inside `work`:
+/// below the anchor when it fits there, else above it; left edge aligned with
+/// the anchor and clamped to the work area.
+pub fn anchor_position(anchor: Anchor, win: (u32, u32), work: ScreenRect, gap: i32) -> (i32, i32) {
+    let right = work.x + work.w as i32;
+    let bottom = work.y + work.h as i32;
+    let min_x = work.x + gap;
+    let max_x = (right - win.0 as i32 - gap).max(work.x);
+    let x = if max_x <= min_x { work.x } else { anchor.left().clamp(min_x, max_x) };
+    let below = anchor.bottom() + gap;
+    let y = if below + win.1 as i32 <= bottom {
+        below
+    } else {
+        (anchor.top() - gap - win.1 as i32).max(work.y)
+    };
+    (x, y)
+}
+
+/// True when the top-left corner `pos` falls on one of `screens`.
+pub fn pos_on_screens(pos: (i32, i32), screens: &[ScreenRect]) -> bool {
+    screens.iter().any(|s| s.contains(pos.0, pos.1))
+}
+
 /// Bundle of platform implementations, constructed in one place.
 pub struct Platform {
     pub clipboard: Box<dyn Clipboard + Send + Sync>,
@@ -297,5 +381,61 @@ mod last_lines_tests {
     fn last_lines_keeps_tail() {
         assert_eq!(last_lines("a\nb\nc\nd", 2), "c\nd");
         assert_eq!(last_lines("a", 5), "a");
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    const WORK: ScreenRect = ScreenRect { x: 0, y: 0, w: 1920, h: 1040 };
+    const WIN: (u32, u32) = (640, 300);
+
+    #[test]
+    fn caret_mid_screen_sits_below_it() {
+        assert_eq!(anchor_position(Anchor::Caret { x: 900, y: 400, h: 20 }, WIN, WORK, ANCHOR_GAP), (900, 428));
+    }
+
+    #[test]
+    fn caret_with_no_room_below_goes_above() {
+        assert_eq!(anchor_position(Anchor::Caret { x: 900, y: 900, h: 20 }, WIN, WORK, ANCHOR_GAP), (900, 592));
+    }
+
+    #[test]
+    fn caret_near_the_right_edge_is_clamped_inside() {
+        let (x, _) = anchor_position(Anchor::Caret { x: 1900, y: 100, h: 20 }, WIN, WORK, ANCHOR_GAP);
+        assert_eq!(x, 1920 - 640 - 8);
+    }
+
+    #[test]
+    fn a_field_anchors_below_its_bottom_edge() {
+        let field = ScreenRect { x: 100, y: 500, w: 800, h: 200 };
+        assert_eq!(anchor_position(Anchor::Field(field), WIN, WORK, ANCHOR_GAP), (100, 708));
+    }
+
+    #[test]
+    fn a_field_with_no_room_below_goes_above_it() {
+        let field = ScreenRect { x: 100, y: 10, w: 800, h: 1020 };
+        assert_eq!(anchor_position(Anchor::Field(field), WIN, WORK, ANCHOR_GAP), (100, 0));
+    }
+
+    #[test]
+    fn a_window_wider_than_the_screen_starts_at_its_left_edge() {
+        let (x, _) = anchor_position(Anchor::Caret { x: 50, y: 100, h: 20 }, (3000, 300), WORK, ANCHOR_GAP);
+        assert_eq!(x, 0);
+    }
+
+    #[test]
+    fn a_screen_filling_field_is_not_an_anchor() {
+        assert!(!field_is_useful(ScreenRect { x: 0, y: 0, w: 1920, h: 1040 }, WORK));
+        assert!(field_is_useful(ScreenRect { x: 100, y: 500, w: 800, h: 200 }, WORK));
+    }
+
+    #[test]
+    fn a_remembered_position_outside_every_screen_is_refused() {
+        let screens = [ScreenRect { x: -1920, y: 0, w: 1920, h: 1080 }, ScreenRect { x: 0, y: 0, w: 1920, h: 1080 }];
+        assert!(pos_on_screens((-1500, 300), &screens));
+        assert!(pos_on_screens((1919, 1079), &screens));
+        assert!(!pos_on_screens((1920, 100), &screens));
+        assert!(!pos_on_screens((100, -1), &screens));
     }
 }
