@@ -505,17 +505,23 @@ impl Controller {
             let v = Version::Preferred.resolve(o.suspect);
             (copy_text(o, v, st.tpl.lang.unwrap_or(st.lang)), st.focus)
         };
-        if self.d.focus.foreground() != target || self.d.ui.owns_window(target) {
+        // The picker holds focus at this point; the user's window is fine too. Any
+        // other window in front means the user moved on: leave it alone.
+        let front = self.d.focus.foreground();
+        if front != target && !self.d.ui.owns_window(front) {
             crate::logging::info("insert: the user's window is no longer in front");
             return;
         }
+        if self.d.ui.owns_window(target) {
+            return;
+        }
+        self.d.focus.restore(target);
         let Some(sel) = self.d.field.selection(target) else { return };
         let span = (sel.0, sel.0 + crate::insert::utf16_len(&text));
         if let Err(e) = self.d.clipboard.set_text(&text) {
             crate::logging::warn(&format!("clipboard: {e}"));
             return;
         }
-        self.d.focus.restore(target);
         let pasted = self.d.focus.paste_into(target);
         if pasted != PasteOutcome::Pasted {
             crate::logging::info(&format!("insert: {pasted:?}"));
@@ -3399,8 +3405,9 @@ mod insert_tests {
         let r = insert_rig("WINWORD.EXE", Some("Hello"));
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
-        // The user switches to another window while the model works.
-        *r.focus.fg.lock().unwrap() = WindowHandle(9999);
+        // The user switches to another window while the model works (9999 is our
+        // own overlay, which does not count as another window).
+        *r.focus.fg.lock().unwrap() = WindowHandle(5555);
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
         r.clock.advance(Duration::from_secs(1));
@@ -3440,6 +3447,24 @@ mod insert_tests {
         assert_eq!(r.field.text.lock().unwrap().clone(), "完全换了内容");
         assert!(r.clip.text.lock().unwrap().is_some());
         assert!(r.ui.status_keys().contains(&"copy_only".to_string()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_overlay_in_front_does_not_block_the_insertion() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello "));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        // The picker takes focus at the press, as it does on a real desktop.
+        *r.focus.fg.lock().unwrap() = OVERLAY_HWND;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
+        r.clock.advance(Duration::from_secs(1));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(r.c.inserted_span().is_some(), "the text goes into the window the user came from");
+        assert_eq!(*r.focus.pasted.lock().unwrap(), vec![WindowHandle(4242)]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
