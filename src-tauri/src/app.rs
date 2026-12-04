@@ -569,12 +569,9 @@ async fn save_settings_inner(
     // A different local setup restarts the servers lazily.
     state.local.set_tier(tier);
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = new.clone();
-    // macOS: onboarding finished or local mode chosen with all files present:
-    // load the models now (the startup preload only runs on later launches).
-    #[cfg(target_os = "macos")]
-    if new.onboarded
-        && new.mode == Mode::Local
-        && (!old.onboarded || old.mode != Mode::Local)
+    // Onboarding finished or local mode chosen with all files present: load
+    // the models now (the startup preload only runs on later launches).
+    if preload_after_save(&old, &new)
         && crate::backend::resolve_model_set(tier, &new.model_urls, &new_models).is_ok()
     {
         crate::logging::info("local setup: local mode ready, preloading models");
@@ -1063,15 +1060,12 @@ async fn start_download_inner(
     tauri::async_runtime::spawn(async move {
         let r = run_downloads(plan, ui.clone()).await;
         flag.store(false, Ordering::SeqCst);
-        // macOS: start (and warm) the models right away in local mode, so the
-        // first dictation after a fresh install does not wait for a load.
-        #[cfg(target_os = "macos")]
+        // Start (and warm) the models right away in local mode, so the first
+        // dictation after a fresh install does not wait for a load.
         if r.is_ok() {
             crate::logging::info("local setup: download done, preloading models");
             backend.warm_up(ui.clone());
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = &backend;
         let (st, message) = match r {
             Ok(()) => ("done", String::new()),
             Err(e) => ("failed", e),
@@ -1339,10 +1333,9 @@ pub fn setup<R: Runtime>(
         let local2 = app.state::<AppState>().local.clone();
         let pref = app.state::<AppState>().snapshot().local_tier_pref;
         let urls = app.state::<AppState>().snapshot().model_urls;
-        // macOS: in local mode, load (and warm) the models at startup instead of at the
+        // In local mode, load (and warm) the models at startup instead of at the
         // first hotkey press, so dictation never waits for a model load.
-        #[cfg(target_os = "macos")]
-        let preload = (snapshot.onboarded && snapshot.mode == crate::settings::Mode::Local)
+        let preload = preload_at_launch(&snapshot)
             .then(|| (app.state::<AppState>().backend.clone(), app.state::<AppState>().ui.clone()));
         std::thread::spawn(move || {
             // llama-servers a crashed run left behind (pid file, path-checked).
@@ -1367,7 +1360,6 @@ pub fn setup<R: Runtime>(
                 ));
             }
             local2.set_tier(tier);
-            #[cfg(target_os = "macos")]
             if let Some((backend, ui)) = preload
                 && crate::backend::resolve_model_set(tier, &urls, &local2.models_dir()).is_ok()
             {
@@ -1840,6 +1832,16 @@ mod ui_text {
     }
 }
 
+/// An onboarded local setup loads its models at startup.
+fn preload_at_launch(s: &crate::settings::Settings) -> bool {
+    s.onboarded && s.mode == Mode::Local
+}
+
+/// Saving made local mode usable (onboarding finished, or local mode chosen).
+fn preload_after_save(old: &crate::settings::Settings, new: &crate::settings::Settings) -> bool {
+    preload_at_launch(new) && !preload_at_launch(old)
+}
+
 #[cfg(test)]
 mod before_setup {
     use super::*;
@@ -1891,5 +1893,30 @@ mod permissions_status_tests {
             serde_json::to_string(&s).unwrap(),
             r#"{"platform":"macos","accessibility":false,"microphone":"not_determined"}"#
         );
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::*;
+    use crate::settings::{Mode, Settings};
+
+    fn s(onboarded: bool, mode: Mode) -> Settings {
+        Settings { onboarded, mode, ..Settings::default() }
+    }
+
+    #[test]
+    fn launch_preloads_only_an_onboarded_local_setup() {
+        assert!(preload_at_launch(&s(true, Mode::Local)));
+        assert!(!preload_at_launch(&s(false, Mode::Local)));
+        assert!(!preload_at_launch(&s(true, Mode::Cloud)));
+    }
+
+    #[test]
+    fn saving_preloads_when_local_mode_becomes_usable() {
+        assert!(preload_after_save(&s(false, Mode::Local), &s(true, Mode::Local)), "onboarding finished");
+        assert!(preload_after_save(&s(true, Mode::Cloud), &s(true, Mode::Local)), "switched to local");
+        assert!(!preload_after_save(&s(true, Mode::Local), &s(true, Mode::Local)), "already loading or loaded");
+        assert!(!preload_after_save(&s(true, Mode::Local), &s(true, Mode::Cloud)), "left local mode");
     }
 }

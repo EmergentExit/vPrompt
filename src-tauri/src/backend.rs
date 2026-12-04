@@ -491,10 +491,9 @@ fn sequential_start(tier: Tier) -> bool {
     cfg!(target_os = "macos") && tier == Tier::Cpu
 }
 
-/// macOS: warm-up requests before the servers are reported ready (see
+/// Warm-up requests before the servers are reported ready (see
 /// `vprompt_core::pipeline::warm_up` and `reply::run::warm_up_analysis`), so the
 /// first utterance and the first reply analysis are as fast as the next.
-#[cfg(target_os = "macos")]
 fn warm_servers(s: &Servers, lang: Lang) {
     let u = s.urls();
     // 1 s of silence: enough to run the audio encoder once.
@@ -515,9 +514,6 @@ fn warm_servers(s: &Servers, lang: Lang) {
     }
     crate::logging::info(&format!("local servers warmed in {:.1}s", t.elapsed().as_secs_f32()));
 }
-
-#[cfg(not(target_os = "macos"))]
-fn warm_servers(_s: &Servers, _lang: Lang) {}
 
 fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) -> Result<Servers, String> {
     let set = resolve_model_set(tier, urls, models_dir).map_err(|m| m.message(lang))?;
