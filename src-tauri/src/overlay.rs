@@ -355,6 +355,7 @@ pub fn kept_in_place(lang: Lang) -> String {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS places the overlay in points
 /// Top-left for the overlay: at `anchor`, else at `remembered` when that is on a
 /// connected screen, else bottom centre of `work`.
 pub fn choose_position(
