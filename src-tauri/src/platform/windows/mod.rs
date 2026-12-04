@@ -1,3 +1,4 @@
+pub mod anchor;
 pub mod autostart;
 pub mod chat_uia;
 pub mod clipboard_store;
@@ -23,6 +24,7 @@ pub fn default_platform() -> Platform {
         chat: Box::new(chat_uia::UiaChatReader),
         clipboard_store: Box::new(clipboard_store::WinClipboardStore),
         keys: Box::new(clipboard_store::WinKeys),
+        anchor: Box::new(anchor::WinAnchor),
     }
 }
 

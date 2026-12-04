@@ -6,6 +6,8 @@ use vprompt_core::check::output::{RefSource, StructOut};
 use vprompt_core::pipeline::PipelineEvent;
 use vprompt_core::prompt::lang::Lang;
 
+use crate::platform::{Anchor, ScreenRect};
+
 pub const OVERLAY_LABEL: &str = "overlay";
 pub const SETTINGS_LABEL: &str = "settings";
 /// Gap between the overlay and the bottom of the work area (logical px).
@@ -334,6 +336,27 @@ pub fn local_died(lang: Lang) -> &'static str {
 
 // ---- window placement ----
 
+/// Top-left for the overlay: at `anchor`, else at `remembered` when that is on a
+/// connected screen, else bottom centre of `work`.
+pub fn choose_position(
+    anchor: Option<Anchor>,
+    remembered: Option<(i32, i32)>,
+    screens: &[ScreenRect],
+    work: ScreenRect,
+    win: (u32, u32),
+    margin: i32,
+) -> (i32, i32) {
+    if let Some(a) = anchor {
+        return crate::platform::anchor_position(a, win, work, crate::platform::ANCHOR_GAP);
+    }
+    if let Some(p) = remembered {
+        if crate::platform::pos_on_screens(p, screens) {
+            return p;
+        }
+    }
+    bottom_center((work.x, work.y, work.w, work.h), win, margin)
+}
+
 /// Top-left corner that puts a `win` (w, h) window at the bottom center of
 /// `area` (x, y, w, h), `margin` above its bottom edge. All physical px.
 #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS places the overlay in points
@@ -367,16 +390,50 @@ pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: b
         if w.inner_size().ok() != Some(want) {
             let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
         }
-        let monitor = app
-            .cursor_position()
-            .ok()
-            .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        // The caret / field anchor and the remembered drag position come from the
+        // app state; without it (early start, tests) the default placement stands.
+        let (anchor, remembered) = app
+            .try_state::<crate::app::AppState>()
+            .map(|st| {
+                let a = st.anchor.anchor();
+                let r = st.settings.read().unwrap_or_else(|e| e.into_inner()).overlay_pos;
+                (a, r)
+            })
+            .unwrap_or((None, None));
+        // The anchor's own monitor decides the work area the overlay must fit into.
+        let point = anchor.map(|a| match a {
+            Anchor::Caret { x, y, .. } => (x as f64, y as f64),
+            Anchor::Field(r) => (r.x as f64, r.y as f64),
+        });
+        let monitor = point
+            .and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten())
+            .or_else(|| {
+                app.cursor_position()
+                    .ok()
+                    .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+            })
             .or_else(|| app.primary_monitor().ok().flatten());
         if let (Some(m), Ok(size)) = (monitor, w.outer_size()) {
             let a = m.work_area();
+            let work = ScreenRect { x: a.position.x, y: a.position.y, w: a.size.width, h: a.size.height };
             let margin = (BOTTOM_MARGIN * m.scale_factor()) as i32;
-            let (x, y) =
-                bottom_center((a.position.x, a.position.y, a.size.width, a.size.height), (size.width, size.height), margin);
+            let anchor = match anchor {
+                Some(Anchor::Field(f)) if !crate::platform::field_is_useful(f, work) => None,
+                other => other,
+            };
+            let screens: Vec<ScreenRect> = app
+                .available_monitors()
+                .map(|ms| {
+                    ms.iter()
+                        .map(|mm| {
+                            let (p, s) = (mm.position(), mm.size());
+                            ScreenRect { x: p.x, y: p.y, w: s.width, h: s.height }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let screens = if screens.is_empty() { vec![work] } else { screens };
+            let (x, y) = choose_position(anchor, remembered, &screens, work, (size.width, size.height), margin);
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
         }
     }
@@ -629,6 +686,17 @@ pub fn drag_step(last: Option<(i32, i32)>, cur: (i32, i32), still: u32) -> (u32,
 #[cfg(test)]
 mod drag_tests {
     use super::*;
+    use crate::platform::{Anchor, ScreenRect};
+
+    #[test]
+    fn the_anchor_wins_over_the_remembered_position() {
+        let work = ScreenRect { x: 0, y: 0, w: 1920, h: 1040 };
+        let screens = [work];
+        let at = |a, r| choose_position(a, r, &screens, work, (640, 300), 48);
+        assert_eq!(at(Some(Anchor::Caret { x: 400, y: 300, h: 20 }), Some((5, 5))).0, 400);
+        assert_eq!(at(None, Some((1200, 700))), (1200, 700));
+        assert_eq!(at(None, Some((9000, 700))), bottom_center((0, 0, 1920, 1040), (640, 300), 48));
+    }
 
     #[test]
     fn a_drag_saves_after_three_still_polls() {

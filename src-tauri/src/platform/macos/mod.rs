@@ -2,6 +2,7 @@
 //! available" and nothing ever sends input or changes system state. Later
 //! tasks replace the stubs with real implementations.
 
+pub mod anchor;
 pub mod autostart;
 pub mod ax;
 pub mod chat_ax;
@@ -47,6 +48,7 @@ pub fn default_platform() -> Platform {
         chat: Box::new(chat_ax::MacChatReader),
         clipboard_store: Box::new(clipboard_store::MacClipboardStore),
         keys: Box::new(keys::MacKeys),
+        anchor: Box::new(anchor::MacAnchor),
     }
 }
 

@@ -78,6 +78,8 @@ pub struct AppState {
     pub local: Arc<LocalRuntime>,
     pub recorder: Arc<RecorderThread>,
     pub ui: Arc<dyn Ui>,
+    /// Caret / focused-input probe for the overlay placement.
+    pub anchor: Arc<dyn crate::platform::InputAnchor + Send + Sync>,
     pub downloading: Arc<AtomicBool>,
     pub hotkey_tx: std::sync::mpsc::Sender<HotkeyMsg>,
     /// The hotkey currently registered (None: registration failed).
@@ -1272,6 +1274,7 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
             local,
             recorder,
             ui,
+            anchor: Arc::from(p.anchor),
             downloading: Arc::new(AtomicBool::new(false)),
             hotkey_tx,
             hotkey: Mutex::new(None),

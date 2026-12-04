@@ -314,6 +314,12 @@ pub fn pos_on_screens(pos: (i32, i32), screens: &[ScreenRect]) -> bool {
 }
 
 /// Bundle of platform implementations, constructed in one place.
+/// Where the overlay should sit for the foreground window.
+pub trait InputAnchor: Send + Sync {
+    /// The text caret, else the focused input's bounds; None when neither is usable.
+    fn anchor(&self) -> Option<Anchor>;
+}
+
 pub struct Platform {
     pub clipboard: Box<dyn Clipboard + Send + Sync>,
     pub focus: Box<dyn Focus + Send + Sync>,
@@ -324,6 +330,7 @@ pub struct Platform {
     pub chat: Box<dyn ChatReader + Send + Sync>,
     pub clipboard_store: Box<dyn ClipboardStore + Send + Sync>,
     pub keys: Box<dyn Keys + Send + Sync>,
+    pub anchor: Box<dyn InputAnchor + Send + Sync>,
 }
 
 /// The autostart entry named `name` (the product name): its command line, if
