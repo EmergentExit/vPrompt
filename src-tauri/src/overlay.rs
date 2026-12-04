@@ -120,6 +120,8 @@ pub enum UiEvent {
     /// Long-running backend state, e.g. local models starting.
     Status { key: String, message: String },
     Copied { version: Version, pasted: PasteOutcome },
+    /// The primary version was typed into the user's field (one-column overlay).
+    Inserted { inserted: bool },
     Error { message: String },
     Download(DownloadProgress),
     /// Template of the shown utterance and its output language (None: not known
@@ -183,6 +185,7 @@ impl UiEvent {
             UiEvent::Pipeline(_) => "pipeline",
             UiEvent::Status { .. } => "status",
             UiEvent::Copied { .. } => "copied",
+            UiEvent::Inserted { .. } => "inserted",
             UiEvent::Error { .. } => "error",
             UiEvent::Download(_) => "download",
             UiEvent::Template { .. } => "template",
@@ -198,6 +201,7 @@ impl UiEvent {
             UiEvent::Pipeline(e) => pipeline_json(e),
             UiEvent::Status { key, message } => json!({"key": key, "message": message}),
             UiEvent::Copied { version, pasted } => json!({"version": version, "pasted": pasted}),
+            UiEvent::Inserted { inserted } => json!({"inserted": inserted}),
             UiEvent::Error { message } => json!({"message": message}),
             UiEvent::Download(d) => json!(d),
             UiEvent::Reply(v) => v.clone(),

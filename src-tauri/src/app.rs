@@ -1257,6 +1257,7 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
                 keys: p.keys,
                 focus: p.focus_for_selection,
             }),
+            field: Arc::from(p.field),
         },
         tauri::async_runtime::handle().inner().clone(),
     );

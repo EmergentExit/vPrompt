@@ -24,7 +24,7 @@ use vprompt_core::template::{self as tpl, DetectedBy};
 
 use crate::audio_proc::{TARGET_RATE, boost_quiet, encode_wav, to_mono_16k, too_short, trim_silence};
 use crate::overlay::{self, PasteOutcome, Phase, SessionInfo, UiEvent, Version, copy_text};
-use crate::platform::{Captured, ChatReader, Clipboard, Focus, WindowHandle};
+use crate::platform::{Captured, ChatReader, Clipboard, Focus, TextField, WindowHandle};
 use crate::settings::CustomTemplate;
 
 /// Presses shorter than this are ignored (no API call).
@@ -146,6 +146,8 @@ pub struct Deps {
     pub chat: Arc<dyn ChatReader + Send + Sync>,
     /// Current text selection via Ctrl+C, clipboard restored (reply assistant fallback).
     pub selection: Arc<dyn SelectionSource>,
+    /// The focused text field (insert-first dictation and its replacement).
+    pub field: Arc<dyn TextField + Send + Sync>,
 }
 
 /// The foreground window's selected text (blocking; restores the clipboard).
@@ -225,6 +227,14 @@ struct Results {
     done: Option<StructOut>,
 }
 
+/// What vPrompt typed into the user's field for the shown utterance.
+#[derive(Default, Clone)]
+enum Inserted {
+    #[default]
+    None,
+    Done { target: WindowHandle, text: String, span: (usize, usize) },
+}
+
 struct State {
     seq: u64,
     phase: Phase,
@@ -233,6 +243,10 @@ struct State {
     focus: WindowHandle,
     /// True once the overlay has taken focus.
     focus_taken: bool,
+    /// The press landed in a field vPrompt may type into on its own.
+    insert_ok: bool,
+    /// The primary version, once typed into that field.
+    inserted: Inserted,
     /// Window whose terminal the capture reads (None: the foreground window).
     term_target: Option<WindowHandle>,
     capture: Option<CaptureRx>,
@@ -423,6 +437,8 @@ impl Controller {
                 pressed_at: now,
                 focus: WindowHandle::default(),
                 focus_taken: false,
+                insert_ok: false,
+                inserted: Inserted::None,
                 term_target: None,
                 capture: None,
                 task: None,
@@ -464,6 +480,67 @@ impl Controller {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn last_result(&self) -> Option<StructOut> {
         lock(&self.st).results.done.clone()
+    }
+
+    /// The span vPrompt typed into the user's field, when it did.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn inserted_span(&self) -> Option<(usize, usize)> {
+        match &lock(&self.st).inserted {
+            Inserted::Done { span, .. } => Some(*span),
+            Inserted::None => None,
+        }
+    }
+
+    /// Types the primary version into the field at the press, when it may: the
+    /// same window is in front, the field still reads, and the paste verifiably
+    /// landed. Otherwise nothing changes and the overlay shows both versions.
+    fn insert_primary(self: &Arc<Self>, seq: u64) {
+        let _op = lock(&self.ops);
+        let (text, target) = {
+            let st = lock(&self.st);
+            if st.seq != seq || st.phase != Phase::Processing || !st.insert_ok {
+                return;
+            }
+            let Some(o) = st.results.done.as_ref() else { return };
+            let v = Version::Preferred.resolve(o.suspect);
+            (copy_text(o, v, st.tpl.lang.unwrap_or(st.lang)), st.focus)
+        };
+        if self.d.focus.foreground() != target || self.d.ui.owns_window(target) {
+            crate::logging::info("insert: the user's window is no longer in front");
+            return;
+        }
+        let Some(sel) = self.d.field.selection(target) else { return };
+        let span = (sel.0, sel.0 + crate::insert::utf16_len(&text));
+        if let Err(e) = self.d.clipboard.set_text(&text) {
+            crate::logging::warn(&format!("clipboard: {e}"));
+            return;
+        }
+        self.d.focus.restore(target);
+        let pasted = self.d.focus.paste_into(target);
+        if pasted != PasteOutcome::Pasted {
+            crate::logging::info(&format!("insert: {pasted:?}"));
+            return;
+        }
+        let landed = self
+            .d
+            .field
+            .read(target)
+            .and_then(|f| crate::insert::locate(&f.text, &text, span.0))
+            .is_some();
+        if !landed {
+            crate::logging::info("insert: the text is not in the field after the paste");
+            return;
+        }
+        {
+            let mut st = lock(&self.st);
+            if st.seq != seq {
+                return;
+            }
+            st.inserted = Inserted::Done { target, text, span };
+        }
+        self.d.ui.emit(UiEvent::Inserted { inserted: true });
+        // The caret moved with the text: re-anchor the overlay to it.
+        self.d.ui.show_overlay(true);
     }
 
     /// Applies a confirmed edit of one pane and syncs the other. A substitution
@@ -753,6 +830,7 @@ impl Controller {
             st.focus_taken = true;
             st.term_target = Some(st.focus);
             st.results = Results::default();
+            st.inserted = Inserted::None;
             st.audio = None;
             st.capture = None;
             st.released_at = None;
@@ -761,6 +839,9 @@ impl Controller {
             // Template detection: process name and title of the window the user came
             // from, read here and dropped; only the derived id / language are kept.
             let info = self.d.focus.window_info(st.focus).unwrap_or_default();
+            st.insert_ok = !own
+                && !tpl::detect::is_terminal_process(&info.process)
+                && self.d.field.read(st.focus).is_some();
             let found = tpl::detect(&info.process, &info.title, &crate::settings::template_rules(&custom));
             let title_lang = tpl::title_lang(&info.title);
             let lang = if found.id == tpl::AGENT {
@@ -1222,8 +1303,15 @@ impl Controller {
         let me = &self;
         let forward = async move {
             while let Some(ev) = rx.recv().await {
+                let done = matches!(ev, PipelineEvent::Done(_));
                 if !me.record(seq, ev) {
                     break; // superseded: dropping rx stops the pipeline
+                }
+                if done {
+                    // Typing into the user's field blocks on UI Automation and on
+                    // the target coming to the front: never on an async worker.
+                    let me2 = me.clone();
+                    let _ = tokio::task::spawn_blocking(move || me2.insert_primary(seq)).await;
                 }
             }
         };
@@ -1695,6 +1783,67 @@ pub(crate) mod tests {
         }
     }
 
+    /// A text field the paste writes into, in UTF-16 offsets like the real one.
+    #[derive(Default)]
+    pub struct FakeField {
+        pub text: Mutex<String>,
+        pub selection: Mutex<(usize, usize)>,
+        pub selected: Mutex<Vec<(usize, usize)>>,
+        pub deleted: Mutex<Vec<(usize, usize)>>,
+        /// When true, `read` returns None (a password box, an unreadable app).
+        pub unreadable: Mutex<bool>,
+    }
+
+    impl FakeField {
+        pub fn new(text: &str, caret: usize) -> Self {
+            let f = FakeField::default();
+            *f.text.lock().unwrap() = text.to_string();
+            *f.selection.lock().unwrap() = (caret, caret);
+            f
+        }
+
+        /// Replaces the selection with `t` (what a paste does) and moves the caret.
+        pub fn paste(&self, t: &str) {
+            let (a, b) = *self.selection.lock().unwrap();
+            let mut u: Vec<u16> = self.text.lock().unwrap().encode_utf16().collect();
+            let ins: Vec<u16> = t.encode_utf16().collect();
+            let b = b.min(u.len());
+            u.splice(a..b, ins.iter().copied());
+            *self.text.lock().unwrap() = String::from_utf16(&u).unwrap();
+            *self.selection.lock().unwrap() = (a + ins.len(), a + ins.len());
+        }
+    }
+
+    impl crate::platform::TextField for FakeField {
+        fn read(&self, _h: WindowHandle) -> Option<crate::platform::FieldText> {
+            if *self.unreadable.lock().unwrap() {
+                return None;
+            }
+            Some(crate::platform::FieldText { text: self.text.lock().unwrap().clone() })
+        }
+
+        fn selection(&self, _h: WindowHandle) -> Option<(usize, usize)> {
+            Some(*self.selection.lock().unwrap())
+        }
+
+        fn select(&self, _h: WindowHandle, start: usize, end: usize) -> bool {
+            self.selected.lock().unwrap().push((start, end));
+            *self.selection.lock().unwrap() = (start, end);
+            true
+        }
+
+        fn delete_range(&self, _h: WindowHandle, start: usize, end: usize) -> bool {
+            self.deleted.lock().unwrap().push((start, end));
+            let (a, b) = (start, end);
+            let mut u: Vec<u16> = self.text.lock().unwrap().encode_utf16().collect();
+            let b = b.min(u.len());
+            u.drain(a..b);
+            *self.text.lock().unwrap() = String::from_utf16(&u).unwrap();
+            *self.selection.lock().unwrap() = (a, a);
+            true
+        }
+    }
+
     #[derive(Default)]
     pub struct FakeClip {
         pub text: Mutex<Option<String>>,
@@ -1763,6 +1912,9 @@ pub(crate) mod tests {
         /// Process and title of every window (the fake has one app at a time).
         pub info: Mutex<WindowInfo>,
         pub info_reads: Mutex<Vec<WindowHandle>>,
+        /// Where a paste lands: the clipboard text goes in at the field's selection.
+        pub field: Mutex<Option<Arc<FakeField>>>,
+        pub clip: Mutex<Option<Arc<FakeClip>>>,
     }
     impl Default for FakeFocus {
         fn default() -> Self {
@@ -1774,6 +1926,8 @@ pub(crate) mod tests {
                 calls: Mutex::new(vec![]),
                 info: Mutex::new(WindowInfo { process: "WindowsTerminal.exe".into(), title: "pwsh".into() }),
                 info_reads: Mutex::new(vec![]),
+                field: Mutex::new(None),
+                clip: Mutex::new(None),
             }
         }
     }
@@ -1788,7 +1942,14 @@ pub(crate) mod tests {
         fn paste_into(&self, h: WindowHandle) -> PasteOutcome {
             self.pasted.lock().unwrap().push(h);
             self.calls.lock().unwrap().push("paste");
-            *self.paste.lock().unwrap()
+            let outcome = *self.paste.lock().unwrap();
+            if outcome == PasteOutcome::Pasted {
+                if let (Some(f), Some(c)) = (self.field.lock().unwrap().clone(), self.clip.lock().unwrap().clone()) {
+                    let t = c.text.lock().unwrap().clone().unwrap_or_default();
+                    f.paste(&t);
+                }
+            }
+            outcome
         }
         fn window_info(&self, h: WindowHandle) -> Option<WindowInfo> {
             self.info_reads.lock().unwrap().push(h);
@@ -1807,6 +1968,7 @@ pub(crate) mod tests {
         pub focus: Arc<FakeFocus>,
         pub chat: Arc<FakeChatReader>,
         pub selection: Arc<FakeSelection>,
+        pub field: Arc<FakeField>,
     }
 
     impl Rig {
@@ -1852,6 +2014,9 @@ pub(crate) mod tests {
         let focus = Arc::new(FakeFocus::default());
         let chat = Arc::new(FakeChatReader::default());
         let selection = Arc::new(FakeSelection::default());
+        let field = Arc::new(FakeField::new("", 0));
+        *focus.field.lock().unwrap() = Some(field.clone());
+        *focus.clip.lock().unwrap() = Some(clip.clone());
         let c = Controller::new(
             Deps {
                 recorder: rec.clone(),
@@ -1863,12 +2028,13 @@ pub(crate) mod tests {
                 focus: focus.clone(),
                 chat: chat.clone(),
                 selection: selection.clone(),
+                field: field.clone(),
             },
             tokio::runtime::Handle::current(),
         );
         // Tests model an onboarded user unless they turn it off explicitly.
         c.set_hotkey_enabled(true);
-        Rig { c, clock, rec, ctx, ui, backend, clip, focus, chat, selection }
+        Rig { c, clock, rec, ctx, ui, backend, clip, focus, chat, selection, field }
     }
 
     fn rig() -> Rig {
@@ -3007,6 +3173,8 @@ pub(crate) mod tests {
     async fn switch_blocks_copy_and_edits_and_discard_cancels_it() {
         let llm = RoutingChat::new(MAIL);
         let r = template_rig("notepad.exe", "x", llm.clone());
+        // No insert-first here: the clipboard must stay untouched by a switch.
+        *r.field.unreadable.lock().unwrap() = true;
         hold(&r, Duration::from_secs(1)).await;
         wait_until("Done", 5, || r.ui.has_done()).await;
         // Make the switch call slow from now on.
@@ -3054,4 +3222,94 @@ pub(crate) mod tests {
         assert!(!r.ui.events.lock().unwrap().iter().any(|e| matches!(e, UiEvent::Template { id, .. } if id == "email")));
     }
 
+}
+
+#[cfg(test)]
+mod insert_tests {
+    use std::sync::Arc;
+
+    use super::tests::*;
+    use super::*;
+    use crate::platform::{WindowHandle, WindowInfo};
+
+    /// A rig whose focused window is `process` and whose field starts with
+    /// `text` and the caret at its end; `None` text means an unreadable field.
+    fn insert_rig(process: &str, text: Option<&str>) -> Rig {
+        let r = rig_full(
+            Arc::new(FakeCtx::plain(vec![session("s1", "a")])),
+            FakeAsr::new("帮我把登录页的提交按钮改成蓝色", false),
+            Arc::new(FakeChat),
+        );
+        *r.focus.info.lock().unwrap() = WindowInfo { process: process.into(), title: "doc - Word".into() };
+        match text {
+            Some(t) => {
+                *r.field.text.lock().unwrap() = t.to_string();
+                let end = crate::insert::utf16_len(t);
+                *r.field.selection.lock().unwrap() = (end, end);
+            }
+            // A password box or an app without a readable text pattern.
+            None => *r.field.unreadable.lock().unwrap() = true,
+        }
+        r
+    }
+
+    /// press, speak for a second, release, wait for the result; then give the
+    /// insertion (which runs right after the result) a moment to finish.
+    async fn speak(r: &Rig) {
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
+        r.clock.advance(Duration::from_secs(1));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_result_is_typed_into_the_field_and_the_span_recorded() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello world"));
+        speak(&r).await;
+        assert_eq!(*r.focus.pasted.lock().unwrap(), vec![WindowHandle(4242)], "one paste into the user's window");
+        let (start, end) = r.c.inserted_span().expect("a span is recorded");
+        assert_eq!(start, 11, "the caret started at the end of \"Hello world\"");
+        let text = r.field.text.lock().unwrap().clone();
+        assert!(text.starts_with("Hello world"), "{text}");
+        assert_eq!(crate::insert::utf16_len(&text), end);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_gets_no_insertion() {
+        let r = insert_rig("WindowsTerminal.exe", Some("$ "));
+        speak(&r).await;
+        assert!(r.focus.pasted.lock().unwrap().is_empty());
+        assert!(r.c.inserted_span().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moved_foreground_window_gets_no_insertion() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello"));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        // The user switches to another window while the model works.
+        *r.focus.fg.lock().unwrap() = WindowHandle(9999);
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.record_start()).await.unwrap().unwrap();
+        r.clock.advance(Duration::from_secs(1));
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.release()).await.unwrap();
+        wait_until("Done", 5, || r.ui.has_done()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(r.focus.pasted.lock().unwrap().is_empty(), "nothing is typed into the other window");
+        assert!(r.c.inserted_span().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_field_gets_no_insertion() {
+        let r = insert_rig("chrome.exe", None);
+        speak(&r).await;
+        assert!(r.focus.pasted.lock().unwrap().is_empty());
+        assert!(r.c.inserted_span().is_none());
+    }
 }

@@ -413,3 +413,31 @@ mod tests {
     }
 }
 
+
+/// Terminals: their "text field" is a shell, so vPrompt never types into them on
+/// its own. Editors (VS Code, JetBrains, Zed, Sublime) and Claude/Codex desktop
+/// are not in this list even though `AGENT_PROCESSES` holds them.
+const TERMINALS: &[&str] = &[
+    "windowsterminal", "wt", "openconsole", "conhost", "cmd", "powershell", "pwsh",
+    "mintty", "wezterm-gui", "alacritty", "warp", "tabby", "hyper",
+];
+
+/// True when `process` is a terminal program.
+pub fn is_terminal_process(process: &str) -> bool {
+    TERMINALS.contains(&norm_process(process).as_str())
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn terminals_are_not_editors() {
+        for p in ["WindowsTerminal.exe", "wt.exe", "pwsh", "cmd.exe", "mintty", "wezterm-gui.exe"] {
+            assert!(is_terminal_process(p), "{p}");
+        }
+        for p in ["Code.exe", "pycharm64.exe", "sublime_text.exe", "WINWORD.EXE", "ms-teams.exe"] {
+            assert!(!is_terminal_process(p), "{p}");
+        }
+    }
+}
