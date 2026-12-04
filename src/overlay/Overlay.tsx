@@ -215,6 +215,9 @@ export default function Overlay() {
       setOut(r);
       setClean(r.clean);
       setStructured(r.structured);
+      // The structured version is already in the field: the picked structure
+      // replaces it right away (the backend checks the field still holds it).
+      if (inserted) api.choose("preferred").catch((e) => setError(errText(e)));
     } catch (e) {
       setTplId(prev);
       // Discarded, or a late result for an utterance that was replaced: quiet.
