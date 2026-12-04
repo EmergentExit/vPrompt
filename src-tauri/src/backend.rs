@@ -515,6 +515,14 @@ fn warm_servers(s: &Servers, lang: Lang) {
     crate::logging::info(&format!("local servers warmed in {:.1}s", t.elapsed().as_secs_f32()));
 }
 
+/// Load-time memory goes back to the system first; the warm-up then pulls in
+/// only what inference touches, so the first utterance is still fast.
+fn settle(s: &Servers, lang: Lang) {
+    s.asr.trim_memory();
+    s.llm.trim_memory();
+    warm_servers(s, lang);
+}
+
 fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) -> Result<Servers, String> {
     let set = resolve_model_set(tier, urls, models_dir).map_err(|m| m.message(lang))?;
     let exe = set.server_exe();
@@ -525,7 +533,7 @@ fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) ->
         let llm = LlamaServer::start(&exe, &llm_args(&set, tier, pl), pl, tier, "llm")
             .map_err(|e| format!("llm server: {e}"))?;
         let servers = Servers { asr, llm };
-        warm_servers(&servers, lang);
+        settle(&servers, lang);
         return Ok(servers);
     }
     let (asr, llm) = std::thread::scope(|s| {
@@ -538,7 +546,7 @@ fn start_servers(tier: Tier, urls: &ModelUrls, models_dir: &Path, lang: Lang) ->
     });
     let servers =
         Servers { asr: asr.map_err(|e| format!("asr server: {e}"))?, llm: llm.map_err(|e| format!("llm server: {e}"))? };
-    warm_servers(&servers, lang);
+    settle(&servers, lang);
     Ok(servers)
 }
 

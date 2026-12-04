@@ -312,6 +312,19 @@ impl LlamaServer {
         }
     }
 
+    /// After the load, the weights the GPU now holds and the load-time buffers
+    /// still sit in the server's working set; hand them back (Windows only).
+    pub fn trim_memory(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            let h = windows::Win32::Foundation::HANDLE(self.child.as_raw_handle());
+            if !trim_working_set(h) {
+                crate::logging::warn(&format!("llama-server pid={}: working set not trimmed", self.pid));
+            }
+        }
+    }
+
     /// Simulates a crash (tests only).
     #[cfg(test)]
     pub fn kill_for_test(&mut self) {
@@ -319,6 +332,14 @@ impl LlamaServer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Hands the pages a process has touched back to the system. They stay in the
+/// standby cache, so what the process touches again returns without a disk
+/// read unless another program needed the memory meanwhile.
+#[cfg(windows)]
+pub(crate) fn trim_working_set(h: windows::Win32::Foundation::HANDLE) -> bool {
+    unsafe { windows::Win32::System::ProcessStatus::EmptyWorkingSet(h) }.is_ok()
 }
 
 impl Drop for LlamaServer {
@@ -877,5 +898,30 @@ mod log_tests {
         assert!(left.contains(&"other.txt".to_string()));
         assert!(!left.contains(&format!("llama-asr-{:020}.log", 4)), "oldest pruned");
         assert!(left.contains(&format!("llama-asr-{:020}.log", 5)));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod trim_tests {
+    use super::trim_working_set;
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    fn own_working_set() -> usize {
+        let mut c = PROCESS_MEMORY_COUNTERS::default();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size) }.expect("GetProcessMemoryInfo");
+        c.WorkingSetSize
+    }
+
+    #[test]
+    fn trimming_hands_touched_memory_back_to_the_system() {
+        let v = vec![1u8; 200 << 20];
+        std::hint::black_box(&v);
+        let before = own_working_set();
+        assert!(trim_working_set(unsafe { GetCurrentProcess() }));
+        let after = own_working_set();
+        assert!(after + (150 << 20) < before, "working set {before} -> {after} bytes");
+        drop(v);
     }
 }
