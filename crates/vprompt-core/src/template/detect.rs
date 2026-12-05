@@ -66,6 +66,9 @@ mod mac {
     pub const EMAIL_PROCESSES: &[&str] = &["microsoft outlook"];
     pub const TEAMS_PROCESSES: &[&str] = &["msteams", "microsoft teams"];
     pub const BROWSERS: &[&str] = &["google chrome", "microsoft edge", "brave browser", "safari"];
+    /// Terminal.app, iTerm2, Warp (its bundle executable is "stable"), kitty,
+    /// Ghostty. WezTerm, Alacritty, Hyper and Tabby already match the shared list.
+    pub const TERMINALS: &[&str] = &["terminal", "iterm2", "stable", "kitty", "ghostty"];
 }
 
 /// Lowercase file name without directory and `.exe`.
@@ -424,7 +427,12 @@ const TERMINALS: &[&str] = &[
 
 /// True when `process` is a terminal program.
 pub fn is_terminal_process(process: &str) -> bool {
-    TERMINALS.contains(&norm_process(process).as_str())
+    let p = norm_process(process);
+    #[cfg(target_os = "macos")]
+    if mac::TERMINALS.contains(&p.as_str()) {
+        return true;
+    }
+    TERMINALS.contains(&p.as_str())
 }
 
 #[cfg(test)]
@@ -437,6 +445,23 @@ mod terminal_tests {
             assert!(is_terminal_process(p), "{p}");
         }
         for p in ["Code.exe", "pycharm64.exe", "sublime_text.exe", "WINWORD.EXE", "ms-teams.exe"] {
+            assert!(!is_terminal_process(p), "{p}");
+        }
+    }
+
+    /// macOS: the bundle executable names `process_name` reports (Warp's is
+    /// "stable"); only whole names match, so no other app is caught.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_terminals_by_executable_name() {
+        for p in ["Terminal", "iTerm2", "stable", "Warp", "wezterm-gui", "alacritty", "kitty", "ghostty", "Hyper", "Tabby"] {
+            assert!(is_terminal_process(p), "{p}");
+        }
+        for p in [
+            "TextEdit", "Notes", "Safari", "Google Chrome", "WeChat", "MSTeams", "Microsoft Word", "Pages",
+            "Code", "Electron", "Cursor", "Xcode", "Claude",
+            "Terminal Helper", "terminal-notifier", "TerminalServer", "iTerm2 Helper", "Kitty Manager", "stable-diffusion",
+        ] {
             assert!(!is_terminal_process(p), "{p}");
         }
     }

@@ -404,4 +404,26 @@ pub(crate) mod tests {
         assert_eq!(MacFocus.window_info(WindowHandle(0)), None);
         assert_eq!(info_from(None, Some("x".into())), None);
     }
+
+    /// Live: the process name `window_info` reports for each terminal that is
+    /// running, and whether the insert-first check treats it as a terminal.
+    /// cargo test -p vprompt --lib live_terminal_process_names -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_terminal_process_names() {
+        let bundles = [
+            "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.github.wez.wezterm",
+            "org.alacritty", "net.kovidgoyal.kitty", "com.mitchellh.ghostty", "co.zeit.hyper", "org.tabby",
+        ];
+        for b in bundles {
+            match pid_of_bundle(b) {
+                Some(pid) => {
+                    let name = process_name(pid);
+                    let terminal = name.as_deref().is_some_and(vprompt_core::template::detect::is_terminal_process);
+                    println!("{b}: process={name:?} terminal={terminal}");
+                }
+                None => println!("{b}: not running"),
+            }
+        }
+    }
 }
