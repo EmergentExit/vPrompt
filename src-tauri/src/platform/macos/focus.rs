@@ -19,6 +19,11 @@ pub(crate) trait MacSys {
     fn modifiers_down(&self) -> bool;
     fn post_cmd_key(&self, keycode: u16) -> bool;
     fn sleep(&self, d: Duration);
+    /// The app typed keys go to now (None: unknown).
+    fn keyboard_pid(&self) -> Option<u32>;
+    /// Asks our overlay to stop taking typed keys; it may happen a moment later.
+    fn release_keyboard(&self);
+    fn own_pid(&self) -> u32;
 }
 
 pub(crate) struct RealSys;
@@ -122,6 +127,19 @@ impl MacSys for RealSys {
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
+    /// The owner of the system-wide focused element.
+    fn keyboard_pid(&self) -> Option<u32> {
+        if !self.ax_trusted() {
+            return None;
+        }
+        ax::system_focused_element().and_then(|el| ax::pid_of(&el))
+    }
+    fn release_keyboard(&self) {
+        super::window::release_key_panel_soon();
+    }
+    fn own_pid(&self) -> u32 {
+        std::process::id()
+    }
 }
 
 /// kVK_ANSI_V
@@ -166,8 +184,9 @@ pub(crate) fn paste_with(sys: &dyn MacSys, target_pid: u32) -> PasteOutcome {
     if !wait_until(sys, MODIFIER_WAIT, || !sys.modifiers_down()) {
         return PasteOutcome::KeysHeld;
     }
-    // The wait may have let another app come forward.
-    if !front() {
+    // The wait may have let another app come forward. Our own overlay holding
+    // the keys counts as not in front: the paste would land in it.
+    if !front() || sys.keyboard_pid() == Some(sys.own_pid()) {
         return PasteOutcome::NotForeground;
     }
     if !sys.post_cmd_key(KEY_V) {
@@ -176,15 +195,40 @@ pub(crate) fn paste_with(sys: &dyn MacSys, target_pid: u32) -> PasteOutcome {
     PasteOutcome::Pasted
 }
 
-/// Whether a plain key can go to `pid` now: it is the frontmost app, secure
-/// input is off, and the user has let go of every modifier (waits up to
-/// `MODIFIER_WAIT`; a held modifier would turn the key into another command).
+/// Whether a plain key can go to `pid` now: it is the frontmost app, our
+/// overlay does not hold the keyboard, secure input is off, and the user has
+/// let go of every modifier (waits up to `MODIFIER_WAIT`; a held modifier
+/// would turn the key into another command).
 pub(crate) fn ready_for_keys(pid: u32) -> bool {
-    let sys = &RealSys;
+    ready_for_keys_with(&RealSys, pid)
+}
+
+fn ready_for_keys_with(sys: &dyn MacSys, pid: u32) -> bool {
     sys.ax_trusted()
         && !sys.secure_input()
         && wait_until(sys, MODIFIER_WAIT, || !sys.modifiers_down())
         && sys.frontmost_pid() == Some(pid)
+        && sys.keyboard_pid() != Some(sys.own_pid())
+}
+
+/// How long `restore` waits for our overlay to hand the keyboard back.
+const KEYBOARD_WAIT: Duration = Duration::from_millis(500);
+
+/// The overlay is a non-activating panel: as the key window it takes typed
+/// keys without activating vPrompt, while the user's app stays frontmost. Keys
+/// posted for that app would land in the overlay, so it gives the keyboard
+/// back first. Returns whether the keys go elsewhere now.
+fn hand_back_keyboard(sys: &dyn MacSys) -> bool {
+    let ours = || sys.keyboard_pid() == Some(sys.own_pid());
+    if !ours() {
+        return true;
+    }
+    sys.release_keyboard();
+    let back = wait_until(sys, KEYBOARD_WAIT, || !ours());
+    if !back {
+        crate::logging::warn("restore: the overlay kept the keyboard");
+    }
+    back
 }
 
 /// How long `paste_into` waits for a paste to show in the target field.
@@ -251,11 +295,13 @@ impl Focus for MacFocus {
         info_from(process_name(pid), title)
     }
 
-    /// Best effort: activate the app, then raise the remembered window.
+    /// Best effort: take the keyboard back from our overlay, activate the app,
+    /// then raise the remembered window.
     fn restore(&self, h: WindowHandle) {
         if h.0 == 0 {
             return;
         }
+        hand_back_keyboard(&RealSys);
         let Some(app) = running_app(h.pid()) else {
             return;
         };
@@ -297,6 +343,9 @@ pub(crate) mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
+    /// vPrompt's own pid in the fake.
+    pub(crate) const OWN: u32 = 99;
+
     /// Fake system for tests: a virtual clock advanced by `sleep`, scripted
     /// frontmost pid and modifier state; records posted keys.
     pub(crate) struct FakeSys {
@@ -308,6 +357,12 @@ pub(crate) mod tests {
         pub post_ok: bool,
         pub clock: Cell<Duration>,
         pub posted: RefCell<Vec<u16>>,
+        /// The pid typed keys go to (`OWN`: our overlay panel is key).
+        pub keyboard: Option<u32>,
+        /// After a release request the keys go to `front` this much later; None: never.
+        pub hand_back_after: Option<Duration>,
+        pub released_at: Cell<Option<Duration>>,
+        pub releases: Cell<u32>,
     }
     impl FakeSys {
         pub(crate) fn new() -> Self {
@@ -319,6 +374,10 @@ pub(crate) mod tests {
                 post_ok: true,
                 clock: Cell::new(Duration::ZERO),
                 posted: RefCell::new(vec![]),
+                keyboard: Some(1),
+                hand_back_after: Some(Duration::from_millis(30)),
+                released_at: Cell::new(None),
+                releases: Cell::new(0),
             }
         }
     }
@@ -344,6 +403,62 @@ pub(crate) mod tests {
         fn sleep(&self, d: Duration) {
             self.clock.set(self.clock.get() + d);
         }
+        fn keyboard_pid(&self) -> Option<u32> {
+            match (self.released_at.get(), self.hand_back_after) {
+                (Some(at), Some(after)) if self.clock.get() >= at + after => self.front,
+                _ => self.keyboard,
+            }
+        }
+        fn release_keyboard(&self) {
+            self.releases.set(self.releases.get() + 1);
+            if self.released_at.get().is_none() {
+                self.released_at.set(Some(self.clock.get()));
+            }
+        }
+        fn own_pid(&self) -> u32 {
+            OWN
+        }
+    }
+
+    #[test]
+    fn our_overlay_hands_the_keyboard_back() {
+        // The overlay panel took the keys at the press; asked once, it lets go.
+        let sys = FakeSys { keyboard: Some(OWN), ..FakeSys::new() };
+        assert!(hand_back_keyboard(&sys));
+        assert_eq!(sys.releases.get(), 1);
+        assert_eq!(sys.keyboard_pid(), Some(1));
+        assert!(sys.clock.get() < KEYBOARD_WAIT);
+    }
+
+    #[test]
+    fn the_keyboard_is_left_alone_when_another_app_has_it() {
+        let sys = FakeSys::new();
+        assert!(hand_back_keyboard(&sys));
+        assert_eq!(sys.releases.get(), 0);
+        // Unknown holder (the AX query failed): nothing to take back either.
+        let sys = FakeSys { keyboard: None, ..FakeSys::new() };
+        assert!(hand_back_keyboard(&sys));
+        assert_eq!(sys.releases.get(), 0);
+        assert_eq!(sys.clock.get(), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_overlay_that_keeps_the_keyboard_is_given_up_on() {
+        let sys = FakeSys { keyboard: Some(OWN), hand_back_after: None, ..FakeSys::new() };
+        assert!(!hand_back_keyboard(&sys));
+        assert_eq!(sys.releases.get(), 1);
+        assert!(sys.clock.get() >= KEYBOARD_WAIT && sys.clock.get() <= KEYBOARD_WAIT + POLL);
+    }
+
+    #[test]
+    fn keys_never_go_to_our_own_overlay() {
+        let sys = FakeSys { keyboard: Some(OWN), hand_back_after: None, ..FakeSys::new() };
+        assert_eq!(paste_with(&sys, 1), PasteOutcome::NotForeground);
+        assert!(sys.posted.borrow().is_empty());
+        assert!(!ready_for_keys_with(&sys, 1));
+        // The target holds the keys: a plain key may go.
+        assert!(ready_for_keys_with(&FakeSys::new(), 1));
+        assert!(!ready_for_keys_with(&FakeSys { front: Some(2), ..FakeSys::new() }, 1));
     }
 
     #[test]

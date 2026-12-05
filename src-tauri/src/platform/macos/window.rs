@@ -301,6 +301,38 @@ pub fn show_overlay<R: tauri::Runtime>(
     }
 }
 
+/// Hands the keyboard back to the app the user is in (main thread). The key
+/// overlay panel takes typed keys without activating vPrompt, so keys posted
+/// for that app would land in it. Ordering the panel out and straight back in
+/// keeps it on screen and above, but no longer key; the next `show_overlay`
+/// with focus makes it key again. Does nothing when the overlay is not key.
+pub fn release_key_panel() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let panel_class = overlay_panel_class();
+    for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        let obj: &AnyObject = w.as_ref();
+        if !w.isKeyWindow() || !is_panel_class(obj.class(), panel_class) {
+            continue;
+        }
+        // Not key while it comes back in front.
+        let focusable = PANEL_FOCUSABLE.swap(false, Ordering::Relaxed);
+        w.orderOut(None);
+        w.orderFrontRegardless();
+        PANEL_FOCUSABLE.store(focusable, Ordering::Relaxed);
+        crate::logging::info("overlay: handed the keyboard back");
+    }
+}
+
+/// `release_key_panel` from any thread: now when on the main thread, else
+/// queued to it (never waits for it, so a busy main thread cannot block the caller).
+pub fn release_key_panel_soon() {
+    if MainThreadMarker::new().is_some() {
+        release_key_panel();
+    } else {
+        dispatch2::DispatchQueue::main().exec_async(release_key_panel);
+    }
+}
+
 fn activate(app: &NSApplication) {
     if objc2::available!(macos = 14.0) {
         app.activate();

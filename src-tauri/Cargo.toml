@@ -63,3 +63,4 @@ objc2-av-foundation = { version = "0.3.2", default-features = false, features = 
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSPasteboardItem", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSApplication", "NSWindow", "NSPanel", "NSScreen", "NSEvent", "NSGraphics", "bitflags", "libc"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSData", "NSArray", "NSLocale", "NSGeometry"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }

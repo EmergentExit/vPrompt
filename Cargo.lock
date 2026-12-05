@@ -5210,6 +5210,7 @@ dependencies = [
  "arboard",
  "async-trait",
  "cpal",
+ "dispatch2",
  "flate2",
  "futures",
  "hex",
