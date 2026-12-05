@@ -355,7 +355,6 @@ pub fn kept_in_place(lang: Lang) -> String {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS places the overlay in points
 /// Top-left for the overlay: at `anchor`, else at `remembered` when that is on a
 /// connected screen, else bottom centre of `work`.
 pub fn choose_position(
@@ -379,7 +378,6 @@ pub fn choose_position(
 
 /// Top-left corner that puts a `win` (w, h) window at the bottom center of
 /// `area` (x, y, w, h), `margin` above its bottom edge. All physical px.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS places the overlay in points
 pub fn bottom_center(area: (i32, i32, u32, u32), win: (u32, u32), margin: i32) -> (i32, i32) {
     let (ax, ay, aw, ah) = area;
     let x = ax + (aw as i32 - win.0 as i32) / 2;
@@ -402,7 +400,25 @@ pub const REPLY_SIZE: (f64, f64) = (760.0, 560.0);
 pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: bool, size: (f64, f64)) {
     use tauri::Manager;
     let Some(w) = app.get_webview_window(OVERLAY_LABEL) else { return };
-    // macOS sizes and places the window itself, in points (see `platform::macos::window`).
+    // macOS sizes and places the window itself, in points, on the main thread
+    // (see `platform::macos::window`). The caret and the remembered position
+    // are read here, on the calling thread, while the user's app still has the
+    // keyboard focus. Without the app state (early start, tests) the default
+    // placement stands.
+    #[cfg(target_os = "macos")]
+    let (mac_anchor, mac_remembered) = app
+        .try_state::<crate::app::AppState>()
+        .map(|st| {
+            let remembered = {
+                let s = st.settings.read().unwrap_or_else(|e| e.into_inner());
+                match crate::platform::macos::window::kind_of_size(size) {
+                    OverlayKind::Reply => s.reply_overlay_pos,
+                    OverlayKind::Dictation => s.overlay_pos,
+                }
+            };
+            (st.anchor.anchor(), remembered)
+        })
+        .unwrap_or((None, None));
     #[cfg(not(target_os = "macos"))]
     {
         let scale = w.scale_factor().unwrap_or(1.0);
@@ -465,7 +481,9 @@ pub fn show_overlay_sized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, focus: b
     #[cfg(target_os = "macos")]
     {
         let win = w.clone();
-        let _ = w.run_on_main_thread(move || crate::platform::macos::window::show_overlay(&win, focus, size, BOTTOM_MARGIN));
+        let _ = w.run_on_main_thread(move || {
+            crate::platform::macos::window::show_overlay(&win, focus, size, BOTTOM_MARGIN, mac_anchor, mac_remembered)
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {

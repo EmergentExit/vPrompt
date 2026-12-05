@@ -19,6 +19,9 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, sel, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
 
+use crate::overlay::OverlayKind;
+use crate::platform::{Anchor, ScreenRect};
+
 /// Collection behaviour of the overlay: joins every Space, may sit above a
 /// full-screen window, and does not move with Mission Control.
 pub fn overlay_collection_behavior() -> NSWindowCollectionBehavior {
@@ -30,46 +33,114 @@ pub fn overlay_collection_behavior() -> NSWindowCollectionBehavior {
 /// A screen in Cocoa global coordinates (points, bottom-left origin, y up):
 /// its whole frame and the part not covered by the menu bar and Dock.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenRect {
+pub struct CocoaScreen {
     /// (x, y, width, height).
     pub frame: (f64, f64, f64, f64),
     pub visible: (f64, f64, f64, f64),
 }
 
-/// Bottom-left origin (Cocoa) that puts a `win` (width, height) window at the
-/// bottom center of the visible area of the screen under `mouse`, `margin`
-/// above its bottom edge. The first screen (the main one) when the mouse is on
-/// none; None without screens. Everything is in points, so screens with
-/// different scale factors need no conversion.
-pub fn overlay_origin(mouse: (f64, f64), screens: &[ScreenRect], win: (f64, f64), margin: f64) -> Option<(f64, f64)> {
-    let contains = |s: &&ScreenRect| {
-        let (x, y, w, h) = s.frame;
-        mouse.0 >= x && mouse.0 <= x + w && mouse.1 >= y && mouse.1 <= y + h
+/// A Cocoa rect (x, y, width, height) in the top-left system that AX uses:
+/// points, origin at the top-left of the main screen (the first one, whose
+/// height is `primary_h`), y down. Rounded to whole points.
+pub fn to_top_left(r: (f64, f64, f64, f64), primary_h: f64) -> ScreenRect {
+    let (x, y, w, h) = r;
+    ScreenRect {
+        x: x.round() as i32,
+        y: (primary_h - (y + h)).round() as i32,
+        w: w.round().max(0.0) as u32,
+        h: h.round().max(0.0) as u32,
+    }
+}
+
+/// The Cocoa origin (bottom-left corner) of a window `win_h` high whose
+/// top-left corner is `pos` in the top-left system.
+pub fn to_cocoa_origin(pos: (i32, i32), win_h: f64, primary_h: f64) -> (f64, f64) {
+    (f64::from(pos.0), primary_h - f64::from(pos.1) - win_h)
+}
+
+/// Bottom-left origin (Cocoa) for a `win` (width, height) overlay, by the
+/// shared rules (`overlay::choose_position`): next to `anchor`, else at the
+/// `remembered` drag position while it is on a screen, else at the bottom
+/// center of the visible area of the screen under `mouse` (Cocoa point), or
+/// the main screen, `margin` above its bottom edge. None without screens.
+///
+/// One unit throughout: points, in the top-left system that AX coordinates
+/// (anchor) and the stored position use; the result is converted to Cocoa's
+/// bottom-left system once. Screens with different scale factors need no
+/// conversion. An anchor off every screen (a caret scrolled out of sight) is
+/// ignored, and the anchor's own screen gives the visible area it must fit in.
+pub fn overlay_origin(
+    anchor: Option<Anchor>,
+    remembered: Option<(i32, i32)>,
+    mouse: (f64, f64),
+    screens: &[CocoaScreen],
+    win: (f64, f64),
+    margin: f64,
+) -> Option<(f64, f64)> {
+    let primary_h = screens.first()?.frame.3;
+    let frames: Vec<ScreenRect> = screens.iter().map(|s| to_top_left(s.frame, primary_h)).collect();
+    let screen_at = |p: (i32, i32)| frames.iter().position(|f| f.contains(p.0, p.1));
+    let anchor = anchor.filter(|a| screen_at((a.left(), a.top())).is_some());
+    let mouse = (mouse.0.floor() as i32, (primary_h - mouse.1).floor() as i32);
+    let i = anchor.and_then(|a| screen_at((a.left(), a.top()))).or_else(|| screen_at(mouse)).unwrap_or(0);
+    let work = to_top_left(screens[i].visible, primary_h);
+    let anchor = match anchor {
+        Some(Anchor::Field(f)) if !crate::platform::field_is_useful(f, work) => None,
+        other => other,
     };
-    let s = screens.iter().find(contains).or_else(|| screens.first())?;
-    let (vx, vy, vw, _) = s.visible;
-    Some((vx + (vw - win.0) / 2.0, vy + margin))
+    let size = (win.0.round() as u32, win.1.round() as u32);
+    let pos = crate::overlay::choose_position(anchor, remembered, &frames, work, size, margin.round() as i32);
+    Some(to_cocoa_origin(pos, win.1, primary_h))
+}
+
+/// tao reports the overlay's position on macOS as its top-left corner in
+/// points (from the main screen's top) times the scale factor of the screen it
+/// is on. Back to points, the unit `overlay_origin` places in, so a position
+/// stored on a Retina screen is not off by a factor of 2.
+pub fn points_from_physical(p: (i32, i32), scale: f64) -> (i32, i32) {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    ((f64::from(p.0) / s).round() as i32, (f64::from(p.1) / s).round() as i32)
+}
+
+/// Which overlay a show is for, by its size: each kind remembers its own position.
+pub fn kind_of_size(size: (f64, f64)) -> OverlayKind {
+    if size == crate::overlay::REPLY_SIZE { OverlayKind::Reply } else { OverlayKind::Dictation }
 }
 
 /// The screens as Cocoa reports them (main thread).
-fn screens(mtm: MainThreadMarker) -> Vec<ScreenRect> {
+fn screens(mtm: MainThreadMarker) -> Vec<CocoaScreen> {
     let rect = |r: objc2_foundation::NSRect| (r.origin.x, r.origin.y, r.size.width, r.size.height);
     objc2_app_kit::NSScreen::screens(mtm)
         .iter()
-        .map(|s| ScreenRect { frame: rect(s.frame()), visible: rect(s.visibleFrame()) })
+        .map(|s| CocoaScreen { frame: rect(s.frame()), visible: rect(s.visibleFrame()) })
         .collect()
 }
 
-/// Moves the overlay (`size` in points) to the bottom center of the screen
-/// under the mouse (main thread). Done here in Cocoa points rather than with
-/// tauri's monitor API: on macOS its cursor position is scaled by the main
-/// screen's factor while monitor bounds are in points, and a physical window
-/// position is converted with the scale of the screen the window is on now,
-/// so with a Retina screen and a second display the overlay landed on the
-/// main screen.
-fn place_overlay(ns: &NSWindow, mtm: MainThreadMarker, size: (f64, f64), margin: f64) {
+/// Where the latest placement put the overlay (Cocoa origin), for the live probe.
+#[cfg(debug_assertions)]
+static LAST_ORIGIN: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+
+/// Moves the overlay (`size` in points) next to `anchor`, else to the
+/// remembered position, else to the bottom center of the screen under the
+/// mouse (main thread). Done here in points rather than with tauri's monitor
+/// API: on macOS its cursor position is scaled by the main screen's factor
+/// while monitor bounds are in points, and a physical window position is
+/// converted with the scale of the screen the window is on now, so with a
+/// Retina screen and a second display the overlay landed on the main screen.
+fn place_overlay(
+    ns: &NSWindow,
+    mtm: MainThreadMarker,
+    size: (f64, f64),
+    margin: f64,
+    anchor: Option<Anchor>,
+    remembered: Option<(i32, i32)>,
+) {
     let mouse = objc2_app_kit::NSEvent::mouseLocation();
-    if let Some((x, y)) = overlay_origin((mouse.x, mouse.y), &screens(mtm), size, margin) {
+    if let Some((x, y)) = overlay_origin(anchor, remembered, (mouse.x, mouse.y), &screens(mtm), size, margin) {
+        #[cfg(debug_assertions)]
+        {
+            *LAST_ORIGIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+        }
         // Size and origin together: tauri's `set_size` runs later on the main queue and
         // grows the window downwards, off the screen. The overlay has no title bar.
         let size = objc2_foundation::NSSize::new(size.0, size.1);
@@ -187,12 +258,20 @@ fn ensure_panel(ns: &NSWindow) -> bool {
     true
 }
 
-/// Shows the overlay (main thread) at the bottom center of the screen under
-/// the mouse (`size` in points, `margin` above the bottom). With `focus`, the
-/// overlay becomes the key window so it receives Space / Esc, without taking
-/// activation from the app the user is in (which also keeps a full-screen
-/// app's Space on screen).
-pub fn show_overlay<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, focus: bool, size: (f64, f64), margin: f64) {
+/// Shows the overlay (main thread) next to `anchor`, else at `remembered`,
+/// else at the bottom center of the screen under the mouse (`size` in points,
+/// `margin` above the bottom; anchor and remembered position in the top-left
+/// system, see `overlay_origin`). With `focus`, the overlay becomes the key
+/// window so it receives Space / Esc, without taking activation from the app
+/// the user is in (which also keeps a full-screen app's Space on screen).
+pub fn show_overlay<R: tauri::Runtime>(
+    w: &tauri::WebviewWindow<R>,
+    focus: bool,
+    size: (f64, f64),
+    margin: f64,
+    anchor: Option<Anchor>,
+    remembered: Option<(i32, i32)>,
+) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
     // `hide_app_if_idle` may have hidden us; a hidden app's windows stay invisible.
@@ -205,7 +284,7 @@ pub fn show_overlay<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>, focus: bool,
         // Idempotent; re-applied on every show so nothing can reset it.
         ns.setCollectionBehavior(overlay_collection_behavior());
         ns.setLevel(NSFloatingWindowLevel);
-        place_overlay(ns, mtm, size, margin);
+        place_overlay(ns, mtm, size, margin, anchor, remembered);
         panel
     });
     let _ = w.show();
@@ -278,7 +357,7 @@ pub struct ProbeState {
     pub on_mouse_screen: bool,
     /// Actual frame (x, y, width, height), points.
     pub frame: (f64, f64, f64, f64),
-    /// Where `overlay_origin` puts a window of this size now.
+    /// Where the latest placement put the overlay (Cocoa origin).
     pub expected_origin: Option<(f64, f64)>,
 }
 
@@ -300,10 +379,7 @@ pub fn probe_state<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> Option<Pro
             let f = ns.frame();
             (f.origin.x, f.origin.y, f.size.width, f.size.height)
         },
-        expected_origin: {
-            let (m, f) = (objc2_app_kit::NSEvent::mouseLocation(), ns.frame());
-            overlay_origin((m.x, m.y), &screens(mtm), (f.size.width, f.size.height), crate::overlay::BOTTOM_MARGIN)
-        },
+        expected_origin: *LAST_ORIGIN.lock().unwrap_or_else(|e| e.into_inner()),
         on_mouse_screen: {
             let m = objc2_app_kit::NSEvent::mouseLocation();
             let under = screens(mtm).into_iter().find(|s| {
@@ -331,37 +407,119 @@ mod tests {
 
     // Built-in Retina screen (main, 1440x900 points, menu bar 25 pt) and an
     // external screen to its right; Cocoa coordinates (bottom-left origin).
-    fn two_screens() -> Vec<ScreenRect> {
+    fn two_screens() -> Vec<CocoaScreen> {
         vec![
-            ScreenRect { frame: (0.0, 0.0, 1440.0, 900.0), visible: (0.0, 0.0, 1440.0, 875.0) },
-            ScreenRect { frame: (1440.0, -180.0, 1920.0, 1080.0), visible: (1440.0, -180.0, 1920.0, 1055.0) },
+            CocoaScreen { frame: (0.0, 0.0, 1440.0, 900.0), visible: (0.0, 0.0, 1440.0, 875.0) },
+            CocoaScreen { frame: (1440.0, -180.0, 1920.0, 1080.0), visible: (1440.0, -180.0, 1920.0, 1055.0) },
         ]
+    }
+
+    /// Default placement: no anchor, nothing remembered.
+    fn default_at(mouse: (f64, f64), s: &[CocoaScreen], win: (f64, f64)) -> Option<(f64, f64)> {
+        overlay_origin(None, None, mouse, s, win, 48.0)
     }
 
     #[test]
     fn overlay_goes_to_the_screen_under_the_mouse() {
         let s = two_screens();
         // Mouse on the external screen: bottom center of that screen.
-        assert_eq!(overlay_origin((2000.0, 300.0), &s, (640.0, 300.0), 48.0), Some((2080.0, -132.0)));
+        assert_eq!(default_at((2000.0, 300.0), &s, (640.0, 300.0)), Some((2080.0, -132.0)));
         // Mouse on the built-in screen.
-        assert_eq!(overlay_origin((700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((400.0, 48.0)));
+        assert_eq!(default_at((700.0, 400.0), &s, (640.0, 300.0)), Some((400.0, 48.0)));
     }
 
     #[test]
     fn overlay_falls_back_to_the_main_screen() {
         let s = two_screens();
         // Mouse outside every screen (between rounding edges): the first (main) screen.
-        assert_eq!(overlay_origin((-50.0, 400.0), &s, (640.0, 300.0), 48.0), Some((400.0, 48.0)));
-        assert_eq!(overlay_origin((10.0, 10.0), &[], (640.0, 300.0), 48.0), None);
+        assert_eq!(default_at((-50.0, 400.0), &s, (640.0, 300.0)), Some((400.0, 48.0)));
+        assert_eq!(default_at((10.0, 10.0), &[], (640.0, 300.0)), None);
     }
 
     #[test]
     fn overlay_on_a_screen_left_of_and_below_the_main_one() {
         let s = vec![
-            ScreenRect { frame: (0.0, 0.0, 1440.0, 900.0), visible: (0.0, 0.0, 1440.0, 875.0) },
-            ScreenRect { frame: (-2560.0, -1440.0, 2560.0, 1440.0), visible: (-2560.0, -1440.0, 2560.0, 1415.0) },
+            CocoaScreen { frame: (0.0, 0.0, 1440.0, 900.0), visible: (0.0, 0.0, 1440.0, 875.0) },
+            CocoaScreen { frame: (-2560.0, -1440.0, 2560.0, 1440.0), visible: (-2560.0, -1440.0, 2560.0, 1415.0) },
         ];
-        assert_eq!(overlay_origin((-100.0, -1.0), &s, (760.0, 560.0), 48.0), Some((-1660.0, -1392.0)));
+        assert_eq!(default_at((-100.0, -1.0), &s, (760.0, 560.0)), Some((-1660.0, -1392.0)));
+    }
+
+    #[test]
+    fn cocoa_rects_flip_to_the_top_left_system() {
+        // The main screen: its visible part starts below the 25 pt menu bar.
+        assert_eq!(to_top_left((0.0, 0.0, 1440.0, 875.0), 900.0), ScreenRect { x: 0, y: 25, w: 1440, h: 875 });
+        // The external screen right of it, 180 pt lower.
+        assert_eq!(to_top_left((1440.0, -180.0, 1920.0, 1080.0), 900.0), ScreenRect { x: 1440, y: 0, w: 1920, h: 1080 });
+        // A screen above the main one has negative y.
+        assert_eq!(to_top_left((0.0, 900.0, 1920.0, 1080.0), 900.0), ScreenRect { x: 0, y: -1080, w: 1920, h: 1080 });
+        // And back: a 300 pt window with its top-left 25 pt below the main screen's top.
+        assert_eq!(to_cocoa_origin((400, 25), 300.0, 900.0), (400.0, 575.0));
+        assert_eq!(to_cocoa_origin((1500, 1000), 300.0, 900.0), (1500.0, -400.0));
+    }
+
+    #[test]
+    fn overlay_goes_below_the_caret_or_above_it_near_the_bottom() {
+        let s = two_screens();
+        let caret = |x, y| Some(Anchor::Caret { x, y, h: 17 });
+        // Below: top at caret bottom + 8 (400 + 17 + 8 = 425), left edge at the caret.
+        assert_eq!(overlay_origin(caret(300, 400), None, (0.0, 0.0), &s, (640.0, 300.0), 48.0), Some((300.0, 900.0 - 425.0 - 300.0)));
+        // Near the bottom of the visible area (it ends at 900): above, 8 pt over the caret.
+        assert_eq!(overlay_origin(caret(300, 800), None, (0.0, 0.0), &s, (640.0, 300.0), 48.0), Some((300.0, 900.0 - 492.0 - 300.0)));
+        // Close to the right edge: kept 8 pt inside the screen.
+        assert_eq!(overlay_origin(caret(1400, 400), None, (0.0, 0.0), &s, (640.0, 300.0), 48.0), Some((792.0, 175.0)));
+    }
+
+    #[test]
+    fn the_anchors_screen_wins_over_the_mouses() {
+        let s = two_screens();
+        // Caret on the external screen (top-left system x >= 1440), mouse on the built-in one.
+        let a = Some(Anchor::Caret { x: 2000, y: 100, h: 20 });
+        assert_eq!(overlay_origin(a, None, (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((2000.0, 900.0 - 128.0 - 300.0)));
+    }
+
+    #[test]
+    fn a_field_anchors_only_when_clearly_smaller_than_the_screen() {
+        let s = two_screens();
+        let small = Some(Anchor::Field(ScreenRect { x: 100, y: 500, w: 600, h: 40 }));
+        assert_eq!(overlay_origin(small, None, (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((100.0, 900.0 - 548.0 - 300.0)));
+        // An editor filling the screen: the remembered position instead.
+        let big = Some(Anchor::Field(ScreenRect { x: 0, y: 25, w: 1440, h: 875 }));
+        assert_eq!(overlay_origin(big, Some((200, 100)), (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((200.0, 500.0)));
+    }
+
+    #[test]
+    fn remembered_then_default() {
+        let s = two_screens();
+        // Remembered on the external screen.
+        assert_eq!(overlay_origin(None, Some((1600, 50)), (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((1600.0, 550.0)));
+        // On no screen any more (a display was unplugged): the default.
+        assert_eq!(overlay_origin(None, Some((5000, 50)), (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((400.0, 48.0)));
+        // A caret scrolled out of sight (off every screen) is no anchor.
+        let off = Some(Anchor::Caret { x: 300, y: 2000, h: 17 });
+        assert_eq!(overlay_origin(off, Some((200, 100)), (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((200.0, 500.0)));
+    }
+
+    #[test]
+    fn a_dragged_position_is_stored_in_points() {
+        // tao: the top-left in points times the scale of the window's screen.
+        assert_eq!(points_from_physical((2880, 1000), 2.0), (1440, 500));
+        assert_eq!(points_from_physical((-3840, 201), 2.0), (-1920, 101));
+        assert_eq!(points_from_physical((1600, 50), 1.0), (1600, 50));
+        assert_eq!(points_from_physical((300, 30), 1.5), (200, 20));
+        // A broken scale factor leaves the value alone.
+        assert_eq!(points_from_physical((300, 30), 0.0), (300, 30));
+        assert_eq!(points_from_physical((300, 30), f64::NAN), (300, 30));
+        // Stored on a Retina screen, placed back exactly there (no 2x offset).
+        let s = two_screens();
+        let p = points_from_physical((800, 400), 2.0);
+        assert_eq!(overlay_origin(None, Some(p), (700.0, 400.0), &s, (640.0, 300.0), 48.0), Some((400.0, 900.0 - 200.0 - 300.0)));
+    }
+
+    #[test]
+    fn the_overlay_kind_follows_its_size() {
+        assert_eq!(kind_of_size(crate::overlay::REPLY_SIZE), OverlayKind::Reply);
+        assert_eq!(kind_of_size(crate::overlay::DICTATION_SIZE), OverlayKind::Dictation);
     }
 
     #[test]

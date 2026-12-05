@@ -161,6 +161,10 @@ pub async fn begin_overlay_drag(app: tauri::AppHandle, state: tauri::State<'_, A
             std::thread::sleep(std::time::Duration::from_millis(100));
             let Some(w) = app.get_webview_window(crate::overlay::OVERLAY_LABEL) else { return };
             let Ok(p) = w.outer_position() else { return };
+            // macOS places the overlay in points: undo tao's scale factor.
+            #[cfg(target_os = "macos")]
+            let cur = crate::platform::macos::window::points_from_physical((p.x, p.y), w.scale_factor().unwrap_or(1.0));
+            #[cfg(not(target_os = "macos"))]
             let cur = (p.x, p.y);
             let (n, done) = crate::overlay::drag_step(last, cur, still);
             (last, still) = (Some(cur), n);
