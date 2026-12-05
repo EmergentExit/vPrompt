@@ -809,16 +809,18 @@ impl Controller {
             if st.phase == Phase::Listening {
                 return; // key repeat while Space records
             }
-            if st.phase == Phase::Picking {
-                // The picker is open (maybe behind another window): bring it back.
-                drop(st);
-                self.d.ui.show_overlay(true);
-                return;
-            }
+            // With the overlay up a press starts over: the running utterance is
+            // dropped, and what it already typed into the field is taken back out.
             if let Some(t) = st.task.take() {
-                t.abort(); // cancel the running utterance
+                t.abort();
             }
             st.seq += 1;
+            if let Inserted::Done { target, span, .. } = std::mem::replace(&mut st.inserted, Inserted::None) {
+                let lang = st.lang;
+                drop(st);
+                self.take_back(target, span, lang);
+                st = lock(&self.st);
+            }
             st.phase = Phase::Picking;
             st.pressed_at = self.d.clock.now();
             let fg = self.d.focus.foreground();
@@ -1198,6 +1200,14 @@ impl Controller {
         });
     }
 
+    /// Removes an insertion from the field of `target`; says so when it cannot.
+    fn take_back(&self, target: WindowHandle, span: (usize, usize), lang: Lang) {
+        self.d.focus.restore(target);
+        if !self.d.field.delete_range(target, span.0, span.1) {
+            self.d.ui.emit(UiEvent::Status { key: "kept".into(), message: overlay::kept_in_place(lang) });
+        }
+    }
+
     /// Esc / give up: stop everything, hide, give focus back.
     pub fn cancel(self: &Arc<Self>) {
         let _op = lock(&self.ops);
@@ -1217,11 +1227,7 @@ impl Controller {
         }
         // Esc after an insertion takes it back out, when the field still holds it.
         if let Inserted::Done { target, span, .. } = inserted {
-            self.d.focus.restore(target);
-            if !self.d.field.delete_range(target, span.0, span.1) {
-                let lang = lang;
-                self.d.ui.emit(UiEvent::Status { key: "kept".into(), message: overlay::kept_in_place(lang) });
-            }
+            self.take_back(target, span, lang);
             lock(&self.st).inserted = Inserted::None;
         }
         self.to_idle(seq);
@@ -2535,11 +2541,13 @@ pub(crate) mod tests {
         assert!(r.ctx.terminal_targets.lock().unwrap().is_empty());
         assert_eq!(r.ctx.session_lists.load(Ordering::SeqCst), 0);
 
-        // A second hotkey press while picking only re-shows the picker.
+        // A second hotkey press while picking starts over with a fresh picker.
         let c = r.c.clone();
         tokio::task::spawn_blocking(move || c.press()).await.unwrap();
         assert_eq!(r.c.phase(), Phase::Picking);
         assert_eq!(*r.ui.shows.lock().unwrap(), vec![true, true]);
+        let picks = r.ui.names().iter().filter(|n| *n == "phase:picking").count();
+        assert_eq!(picks, 2, "the first attempt is dropped and a new one begins");
         assert_eq!(r.rec.started.load(Ordering::SeqCst), 0);
         // Space up without Space down: nothing happens either.
         let c = r.c.clone();
@@ -3465,6 +3473,18 @@ mod insert_tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(r.c.inserted_span().is_some(), "the text goes into the window the user came from");
         assert_eq!(*r.focus.pasted.lock().unwrap(), vec![WindowHandle(4242)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_press_takes_the_inserted_text_back_and_starts_over() {
+        let r = insert_rig("WINWORD.EXE", Some("Hello "));
+        speak(&r).await;
+        let c = r.c.clone();
+        tokio::task::spawn_blocking(move || c.press()).await.unwrap();
+        assert_eq!(r.field.text.lock().unwrap().clone(), "Hello ", "the first result is taken back out");
+        assert_eq!(r.field.deleted.lock().unwrap().len(), 1);
+        assert!(r.c.inserted_span().is_none());
+        assert_eq!(r.c.phase(), Phase::Picking, "and a new dictation begins");
     }
 
     #[tokio::test(flavor = "multi_thread")]
