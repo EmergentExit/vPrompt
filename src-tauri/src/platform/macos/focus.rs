@@ -176,6 +176,20 @@ pub(crate) fn paste_with(sys: &dyn MacSys, target_pid: u32) -> PasteOutcome {
     PasteOutcome::Pasted
 }
 
+/// Whether a plain key can go to `pid` now: it is the frontmost app, secure
+/// input is off, and the user has let go of every modifier (waits up to
+/// `MODIFIER_WAIT`; a held modifier would turn the key into another command).
+pub(crate) fn ready_for_keys(pid: u32) -> bool {
+    let sys = &RealSys;
+    sys.ax_trusted()
+        && !sys.secure_input()
+        && wait_until(sys, MODIFIER_WAIT, || !sys.modifiers_down())
+        && sys.frontmost_pid() == Some(pid)
+}
+
+/// How long `paste_into` waits for a paste to show in the target field.
+const PASTE_SETTLE: Duration = Duration::from_millis(300);
+
 /// Pure assembly of a `WindowInfo`; None when the process name is unknown.
 fn info_from(process: Option<String>, title: Option<String>) -> Option<WindowInfo> {
     let process = process.filter(|p| !p.is_empty())?;
@@ -267,7 +281,14 @@ impl Focus for MacFocus {
         if h.0 == 0 {
             return PasteOutcome::NotForeground;
         }
-        paste_with(&RealSys, h.pid())
+        let before = super::text_field::selection_of(h.pid());
+        let out = paste_with(&RealSys, h.pid());
+        // The key and AX reach the app on separate paths: wait until the paste
+        // has moved the caret, so a field read right after it sees the text.
+        if out == PasteOutcome::Pasted && before.is_some() {
+            wait_until(&RealSys, PASTE_SETTLE, || super::text_field::selection_of(h.pid()) != before);
+        }
+        out
     }
 }
 
