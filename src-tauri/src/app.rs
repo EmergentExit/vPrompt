@@ -1240,9 +1240,27 @@ pub fn build_state<R: Runtime>() -> Result<(AppState, Arc<OnceLock<AppHandle<R>>
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
     });
+    // Debug builds on macOS: `VPROMPT_DEBUG_WAV` replaces the microphone with a
+    // WAV file, for the live insert probe.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let audio: Arc<dyn crate::flow::AudioSource> = match std::env::var_os("VPROMPT_DEBUG_WAV") {
+        Some(p) => match crate::platform::macos::probe::WavSource::open(Path::new(&p)) {
+            Ok(w) => {
+                crate::logging::info("debug: the recording comes from VPROMPT_DEBUG_WAV");
+                Arc::new(w)
+            }
+            Err(e) => {
+                crate::logging::warn(&format!("debug: VPROMPT_DEBUG_WAV: {e}"));
+                recorder.clone()
+            }
+        },
+        None => recorder.clone(),
+    };
+    #[cfg(not(all(target_os = "macos", debug_assertions)))]
+    let audio: Arc<dyn crate::flow::AudioSource> = recorder.clone();
     let controller = Controller::new(
         Deps {
-            recorder: recorder.clone(),
+            recorder: audio,
             context: Arc::new(AppContext::new(Arc::from(p.terminal), clock.clone(), project_dir)),
             backend: backend.clone(),
             ui: ui.clone(),
@@ -1541,7 +1559,9 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     // `--probe-reply <file>`: reply hotkey over the front window's selection;
     // the choices go to <file> (dev only), the log keeps counts only.
     let reply = argv.iter().position(|a| a == "--probe-reply").and_then(|i| argv.get(i + 1)).cloned();
-    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && reply.is_none() && !close_dialog && !overlay_probe {
+    let insert = argv.iter().any(|a| a == "--probe-insert");
+    let drag = argv.iter().any(|a| a == "--probe-drag");
+    if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && reply.is_none() && !close_dialog && !overlay_probe && !insert && !drag {
         return;
     }
     let h = handle.clone();
@@ -1624,6 +1644,12 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
+        if insert {
+            insert_probe(&h);
+        }
+        if drag {
+            drag_probe(&h);
+        }
         if close_dialog {
             if let Some(win) = h.get_webview_window(overlay::SETTINGS_LABEL) {
                 // Logged before the modal so a live check can see the alert is up.
@@ -1696,6 +1722,157 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
         }
         quit_with_reason(&h, "quit: probe");
     });
+}
+
+/// `--probe-insert` (debug, macOS; the recording from `VPROMPT_DEBUG_WAV`):
+/// insert-first in TextEdit's own probe document, through the hotkey worker
+/// and the controller calls the overlay makes. Rounds: insert then switch the
+/// template (replaces), insert then Esc (deletes), insert then a second press
+/// (deletes and records again) then Enter. Logs the document's text (the
+/// probe's own), the anchor, the overlay's frame and the keyboard focus.
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn insert_probe<R: Runtime>(h: &AppHandle<R>) {
+    use crate::overlay::Version;
+    use crate::platform::macos::probe;
+    use std::time::{Duration, Instant};
+    let st = h.state::<AppState>();
+    let log = |m: String| crate::logging::info(&format!("probe-insert: {m}"));
+    let wait = Instant::now();
+    while (st.local.starting() || !st.local.running()) && wait.elapsed() < Duration::from_secs(300) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    log(format!("models running={} after {:.0}s", st.local.running(), wait.elapsed().as_secs_f32()));
+    let overlay_state = |what: &str| {
+        let s = probe::window_state(h, overlay::OVERLAY_LABEL).unwrap_or_default();
+        log(format!(
+            "{what}: overlay visible={} key={} frame={:?} placed_at={:?} key_focus_pid={:?} phase={:?}",
+            s.visible, s.key, s.frame, s.expected_origin, probe::key_focus_pid(), st.controller.phase()
+        ));
+    };
+    let wait_inserted = |what: &str| {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(180) {
+            if st.controller.inserted_span().is_some() || st.controller.phase() == crate::overlay::Phase::Idle {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // The overlay is placed again once the text is in.
+        std::thread::sleep(Duration::from_millis(1200));
+        log(format!("{what}: after {:.1}s inserted_span={:?}", t0.elapsed().as_secs_f32(), st.controller.inserted_span()));
+    };
+    // The hotkey opens the picker; Space down / up in the overlay records
+    // (`record_start` / `release`, the commands the overlay calls).
+    let press_release = |what: &str| {
+        log(format!("{what}: anchor before the press={:?}", st.anchor.anchor()));
+        let _ = st.hotkey_tx.send(HotkeyMsg::Press);
+        std::thread::sleep(Duration::from_millis(1500));
+        overlay_state(&format!("{what} picking"));
+        // The hotkey's release reaches the worker thread later; it must land in
+        // the picker (a no-op there), not in the recording that follows.
+        let _ = st.hotkey_tx.send(HotkeyMsg::Release);
+        std::thread::sleep(Duration::from_millis(400));
+        log(format!("{what}: record_start={:?}", st.controller.record_start()));
+        std::thread::sleep(Duration::from_millis(1500));
+        st.controller.release();
+    };
+    let base = "Probe start: ";
+    // Round 1: insert, then switch the template.
+    let Some(doc) = probe::insert_probe_document(base) else { return };
+    press_release("round1");
+    wait_inserted("round1");
+    log(format!("round1: text={:?}", probe::probe_document_text(doc)));
+    overlay_state("round1 after insert");
+    let switched = tauri::async_runtime::block_on(st.controller.switch_template(vprompt_core::template::EMAIL.into(), None));
+    log(format!("round1: switch_template ok={}", switched.is_ok()));
+    log(format!("round1: choose(preferred)={:?}", st.controller.choose(Version::Preferred)));
+    std::thread::sleep(Duration::from_millis(1500));
+    log(format!("round1: after switch text={:?} span={:?}", probe::probe_document_text(doc), st.controller.inserted_span()));
+    std::thread::sleep(Duration::from_secs(2));
+    st.controller.cancel();
+    // Round 2: insert, then Esc.
+    let Some(doc) = probe::insert_probe_document(base) else { return };
+    press_release("round2");
+    wait_inserted("round2");
+    log(format!("round2: text={:?}", probe::probe_document_text(doc)));
+    st.controller.cancel();
+    std::thread::sleep(Duration::from_millis(800));
+    log(format!("round2: after Esc text={:?}", probe::probe_document_text(doc)));
+    overlay_state("round2 after Esc");
+    // Round 3: insert, a second press (deletes, records again), then Enter.
+    let Some(doc) = probe::insert_probe_document(base) else { return };
+    press_release("round3");
+    wait_inserted("round3");
+    log(format!("round3: first text={:?}", probe::probe_document_text(doc)));
+    press_release("round3 second press");
+    wait_inserted("round3 second");
+    log(format!("round3: second text={:?}", probe::probe_document_text(doc)));
+    log(format!("round3: choose(preferred)={:?}", st.controller.choose(Version::Preferred)));
+    std::thread::sleep(Duration::from_secs(2));
+    log(format!("round3: after Enter text={:?}", probe::probe_document_text(doc)));
+    overlay_state("round3 after Enter");
+}
+
+/// `--probe-drag` (debug, macOS): the picker at the caret in TextEdit's probe
+/// document, then a mouse drag of its top strip (posted mouse events, only
+/// when the overlay is visible where the drag starts); then the picker with
+/// Finder in front (no caret: the dragged spot) and in TextEdit again (the
+/// caret wins). No key events: the hotkey goes through its worker.
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn drag_probe<R: Runtime>(h: &AppHandle<R>) {
+    use crate::platform::macos::{focus, probe};
+    use crate::platform::{Focus, WindowHandle};
+    use std::time::{Duration, Instant};
+    let st = h.state::<AppState>();
+    let log = |m: String| crate::logging::info(&format!("probe-drag: {m}"));
+    let saved = || st.settings.read().unwrap_or_else(|e| e.into_inner()).overlay_pos;
+    let open = |what: &str| {
+        log(format!("{what}: front={:?} anchor={:?} saved={:?}", focus::frontmost_pid(), st.anchor.anchor(), saved()));
+        let _ = st.hotkey_tx.send(HotkeyMsg::Press);
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = st.hotkey_tx.send(HotkeyMsg::Release);
+        std::thread::sleep(Duration::from_millis(400));
+        let s = probe::window_state(h, overlay::OVERLAY_LABEL).unwrap_or_default();
+        log(format!("{what}: overlay visible={} frame={:?} placed_at={:?} phase={:?}", s.visible, s.frame, s.expected_origin, st.controller.phase()));
+    };
+    if probe::insert_probe_document("Drag probe: ").is_none() {
+        return;
+    }
+    open("caret");
+    let before = saved();
+    let s = probe::window_state(h, overlay::OVERLAY_LABEL).unwrap_or_default();
+    // The frame is Cocoa's (bottom-left origin); mouse events use the top-left system.
+    let (x, y, w, ht) = s.frame;
+    let top = probe::primary_screen_height() - y - ht;
+    if !s.visible || w < 400.0 || ht < 60.0 {
+        log(format!("no overlay to drag: visible={} frame={:?}", s.visible, s.frame));
+        st.controller.cancel();
+        return;
+    }
+    // A blank spot of the top strip (10..36 pt from the top), right of the label.
+    let from = (x + 300.0, top + 23.0);
+    let to = (from.0 - 100.0, from.1 + 250.0);
+    log(format!("dragging from {from:?} to {to:?}: posted={}", probe::drag_mouse(from, to)));
+    let t0 = Instant::now();
+    while saved() == before && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let s = probe::window_state(h, overlay::OVERLAY_LABEL).unwrap_or_default();
+    log(format!("dragged: saved={:?} after {:.1}s, overlay frame={:?}", saved(), t0.elapsed().as_secs_f32(), s.frame));
+    st.controller.cancel();
+    std::thread::sleep(Duration::from_secs(1));
+    if let Some(finder) = focus::pid_of_bundle("com.apple.finder") {
+        focus::MacFocus.restore(WindowHandle::mac(finder, 0));
+        std::thread::sleep(Duration::from_secs(1));
+        open("finder");
+        st.controller.cancel();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if probe::insert_probe_document("Drag probe: ").is_some() {
+        open("caret again");
+        st.controller.cancel();
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 pub fn on_run_event<R: Runtime>(app: &AppHandle<R>, ev: RunEvent) {

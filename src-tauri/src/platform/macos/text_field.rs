@@ -290,6 +290,63 @@ mod tests {
         println!("selection after delete={:?} anchor={:?}", f.selection(h), super::super::anchor::MacAnchor.anchor());
     }
 
+    /// Live, AX only (no key events): Safari in front showing the local page
+    /// `vprompt-web-probe.html` with one of its fields focused. Prints what the
+    /// anchor and the field calls see, selects the first three characters and
+    /// empties them through `AXSelectedText` (what `delete_range` tries first).
+    /// cargo test -p vprompt --lib live_web_field_probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_web_field_probe() {
+        use crate::platform::{Focus, InputAnchor};
+        let pid = focus::pid_of_bundle("com.apple.Safari").expect("Safari is running");
+        focus::MacFocus.restore(WindowHandle::mac(pid, 0));
+        std::thread::sleep(Duration::from_millis(800));
+        let app = ax::app_element(pid as i32);
+        let title = ax::focused_window(&app).and_then(|w| ax::string_attr(&w, "AXTitle")).unwrap_or_default();
+        assert!(title.starts_with("vprompt-web-probe"), "front Safari window is {title:?}");
+        let h = focus::MacFocus.foreground();
+        let f = MacTextField;
+        let el = focused_of(pid).expect("focused element");
+        println!("role={:?} subrole={:?} settable={} chars={:?} frame={:?}",
+            ax::string_attr(&el, "AXRole"), ax::string_attr(&el, "AXSubrole"),
+            ax::is_settable(&el, "AXValue"), ax::int_attr(&el, "AXNumberOfCharacters"), ax::frame(&el));
+        println!("read={:?} selection={:?} anchor={:?}", f.read(h).map(|t| t.text), f.selection(h), super::super::anchor::MacAnchor.anchor());
+        if f.read(h).is_none() {
+            return;
+        }
+        println!("select(0,3)={} selection={:?}", f.select(h, 0, 3), f.selection(h));
+        let before = f.read(h).map(|t| t.text).unwrap_or_default();
+        let set = ax::set_string_attr(&el, "AXSelectedText", "");
+        println!("AXSelectedText=\"\" accepted={set} changed_to={:?}", changed_text(&el, &before));
+        println!("selection after={:?} anchor after={:?}", f.selection(h), super::super::anchor::MacAnchor.anchor());
+    }
+
+    /// Live, AX only: Safari showing the probe page with its password input
+    /// focused (`vprompt-web-probe.html#password`). Nothing may read, select or
+    /// anchor to it, so insert-first never types there.
+    /// cargo test -p vprompt --lib live_password_field_probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_password_field_probe() {
+        use crate::platform::{Focus, InputAnchor};
+        let pid = focus::pid_of_bundle("com.apple.Safari").expect("Safari is running");
+        focus::MacFocus.restore(WindowHandle::mac(pid, 0));
+        std::thread::sleep(Duration::from_millis(800));
+        let app = ax::app_element(pid as i32);
+        let title = ax::focused_window(&app).and_then(|w| ax::string_attr(&w, "AXTitle")).unwrap_or_default();
+        assert!(title.starts_with("vprompt-web-probe"), "front Safari window is {title:?}");
+        let el = focused_of(pid).expect("focused element");
+        println!("role={:?} subrole={:?}", ax::string_attr(&el, "AXRole"), ax::string_attr(&el, "AXSubrole"));
+        assert!(is_password(&el), "the focused element is not the password input");
+        let h = focus::MacFocus.foreground();
+        let f = MacTextField;
+        assert!(f.read(h).is_none());
+        assert!(f.selection(h).is_none());
+        assert!(!f.select(h, 0, 1));
+        assert!(super::super::anchor::MacAnchor.anchor().is_none());
+    }
+
     #[test]
     fn removing_a_range_counts_utf16_units() {
         assert_eq!(without_range("Hello world", 5, 11).as_deref(), Some("Hello"));

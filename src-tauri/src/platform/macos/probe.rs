@@ -18,6 +18,13 @@
 //! whether vPrompt is hidden; repeats the press/cancel once (recovery from the
 //! hidden state), then opens Settings and logs its state.
 //! `--probe-reply <file>` (see app.rs) uses `select_probe_document` first.
+//! `--probe-insert` (see app.rs, with `VPROMPT_DEBUG_WAV` as the recording):
+//! the whole insert-first flow in TextEdit's own probe document
+//! (`INSERT_PROBE_DOC`) with the real overlay, AX and paste; logs the
+//! document's text, the overlay's frame and who has the keyboard focus.
+//! `--probe-drag` (see app.rs): the picker at the caret, a mouse drag of the
+//! overlay's own top strip (`drag_mouse`), then the picker without a caret
+//! (Finder in front) and at the caret again; logs the stored position and frames.
 
 use std::time::Duration;
 
@@ -210,4 +217,141 @@ pub fn active_space() -> u64 {
         let act: ActiveSpace = std::mem::transmute(act);
         act(conn())
     }
+}
+
+/// `VPROMPT_DEBUG_WAV` (debug builds): the recording comes from this WAV file
+/// instead of the microphone, so `--probe-insert` runs the real flow.
+pub struct WavSource {
+    samples: Vec<f32>,
+    rate: u32,
+    channels: u16,
+}
+
+impl WavSource {
+    pub fn open(p: &std::path::Path) -> Result<Self, String> {
+        let mut r = hound::WavReader::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let spec = r.spec();
+        let samples: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Int => {
+                let max = (1i64 << (spec.bits_per_sample - 1)) as f32;
+                r.samples::<i32>().map(|s| s.map(|s| s as f32 / max)).collect::<Result<_, _>>()
+            }
+            hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>(),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(Self { samples, rate: spec.sample_rate, channels: spec.channels })
+    }
+}
+
+impl crate::flow::AudioSource for WavSource {
+    fn start(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&self) -> Result<crate::platform::Captured, String> {
+        Ok(crate::platform::Captured { samples: self.samples.clone(), rate: self.rate, channels: self.channels })
+    }
+    fn level(&self) -> f32 {
+        0.1
+    }
+}
+
+/// Title of the only TextEdit document the insert probe may type into.
+pub const INSERT_PROBE_DOC: &str = "vprompt-insert-probe";
+
+/// Brings TextEdit's insert-probe document to the front, sets its text and
+/// puts the caret at the end (AX only, no key events). The document's window
+/// handle when it is the front window.
+pub fn insert_probe_document(text: &str) -> Option<WindowHandle> {
+    use super::ax;
+    let pid = super::focus::pid_of_bundle("com.apple.TextEdit")?;
+    MacFocus.restore(WindowHandle::mac(pid, 0));
+    std::thread::sleep(Duration::from_millis(800));
+    let app = ax::app_element(pid as i32);
+    let title = ax::focused_window(&app).and_then(|w| ax::string_attr(&w, "AXTitle")).unwrap_or_default();
+    if !title.starts_with(INSERT_PROBE_DOC) {
+        crate::logging::warn("probe-insert: TextEdit's front window is not the probe document");
+        return None;
+    }
+    let el = ax::focused_element(&app)?;
+    let end = text.encode_utf16().count();
+    if !ax::set_string_attr(&el, "AXValue", text) || !ax::set_range_attr(&el, "AXSelectedTextRange", (end, 0)) {
+        return None;
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let h = MacFocus.foreground();
+    (h.pid() == pid).then_some(h)
+}
+
+/// The probe document's text (it is the probe's own text, so it may be logged).
+pub fn probe_document_text(h: WindowHandle) -> String {
+    use crate::platform::TextField;
+    super::text_field::MacTextField.read(h).map(|f| f.text).unwrap_or_else(|| "<unreadable>".into())
+}
+
+/// Height of the main screen in points (the flip between Cocoa and the top-left system).
+pub fn primary_screen_height() -> f64 {
+    #[repr(C)]
+    #[allow(dead_code)] // only the height is read
+    struct CgRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CgRect;
+    }
+    unsafe { CGDisplayBounds(CGMainDisplayID()) }.h
+}
+
+/// Drags with the left button from `from` to `to` (global points, top-left
+/// system) in small steps, like a hand would. Mouse events only, for the drag
+/// probe over vPrompt's own overlay (the caller checks it is there).
+pub fn drag_mouse(from: (f64, f64), to: (f64, f64)) -> bool {
+    use super::focus::cg;
+    #[repr(C)]
+    struct CgPoint {
+        x: f64,
+        y: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateMouseEvent(source: cg::Ref, kind: u32, at: CgPoint, button: u32) -> cg::Ref;
+    }
+    // kCGEventMouseMoved, LeftMouseDown, LeftMouseDragged, LeftMouseUp
+    const MOVED: u32 = 5;
+    const DOWN: u32 = 1;
+    const DRAGGED: u32 = 6;
+    const UP: u32 = 2;
+    let post = |kind: u32, p: (f64, f64)| unsafe {
+        let e = CGEventCreateMouseEvent(std::ptr::null_mut(), kind, CgPoint { x: p.0, y: p.1 }, 0);
+        if e.is_null() {
+            return false;
+        }
+        cg::CGEventPost(cg::HID_EVENT_TAP, e);
+        cg::CFRelease(e);
+        true
+    };
+    if !post(MOVED, from) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    post(DOWN, from);
+    // The page asks for the window drag over IPC: let it start first.
+    std::thread::sleep(Duration::from_millis(400));
+    let steps = 12;
+    for i in 1..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        post(DRAGGED, (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t));
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    post(UP, to)
+}
+
+/// The process that has the keyboard focus, by the system-wide AX query.
+pub fn key_focus_pid() -> Option<u32> {
+    super::ax::system_focused_element().and_then(|e| super::ax::pid_of(&e))
 }
