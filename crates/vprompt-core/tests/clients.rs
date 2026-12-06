@@ -1,7 +1,7 @@
 use futures::StreamExt;
 use mockito::{Matcher, Server};
 use serde_json::{Value, json};
-use vprompt_core::client::chat_stream::{ChatStream, OpenAiChat};
+use vprompt_core::client::chat_stream::{ChatStream, LlamaChat, OpenAiChat};
 use vprompt_core::client::llama_asr::{LlamaAsr, strip_asr_prefix};
 use vprompt_core::client::openai_asr::{Asr, OpenAiAsr};
 use vprompt_core::client::sse::SseParser;
@@ -199,4 +199,45 @@ fn parse_struct_keeps_literal_think_tag_inside_a_ref() {
     assert_eq!(p.refs.len(), 1);
     // Still tolerates a leading think block.
     assert!(parse_struct("<think>x</think>{\"clean\":\"c\",\"structured\":\"s\"}").is_ok());
+}
+
+/// The local model copies whole context blocks into refs (seconds of extra
+/// output, or a runaway to the token cap); llama-server's grammar bounds them.
+#[tokio::test]
+async fn llama_chat_bounds_refs_in_the_grammar() {
+    let mut s = Server::new_async().await;
+    let m = s
+        .mock("POST", "/v1/chat/completions")
+        .match_body(Matcher::PartialJson(json!({
+            "response_format": {"type": "json_object", "schema": {"properties": {"refs": {
+                "maxItems": 3,
+                "items": {"properties": {"text": {"maxLength": 160}}}
+            }}}}
+        })))
+        .with_body("data: [DONE]\n\n")
+        .create_async()
+        .await;
+    let schema = vprompt_core::prompt::schema::struct_schema(true);
+    let v: Vec<_> = LlamaChat::new(s.url()).stream(&msgs(), &schema, 10).await.unwrap().collect().await;
+    assert!(v.is_empty());
+    m.assert_async().await;
+}
+
+/// OpenAI strict structured outputs reject length limits: the cloud schema stays as it is.
+#[tokio::test]
+async fn openai_chat_schema_has_no_length_limits() {
+    let mut s = Server::new_async().await;
+    let m = s
+        .mock("POST", "/v1/chat/completions")
+        .match_request(|r| {
+            let b = String::from_utf8_lossy(r.body().unwrap()).to_string();
+            !b.contains("maxLength") && !b.contains("maxItems")
+        })
+        .with_body("data: [DONE]\n\n")
+        .create_async()
+        .await;
+    let schema = vprompt_core::prompt::schema::struct_schema(true);
+    let chat = OpenAiChat::new(s.url(), "k", "gpt-5.4-mini", "none");
+    let _: Vec<_> = chat.stream(&msgs(), &schema, 10).await.unwrap().collect().await;
+    m.assert_async().await;
 }

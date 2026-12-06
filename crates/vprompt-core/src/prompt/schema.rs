@@ -66,3 +66,35 @@ pub fn clean_schema(strict: bool) -> Value {
 pub fn output_schema(strict: bool) -> Value {
     string_fields(&["output"], strict)
 }
+
+/// At most this many refs, each at most this many characters (llama-server only).
+pub const REFS_MAX_ITEMS: u64 = 3;
+pub const REF_TEXT_MAX_CHARS: u64 = 160;
+
+/// `schema` with its refs bounded, for llama-server, whose grammar enforces the
+/// limits (OpenAI strict structured outputs reject them). The local models copy
+/// whole context blocks into refs otherwise: seconds of extra output after the
+/// text is done, or a runaway up to the token cap. A schema without refs comes
+/// back unchanged.
+pub fn bound_refs(schema: &Value) -> Value {
+    let mut s = schema.clone();
+    if let Some(refs) = s.pointer_mut("/properties/refs").and_then(Value::as_object_mut) {
+        refs.insert("maxItems".into(), json!(REFS_MAX_ITEMS));
+        if let Some(text) = refs.get_mut("items").and_then(|i| i.pointer_mut("/properties/text")).and_then(Value::as_object_mut) {
+            text.insert("maxLength".into(), json!(REF_TEXT_MAX_CHARS));
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::*;
+
+    #[test]
+    fn a_schema_without_refs_is_left_alone() {
+        for s in [template_schema(false), clean_schema(false), output_schema(false)] {
+            assert_eq!(bound_refs(&s), s);
+        }
+    }
+}

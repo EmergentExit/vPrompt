@@ -123,7 +123,7 @@ impl ChatStream for LlamaChat {
     ) -> Result<BoxStream<'static, Result<String>>> {
         let body = json!({
             "messages": messages_json(messages),
-            "response_format": {"type": "json_object", "schema": schema},
+            "response_format": {"type": "json_object", "schema": crate::prompt::schema::bound_refs(schema)},
             "temperature": 0,
             "max_tokens": token_cap(text_chars, messages),
             "chat_template_kwargs": {"enable_thinking": false},
