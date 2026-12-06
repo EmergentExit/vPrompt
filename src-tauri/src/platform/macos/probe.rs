@@ -19,8 +19,9 @@
 //! hidden state), then opens Settings and logs its state.
 //! `--probe-reply <file>` (see app.rs) uses `select_probe_document` first.
 //! `--probe-insert` (see app.rs, with `VPROMPT_DEBUG_WAV` as the recording):
-//! the whole insert-first flow in TextEdit's own probe document
-//! (`INSERT_PROBE_DOC`) with the real overlay, AX and paste; logs the
+//! the whole insert-first flow in the probe's own field (`--probe-insert-app`:
+//! TextEdit's `INSERT_PROBE_DOC`, Safari's `INSERT_PROBE_PAGE` or the note
+//! starting with `INSERT_PROBE_NOTE`) with the real overlay, AX and paste; logs the
 //! document's text, the overlay's frame and who has the keyboard focus.
 //! `--probe-drag` (see app.rs): the picker at the caret, a mouse drag of the
 //! overlay's own top strip (`drag_mouse`), then the picker without a caret
@@ -195,6 +196,42 @@ mod tests {
         let argv: Vec<String> = ["vprompt", "--probe-paste"].iter().map(|s| s.to_string()).collect();
         assert_eq!(flag_value(&argv, "--probe-paste"), None);
     }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn insert_target_comes_from_its_flag() {
+        assert_eq!(InsertTarget::from_args(&args(&["vprompt", "--probe-insert"])), Ok(InsertTarget::TextEdit));
+        let pick = |name: &str| InsertTarget::from_args(&args(&["vprompt", "--probe-insert", "--probe-insert-app", name]));
+        assert_eq!(pick("textedit"), Ok(InsertTarget::TextEdit));
+        assert_eq!(pick("safari"), Ok(InsertTarget::Safari));
+        assert_eq!(pick("Notes"), Ok(InsertTarget::Notes));
+        assert!(pick("wechat").is_err());
+        assert!(InsertTarget::from_args(&args(&["vprompt", "--probe-insert-app"])).is_err());
+    }
+
+    #[test]
+    fn insert_target_types_only_into_its_own_field() {
+        use InsertTarget::*;
+        assert!(TextEdit.is_probe_field("vprompt-insert-probe.txt", "anything"));
+        assert!(!TextEdit.is_probe_field("Untitled", "vprompt-insert-probe"));
+        assert!(Safari.is_probe_field("vprompt-web-insert", ""));
+        assert!(!Safari.is_probe_field("vprompt-web-probe-pw", ""));
+        assert!(!Safari.is_probe_field("Some site", "vprompt-web-insert"));
+        // Notes names its window after the app, not the note: the note's own first line counts.
+        assert!(Notes.is_probe_field("Notes", "vprompt-notes-probe\nProbe start: x"));
+        assert!(!Notes.is_probe_field("vprompt-notes-probe", "Shopping list"));
+        assert!(!Notes.is_probe_field("Notes", "my notes about vprompt-notes-probe"));
+    }
+
+    #[test]
+    fn the_test_note_keeps_its_first_line() {
+        assert_eq!(InsertTarget::TextEdit.base_text("Probe start: "), "Probe start: ");
+        assert_eq!(InsertTarget::Safari.base_text("Probe start: "), "Probe start: ");
+        assert_eq!(InsertTarget::Notes.base_text("Probe start: "), "vprompt-notes-probe\nProbe start: ");
+    }
 }
 
 /// ID of the Space on screen (private CGS call, debug probes only; 0 when unavailable).
@@ -257,29 +294,95 @@ impl crate::flow::AudioSource for WavSource {
 
 /// Title of the only TextEdit document the insert probe may type into.
 pub const INSERT_PROBE_DOC: &str = "vprompt-insert-probe";
+/// Title of the local test page whose text area the insert probe may type into.
+pub const INSERT_PROBE_PAGE: &str = "vprompt-web-insert";
+/// First line of the only note the insert probe may type into.
+pub const INSERT_PROBE_NOTE: &str = "vprompt-notes-probe";
 
-/// Brings TextEdit's insert-probe document to the front, sets its text and
-/// puts the caret at the end (AX only, no key events). The document's window
-/// handle when it is the front window.
-pub fn insert_probe_document(text: &str) -> Option<WindowHandle> {
+/// Where `--probe-insert` types: TextEdit's probe document, the test page in
+/// Safari or the test note in Notes (`--probe-insert-app textedit|safari|notes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertTarget {
+    TextEdit,
+    Safari,
+    Notes,
+}
+
+impl InsertTarget {
+    /// The target named after `--probe-insert-app`; TextEdit without the flag.
+    pub fn from_args(argv: &[String]) -> Result<Self, String> {
+        let Some(i) = argv.iter().position(|a| a == "--probe-insert-app") else {
+            return Ok(Self::TextEdit);
+        };
+        match argv.get(i + 1).map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("textedit") => Ok(Self::TextEdit),
+            Some("safari") => Ok(Self::Safari),
+            Some("notes") => Ok(Self::Notes),
+            other => Err(format!("--probe-insert-app: unknown target {other:?}")),
+        }
+    }
+
+    pub fn bundle_id(self) -> &'static str {
+        match self {
+            Self::TextEdit => "com.apple.TextEdit",
+            Self::Safari => "com.apple.Safari",
+            Self::Notes => "com.apple.Notes",
+        }
+    }
+
+    /// Whether the front window `title` and the focused field's `text` are the
+    /// probe's own. Notes titles its window after the app, so the note's own
+    /// first line is what counts there.
+    pub fn is_probe_field(self, title: &str, text: &str) -> bool {
+        match self {
+            Self::TextEdit => title.starts_with(INSERT_PROBE_DOC),
+            Self::Safari => title.starts_with(INSERT_PROBE_PAGE),
+            Self::Notes => text.lines().next() == Some(INSERT_PROBE_NOTE),
+        }
+    }
+
+    /// The field's text at the start of a round; the test note keeps its first line.
+    pub fn base_text(self, text: &str) -> String {
+        match self {
+            Self::Notes => format!("{INSERT_PROBE_NOTE}\n{text}"),
+            _ => text.to_string(),
+        }
+    }
+}
+
+/// Brings the target's probe field to the front, sets its text and puts the
+/// caret at the end (AX only, no key events). The front window's handle when
+/// the focused field is the probe's own and not a password field.
+pub fn insert_probe_field(target: InsertTarget, text: &str) -> Option<WindowHandle> {
     use super::ax;
-    let pid = super::focus::pid_of_bundle("com.apple.TextEdit")?;
+    let Some(pid) = super::focus::pid_of_bundle(target.bundle_id()) else {
+        crate::logging::warn(&format!("probe-insert: {target:?} is not running"));
+        return None;
+    };
     MacFocus.restore(WindowHandle::mac(pid, 0));
     std::thread::sleep(Duration::from_millis(800));
     let app = ax::app_element(pid as i32);
     let title = ax::focused_window(&app).and_then(|w| ax::string_attr(&w, "AXTitle")).unwrap_or_default();
-    if !title.starts_with(INSERT_PROBE_DOC) {
-        crate::logging::warn("probe-insert: TextEdit's front window is not the probe document");
+    let el = ax::focused_element(&app);
+    let current = el.as_ref().and_then(|e| ax::string_attr(e, "AXValue")).unwrap_or_default();
+    let Some(el) = el.filter(|e| target.is_probe_field(&title, &current) && !super::text_field::is_password(e)) else {
+        crate::logging::warn(&format!("probe-insert: {target:?}'s focused field is not the probe's own"));
         return None;
-    }
-    let el = ax::focused_element(&app)?;
+    };
+    let text = target.base_text(text);
     let end = text.encode_utf16().count();
-    if !ax::set_string_attr(&el, "AXValue", text) || !ax::set_range_attr(&el, "AXSelectedTextRange", (end, 0)) {
+    if !ax::set_string_attr(&el, "AXValue", &text) || !ax::set_range_attr(&el, "AXSelectedTextRange", (end, 0)) {
+        crate::logging::warn(&format!("probe-insert: {target:?}: could not set the probe text"));
         return None;
     }
     std::thread::sleep(Duration::from_millis(200));
     let h = MacFocus.foreground();
     (h.pid() == pid).then_some(h)
+}
+
+/// TextEdit's probe document (`insert_probe_field` for TextEdit).
+pub fn insert_probe_document(text: &str) -> Option<WindowHandle> {
+    insert_probe_field(InsertTarget::TextEdit, text)
 }
 
 /// The probe document's text (it is the probe's own text, so it may be logged).

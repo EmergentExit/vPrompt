@@ -1560,6 +1560,8 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
     // the choices go to <file> (dev only), the log keeps counts only.
     let reply = argv.iter().position(|a| a == "--probe-reply").and_then(|i| argv.get(i + 1)).cloned();
     let insert = argv.iter().any(|a| a == "--probe-insert");
+    // `--probe-insert-app <textedit|safari|notes>`: where the insert probe types.
+    let insert_target = probe::InsertTarget::from_args(argv);
     let drag = argv.iter().any(|a| a == "--probe-drag");
     if paste.is_none() && front.is_none() && copy.is_none() && terminal.is_none() && record.is_none() && reply.is_none() && !close_dialog && !overlay_probe && !insert && !drag {
         return;
@@ -1645,7 +1647,10 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
             }
         }
         if insert {
-            insert_probe(&h);
+            match insert_target {
+                Ok(target) => insert_probe(&h, target),
+                Err(e) => crate::logging::warn(&format!("probe-insert: {e}")),
+            }
         }
         if drag {
             drag_probe(&h);
@@ -1725,13 +1730,14 @@ fn start_debug_probes<R: Runtime>(handle: &AppHandle<R>, argv: &[String]) {
 }
 
 /// `--probe-insert` (debug, macOS; the recording from `VPROMPT_DEBUG_WAV`):
-/// insert-first in TextEdit's own probe document, through the hotkey worker
+/// insert-first in the probe's own field (`--probe-insert-app`: TextEdit's
+/// probe document, the Safari test page or the test note), through the hotkey worker
 /// and the controller calls the overlay makes. Rounds: insert then switch the
 /// template (replaces), insert then Esc (deletes), insert then a second press
 /// (deletes and records again) then Enter. Logs the document's text (the
 /// probe's own), the anchor, the overlay's frame and the keyboard focus.
 #[cfg(all(target_os = "macos", debug_assertions))]
-fn insert_probe<R: Runtime>(h: &AppHandle<R>) {
+fn insert_probe<R: Runtime>(h: &AppHandle<R>, target: crate::platform::macos::probe::InsertTarget) {
     use crate::overlay::Version;
     use crate::platform::macos::probe;
     use std::time::{Duration, Instant};
@@ -1741,7 +1747,7 @@ fn insert_probe<R: Runtime>(h: &AppHandle<R>) {
     while (st.local.starting() || !st.local.running()) && wait.elapsed() < Duration::from_secs(300) {
         std::thread::sleep(Duration::from_millis(500));
     }
-    log(format!("models running={} after {:.0}s", st.local.running(), wait.elapsed().as_secs_f32()));
+    log(format!("target={target:?} models running={} after {:.0}s", st.local.running(), wait.elapsed().as_secs_f32()));
     let overlay_state = |what: &str| {
         let s = probe::window_state(h, overlay::OVERLAY_LABEL).unwrap_or_default();
         log(format!(
@@ -1778,7 +1784,7 @@ fn insert_probe<R: Runtime>(h: &AppHandle<R>) {
     };
     let base = "Probe start: ";
     // Round 1: insert, then switch the template.
-    let Some(doc) = probe::insert_probe_document(base) else { return };
+    let Some(doc) = probe::insert_probe_field(target, base) else { return };
     press_release("round1");
     wait_inserted("round1");
     log(format!("round1: text={:?}", probe::probe_document_text(doc)));
@@ -1791,7 +1797,7 @@ fn insert_probe<R: Runtime>(h: &AppHandle<R>) {
     std::thread::sleep(Duration::from_secs(2));
     st.controller.cancel();
     // Round 2: insert, then Esc.
-    let Some(doc) = probe::insert_probe_document(base) else { return };
+    let Some(doc) = probe::insert_probe_field(target, base) else { return };
     press_release("round2");
     wait_inserted("round2");
     log(format!("round2: text={:?}", probe::probe_document_text(doc)));
@@ -1800,7 +1806,7 @@ fn insert_probe<R: Runtime>(h: &AppHandle<R>) {
     log(format!("round2: after Esc text={:?}", probe::probe_document_text(doc)));
     overlay_state("round2 after Esc");
     // Round 3: insert, a second press (deletes, records again), then Enter.
-    let Some(doc) = probe::insert_probe_document(base) else { return };
+    let Some(doc) = probe::insert_probe_field(target, base) else { return };
     press_release("round3");
     wait_inserted("round3");
     log(format!("round3: first text={:?}", probe::probe_document_text(doc)));
