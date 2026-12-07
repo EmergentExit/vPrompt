@@ -134,6 +134,7 @@ const zh = {
   hotkeyOk: "热键已注册",
   mic: "麦克风",
   micHelp: "留空使用系统默认设备；也可填写设备名称。",
+  micPlaceholder: "系统默认",
   dirs: "存放位置",
   modelsLocation: "模型存放位置",
   modelsDir: "模型文件夹",
@@ -168,7 +169,7 @@ const zh = {
   hotkeyInvalid: "热键无效：请用 Ctrl/Alt/Shift/Win 加一个键，或单独使用 F 键。",
   restoreDefault: "恢复默认",
   openLogFolder: "打开日志文件夹",
-  advanced: "高级：llama-server 位置",
+  advanced: "llama-server 位置",
   save: "保存",
   saved: "已保存",
   // onboarding
@@ -382,6 +383,7 @@ const en: typeof zh = {
   hotkeyOk: "Hotkey registered",
   mic: "Microphone",
   micHelp: "Leave empty for the system default device, or enter a device name.",
+  micPlaceholder: "System default",
   dirs: "Storage locations",
   modelsLocation: "Models location",
   modelsDir: "Models folder",
@@ -419,7 +421,7 @@ const en: typeof zh = {
     "Invalid hotkey: use Ctrl/Alt/Shift/Win plus a key, or an F-key on its own.",
   restoreDefault: "Restore default",
   openLogFolder: "Open log folder",
-  advanced: "Advanced: llama-server location",
+  advanced: "llama-server location",
   save: "Save",
   saved: "Saved",
   obTitle: "Welcome to vPrompt",
@@ -523,6 +525,7 @@ const zhMac: Partial<Strings> = {
   obModeLocalHelp: "本地（离线）：语音识别和整理都在本机完成。vPrompt 会按这台 Mac 的配置选好模型，最后一步一键下载（约 3 到 7 GB），之后自动启动。",
   obDownloadDone: "下载完成，正在后台启动本地模型，1 到 2 分钟后就能用。",
   replyHotkeyInvalid: "回复助手热键无效：请用 ⌃/⌥/⇧/⌘ 加一个键，或单独使用 F 键。",
+  tplProcesses: "进程名（逗号分隔，例如 Slack）",
 };
 const enMac: Partial<Strings> = {
   tplWhere_agent:
@@ -541,6 +544,7 @@ const enMac: Partial<Strings> = {
     "Local (offline): speech recognition and cleanup run on this Mac. vPrompt picks the models for this Mac; the last step downloads them in one click (about 3–7 GB) and then starts them.",
   obDownloadDone: "Download complete. The local models are starting in the background; ready in 1–2 minutes.",
   replyHotkeyInvalid: "Invalid reply assistant hotkey: use ⌃/⌥/⇧/⌘ plus a key, or an F-key on its own.",
+  tplProcesses: "Process names (comma-separated, e.g. Slack)",
 };
 
 /** Built once: the same object on every call, like the plain tables. */

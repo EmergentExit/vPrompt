@@ -152,7 +152,7 @@ export default function Settings() {
         <label>{t.mic}</label>
         <input
           value={draft.mic ?? ""}
-          placeholder="Default"
+          placeholder={t.micPlaceholder}
           onChange={(e) => set("mic", e.target.value.trim() === "" ? null : e.target.value)}
         />
         <p className="muted small">{t.micHelp}</p>
